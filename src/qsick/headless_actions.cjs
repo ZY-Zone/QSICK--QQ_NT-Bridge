@@ -2455,7 +2455,18 @@ function createActionDispatcher(options = {}) {
       if (!seq) invalid('seq is required; read it from group.notices');
       const type = integer(p.type === undefined ? 0 : p.type, 'type', 0, 0xffff);
       const groupCode = text(p.group_code === undefined ? '' : String(p.group_code));
-      const postscript = text(p.postscript === undefined ? '' : String(p.postscript), 'postscript', false);
+      // `postscript` is the reason text, and it is optional -- but an EMPTY one makes the client
+      // reject the operation, so the default is a single space.
+      //
+      // Measured: approving without a reason threw `postscript must be a non-empty string without
+      // NUL` and the request stayed pending. The earlier code defaulted to `''` and then required
+      // non-empty, so every approval without a reason failed before reaching the client.
+      //
+      // Same rule NapCat uses (`apis/group.ts:551`): `postscript: reason ?? ' '`, with the comment
+      // "仅传空值可能导致处理失败，故默认给个空格".
+      const rawPostscript = (p.postscript === undefined || p.postscript === null)
+        ? '' : String(p.postscript);
+      const postscript = text(rawPostscript.trim() ? rawPostscript : ' ', 'postscript', false);
       const action = text(p.action === undefined ? 'agree' : String(p.action));
       // NTGroupRequestOperateTypes: 1 agree, 2 refuse, 3 ignore.
       const operateType = { agree: 1, refuse: 2, ignore: 3 }[action];

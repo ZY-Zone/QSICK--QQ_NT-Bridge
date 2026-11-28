@@ -7,6 +7,7 @@ Each account lives in ``headlessClient/C0``, ``C1`` ... and runs the Node host
 
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import re
@@ -2678,10 +2679,25 @@ class HeadlessManager:
                 source = HOST_JS.with_name(module)
                 if not source.is_file():
                     continue
+                target = app_dir / module
                 try:
-                    shutil.copy2(source, app_dir / module)
+                    shutil.copy2(source, target)
+                except OSError as exc:
+                    # NOT silent. The injected side reads these modules once, at injection time, so a
+                    # target that could not be refreshed means the session runs the previous code --
+                    # and there is no symptom for it: the operator rebuilds, tests, and is testing the
+                    # version they already had. This used to `pass`.
+                    log.warn("could not refresh the injected module; this session will run whatever "
+                             "is already in resources/app",
+                             module=module, path=str(target),
+                             error=f"{type(exc).__name__}: {exc}")
+                    continue
+                # And verify, because a partial write is the same hazard with no exception raised.
+                try:
+                    if not filecmp.cmp(source, target, shallow=False):
+                        log.warn("the injected module still differs from the source after copying",
+                                 module=module, path=str(target))
                 except OSError:
-                    # 实例正在跑时文件可能被占用；下一次启动会再试，不值得因此让实例起不来。
                     pass
 
             # 原生插件跟着一起放，理由同上：cjs 用 __dirname 找它，而实例目录和仓库目录不同。
