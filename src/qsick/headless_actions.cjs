@@ -2345,54 +2345,105 @@ function createActionDispatcher(options = {}) {
       // pending request; `getSingleScreenNotifies(doubt, '', count)` +
       // `onGroupSingleScreenNotifies(doubt, seq, notifies)` is what NapCat uses, and it takes a count.
       //
+      // ## Why both `doubt` buckets
+      //
+      // `doubt` selects a *bucket*, not a filter: the same method with `false` and with `true` returns
+      // two different lists. This is not a guess -- NapCat's `findNotify` queries `false` and, when
+      // that misses, queries `true` (`SetGroupAddRequest.ts:59-62`), and its `get_group_add_request`
+      // queries `true` **only** (`GetGroupAddRequest.ts:47`). So a join request can live in the
+      // `true` bucket while `false` answers an empty list and nothing looks wrong.
+      //
+      // That is exactly how a pending request from 1927676487 was reported as `count: 0`: the earlier
+      // implementation only ever asked the `false` bucket, and an empty list was then read as "there is
+      // nothing pending" rather than "this is the wrong bucket". Querying both removes the guess.
+      //
       // Shape per NapCat's `NodeIKernelGroupService`:
       //     GroupNotify { seq, type, status, group: { groupCode, groupName }, user1: { uid, nickName },
       //                   user2: {...}, actionUser: {...}, actionTime, postscript, ... }
       // `type` 7 is "a request to join that needs an admin's approval"; `NTGroupRequestOperateTypes`
       // 1 = agree, 2 = refuse, 3 = ignore.
-      // `getSingleScreenNotifies(doubt, '', count)` is the pair NapCat's `getSingleScreenNotifies`
-      // uses: the call is a trigger, and the list arrives on `onGroupSingleScreenNotifies(doubt, seq,
-      // notifies)`. `fetchGroupNotify` / `onGroupNotifiesUpdated` is a different pair and answered an
-      // empty list on a session that had a pending request; this one takes a count and returns it.
       const svc = service(s, 'Group',
         ['getSingleScreenNotifies', 'addKernelGroupListener', 'removeKernelGroupListener']);
       const count = p.count === undefined ? 50 : integer(p.count, 'count', 1, 200);
-      // `doubt` arrives as the callback's first argument and has to be captured here: it is not in
-      // scope where the rows are built, and referring to it there threw `doubt is not defined`
-      // *after* the call had already succeeded -- a confusing failure for a working request.
-      let doubtFlag = false;
       // 15 s, not the dispatcher-wide 5 s: this call makes the server answer a query, and a 5 s
       // deadline reported TIMEOUT while a request was genuinely pending.
       const deadlineMs = p.timeout_ms === undefined ? 15000
         : integer(p.timeout_ms, 'timeout_ms', 1000, 120000);
-      const notifies = await groupEvent(svc, 'getSingleScreenNotifies', [false, '', count],
-        'onGroupSingleScreenNotifies', (doubt, seq, list) => {
-          doubtFlag = Boolean(doubt);
-          return Array.isArray(list) ? list : undefined;
-        }, deadlineMs);
-      const rows = notifies.map(row => {
-        if (!object(row)) return null;
-        const group = object(row.group) ? row.group : {};
-        const applicant = object(row.user1) ? row.user1 : {};
-        const inviter = object(row.user2) ? row.user2 : {};
-        const seq = text(row.seq === undefined ? '' : String(row.seq), 'seq', false);
-        return {
-          // `flag` is what OneBot hands back when approving, and it is this `seq`.
-          flag: seq,
-          seq,
-          type: Number(row.type || 0),
-          status: Number(row.status || 0),
-          group_id: Number(group.groupCode || group.groupCodeStr || 0),
-          group_name: typeof group.groupName === 'string' ? group.groupName : '',
-          user_id_uid: typeof applicant.uid === 'string' ? applicant.uid : '',
-          nickname: typeof applicant.nickName === 'string' ? applicant.nickName : '',
-          inviter_uid: typeof inviter.uid === 'string' ? inviter.uid : '',
-          inviter_nickname: typeof inviter.nickName === 'string' ? inviter.nickName : '',
-          comment: typeof row.postscript === 'string' ? row.postscript : '',
-          action_time: row.actionTime === undefined ? '' : String(row.actionTime),
-        };
-      }).filter(Boolean);
-      return { doubt: doubtFlag, count: rows.length, notifies: rows };
+      // `doubt` pins one bucket when the caller names one. Absent means "ask both".
+      //
+      // Converted by hand rather than through `bool(p, 'doubt')`: that helper requires an actual
+      // boolean and throws otherwise, while this param also arrives as `1`/`0`/`"true"` from JSON
+      // callers. What matters here is only "did the caller express a preference at all".
+      const rawDoubt = p.doubt;
+      const pinnedDoubt = (rawDoubt === undefined || rawDoubt === null || rawDoubt === '')
+        ? null
+        : (rawDoubt === true || rawDoubt === 1 || rawDoubt === '1' || rawDoubt === 'true');
+
+      const query = async (doubt) => {
+        // `doubt` arrives as the callback's first argument and has to be captured here: it is not in
+        // scope where the rows are built, and referring to it there threw `doubt is not defined`
+        // *after* the call had already succeeded -- a confusing failure for a working request.
+        let echoed = doubt;
+        const list = await groupEvent(svc, 'getSingleScreenNotifies', [doubt, '', count],
+          'onGroupSingleScreenNotifies', (flag, seq, notifies) => {
+            echoed = Boolean(flag);
+            return Array.isArray(notifies) ? notifies : undefined;
+          }, deadlineMs);
+        return { doubt: echoed, list };
+      };
+
+      const buckets = [];
+      if (pinnedDoubt === null) {
+        buckets.push(await query(false));
+        // A second query only when the first did not already answer. Costs one extra round trip in
+        // the ordinary case (the listener fires with an empty list promptly), and that is cheaper
+        // than reporting "nothing pending" while something is pending.
+        buckets.push(await query(true));
+      } else {
+        buckets.push(await query(pinnedDoubt));
+      }
+
+      // Merge by `seq`. A notification cannot legitimately appear in both buckets, but if the client
+      // ever reports one twice the operator should see it once -- acting on a duplicate `seq` is what
+      // would make a second approval fail.
+      const seen = new Set();
+      const rows = [];
+      for (const bucket of buckets) {
+        for (const row of bucket.list) {
+          if (!object(row)) continue;
+          const seq = text(row.seq === undefined ? '' : String(row.seq), 'seq', false);
+          if (seq && seen.has(seq)) continue;
+          if (seq) seen.add(seq);
+          const group = object(row.group) ? row.group : {};
+          const applicant = object(row.user1) ? row.user1 : {};
+          const inviter = object(row.user2) ? row.user2 : {};
+          rows.push({
+            // `flag` is what OneBot hands back when approving, and it is this `seq`.
+            flag: seq,
+            seq,
+            type: Number(row.type || 0),
+            status: Number(row.status || 0),
+            group_id: Number(group.groupCode || group.groupCodeStr || 0),
+            group_name: typeof group.groupName === 'string' ? group.groupName : '',
+            user_id_uid: typeof applicant.uid === 'string' ? applicant.uid : '',
+            nickname: typeof applicant.nickName === 'string' ? applicant.nickName : '',
+            inviter_uid: typeof inviter.uid === 'string' ? inviter.uid : '',
+            inviter_nickname: typeof inviter.nickName === 'string' ? inviter.nickName : '',
+            comment: typeof row.postscript === 'string' ? row.postscript : '',
+            action_time: row.actionTime === undefined ? '' : String(row.actionTime),
+            // Which bucket this row came from. `operateSysNotify(doubt, ...)` takes it as its first
+            // argument, so approving a row from the wrong bucket asks the client to look in a list the
+            // notification is not in. It travels with the row for exactly that reason.
+            doubt: Boolean(bucket.doubt),
+          });
+        }
+      }
+      return {
+        // Kept for callers that read it: "at least one row needed the doubt bucket".
+        doubt: rows.some(row => row.doubt),
+        count: rows.length,
+        notifies: rows,
+      };
     }
     if (op === 'group.request.operate') {
       // Agree to, refuse or ignore one pending group request.

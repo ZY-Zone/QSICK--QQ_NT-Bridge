@@ -3431,6 +3431,20 @@
           "required": false,
           "default": null,
           "desc": "群号，可选"
+        },
+        {
+          "name": "type",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "内核的通知类型码（数值透传）。字符串形式表示 add/invite，不会透传"
+        },
+        {
+          "name": "doubt",
+          "kind": "bool",
+          "required": false,
+          "default": null,
+          "desc": "该通知所在的 doubt 桶，照抄 get_group_notices 那一行的 doubt。不传按 false 处理"
         }
       ],
       "wire": "core"
@@ -4675,6 +4689,12 @@
           "required": false,
           "default": 15000,
           "desc": "等待通知列表的超时（毫秒）；默认 15 秒"
+        },
+        {
+          "name": "doubt",
+          "kind": "bool",
+          "required": false,
+          "desc": "只查指定的 doubt 桶。不传则两桶都查——入群申请常落在 doubt=true 那一侧，只查一侧会读到空列表"
         }
       ],
       "wire": "payload"

@@ -32,16 +32,22 @@ def _row(raw: dict[str, Any]) -> dict[str, Any]:
         "inviter_nickname": raw.get("inviter_nickname", ""),
         "comment": raw.get("comment", ""),
         "action_time": raw.get("action_time", ""),
+        # 这一行来自哪个 doubt 桶。审批时必须原样回传给 `operateSysNotify`，否则客户端会去错的
+        # 列表里找这条通知——那正是"列表里有、却批不了"的成因。
+        "doubt": bool(raw.get("doubt")),
     }
 
 
-async def _handle(ctx: Any, count: Any = None, timeout_ms: Any = None,
+async def _handle(ctx: Any, count: Any = None, timeout_ms: Any = None, doubt: Any = None,
                   **_: Any) -> dict[str, Any]:
     params: dict[str, Any] = {}
     if count not in (None, ""):
         params["count"] = int(count)
     if timeout_ms not in (None, ""):
         params["timeout_ms"] = int(timeout_ms)
+    # 不传 doubt 时两侧都查（payload 的默认行为）；传了就只查那一侧。
+    if doubt not in (None, ""):
+        params["doubt"] = doubt in (True, "true", 1, "1")
     data = await call(ctx, "group.notices", params, "group notices")
     notifies = [_row(item) for item in (data.get("notifies") or []) if isinstance(item, dict)]
     return {

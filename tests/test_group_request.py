@@ -104,6 +104,25 @@ async def test_refusing_carries_the_reason():
     assert payload["postscript"] == "不加人"
 
 
+async def test_the_doubt_bucket_travels_from_the_listing_to_the_operation():
+    """`operateSysNotify(doubt, ...)` looks the notification up in the list that flag selects.
+
+    A row found in the `doubt: true` bucket must be approved with `doubt: true`, otherwise the client
+    searches a list the notification is not in. `get_group_notices` reports the bucket on every row
+    for exactly this round trip.
+    """
+    ctx = Ctx({"result": None})
+    await SetGroupAddRequestAction().run(ctx, flag="1", approve=True, doubt=True)
+    assert ctx.seen[0][1]["doubt"] is True
+
+
+async def test_omitting_doubt_keeps_the_old_behaviour():
+    """Every earlier caller sent no `doubt`; they must keep getting `false` on the payload side."""
+    ctx = Ctx({"result": None})
+    await SetGroupAddRequestAction().run(ctx, flag="1", approve=True)
+    assert "doubt" not in ctx.seen[0][1]
+
+
 async def test_a_missing_flag_is_refused_before_calling_out():
     """The flag cannot be guessed: it is a server-side handle, not derivable from the message."""
     ctx = Ctx()
@@ -170,19 +189,52 @@ def test_a_resolvable_applicant_still_gets_a_number():
 def test_doubt_is_captured_from_the_callback_and_not_referenced_out_of_scope():
     """Measured failure: `doubt is not defined`, thrown *after* the call had already succeeded.
 
-    `groupEvent`'s selector receives `(doubt, list)` and returns the list; the rows are built outside
-    that closure, so `doubt` has to be captured. A working request that then throws is the worst
-    shape of bug -- the notifications were fetched and the caller saw an error.
+    `groupEvent`'s selector receives `(flag, seq, notifies)` and returns the list; the rows are built
+    outside that closure, so the flag has to be captured. A working request that then throws is the
+    worst shape of bug -- the notifications were fetched and the caller saw an error.
     """
     source = MODULE.read_text(encoding="utf-8")
     start = source.index("if (op === 'group.notices')")
     end = source.index("if (op === 'group.request.operate')")
     body = source[start:end]
-    assert "let doubtFlag = false;" in body
-    assert "doubtFlag = Boolean(doubt);" in body
-    assert "doubt: doubtFlag" in body
+    assert "let echoed = doubt;" in body, "回调的 doubt 必须先在闭包里接住"
+    assert "echoed = Boolean(flag);" in body
+    assert "doubt: Boolean(bucket.doubt)" in body
     # And it must not reference the bare name in the returned object.
     assert "doubt: Boolean(doubt)" not in body
+
+
+def test_both_doubt_buckets_are_queried():
+    """A join request can live in the `doubt: true` bucket.
+
+    NapCat's `findNotify` asks `false` then `true`; its `get_group_add_request` asks `true` only.
+    Querying just `false` is what made a genuinely pending request report `count: 0` -- and an empty
+    list then read as "nothing pending" instead of "wrong bucket".
+    """
+    source = MODULE.read_text(encoding="utf-8")
+    start = source.index("if (op === 'group.notices')")
+    end = source.index("if (op === 'group.request.operate')")
+    body = source[start:end]
+    assert "await query(false)" in body
+    assert "await query(true)" in body
+    # Pinning one bucket stays possible, which is what keeps the "ask both" cost opt-out-able.
+    assert "pinnedDoubt" in body
+
+
+def test_each_row_says_which_bucket_it_came_from():
+    """`operateSysNotify(doubt, ...)` looks the notification up in the list that flag selects.
+
+    Approving a row from the `true` bucket while passing `false` asks the client to act on something
+    that is not in the list it is reading.
+    """
+    source = MODULE.read_text(encoding="utf-8")
+    start = source.index("if (op === 'group.notices')")
+    end = source.index("if (op === 'group.request.operate')")
+    assert "doubt: Boolean(bucket.doubt)" in source[start:end]
+
+    python = (Path(ROOT) / "src" / "qsick" / "onebot" / "actions" / "group_admin"
+              / "get_group_notices.py").read_text(encoding="utf-8")
+    assert '"doubt": bool(raw.get("doubt"))' in python, "Python 侧必须把 doubt 一起交出去"
 
 
 def test_the_list_comes_from_the_pair_napcat_uses():

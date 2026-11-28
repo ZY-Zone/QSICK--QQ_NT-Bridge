@@ -26,7 +26,7 @@ _ACTIONS = {"agree": "agree", "approve": "agree", "refuse": "refuse", "reject": 
 
 async def _handle(ctx: Any, flag: str = "", sub_type: str = "", approve: Any = True,
                   reason: str = "", type: Any = "", group_id: Any = None,
-                  **_: Any) -> dict[str, Any]:
+                  doubt: Any = None, **_: Any) -> dict[str, Any]:
     if not flag:
         raise ActionError("set_group_add_request: flag is required "
                           "(read it from get_group_notices)", models.BAD_REQUEST)
@@ -41,10 +41,22 @@ async def _handle(ctx: Any, flag: str = "", sub_type: str = "", approve: Any = T
         payload["group_code"] = str(group_id)
     if reason:
         payload["postscript"] = str(reason)
+    # Which bucket the notification was found in, as `get_group_notices` reported it.
+    #
+    # `operateSysNotify(doubt, ...)` takes that flag as its first argument, and the client looks the
+    # notification up in the list that flag selects. Passing `false` for a row that came from the
+    # `true` bucket asks it to act on something that is not in the list it is looking at.
+    #
+    # Omitted means false, which is what every earlier caller sent -- so a caller that does not know
+    # about the field keeps behaving exactly as before.
+    if doubt not in (None, ""):
+        payload["doubt"] = doubt in (True, "true", 1, "1")
     result = await call(ctx, "group.request.operate", payload, "handle group request")
     out: dict[str, Any] = {"flag": str(flag), "action": payload["action"]}
     if request_type:
         out["sub_type"] = request_type
+    if "doubt" in payload:
+        out["doubt"] = payload["doubt"]
     if result.get("result") is not None:
         out["result"] = result["result"]
     return out
