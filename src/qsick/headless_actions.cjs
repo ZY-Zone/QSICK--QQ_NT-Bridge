@@ -2464,9 +2464,13 @@ function createActionDispatcher(options = {}) {
       //
       // Same rule NapCat uses (`apis/group.ts:551`): `postscript: reason ?? ' '`, with the comment
       // "仅传空值可能导致处理失败，故默认给个空格".
+      //
+      // `allowEmpty = true`, and that is the whole point: the first attempt at this fix substituted
+      // the space but still asked `text()` for a non-empty value -- and `' '.trim()` is empty, so it
+      // threw exactly the same error. What `text()` still guards here is the type and the NUL byte.
       const rawPostscript = (p.postscript === undefined || p.postscript === null)
         ? '' : String(p.postscript);
-      const postscript = text(rawPostscript.trim() ? rawPostscript : ' ', 'postscript', false);
+      const postscript = text(rawPostscript.trim() ? rawPostscript : ' ', 'postscript', true);
       const action = text(p.action === undefined ? 'agree' : String(p.action));
       // NTGroupRequestOperateTypes: 1 agree, 2 refuse, 3 ignore.
       const operateType = { agree: 1, refuse: 2, ignore: 3 }[action];
