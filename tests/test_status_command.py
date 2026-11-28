@@ -83,7 +83,8 @@ def session_root(tmp_path):
     return tmp_path
 
 
-def test_the_switch_defaults_to_off(session_root):
+def test_an_explicit_false_in_the_file_reads_as_off(session_root):
+    """The fixture writes `"QSenabled": false`, so this is the deliberate-off case."""
     from qsick import headless
 
     assert headless.session_status_command(
@@ -117,11 +118,27 @@ def test_the_session_list_carries_the_flag(session_root):
     assert rows and rows[0]["status_command"] is True
 
 
-def test_a_session_without_the_key_reports_off(session_root):
+def test_a_switched_off_session_reports_off(session_root):
+    """The fixture stores `QSenabled: false`; the session list must carry that answer through."""
     from qsick import headless
 
     rows = headless.read_session_dirs(session_root)
     assert rows[0]["status_command"] is False
+
+
+def test_a_session_file_without_the_key_reports_on(tmp_path):
+    """A session created before this switch existed has no key at all -- it now answers by default."""
+    from qsick import headless
+
+    directory = headless.session_dll_dir(tmp_path) / "k3m9"
+    directory.mkdir(parents=True)
+    (directory / headless.PIPE_DLL_CONFIG).write_text(json.dumps({
+        "session": {"tmp_id": "k3m9", "port": 7601, "nowport": 7601},
+        "port": 7601, "nowport": 7601,
+    }), encoding="utf-8")
+
+    rows = headless.read_session_dirs(tmp_path)
+    assert rows and rows[0]["status_command"] is True
 
 
 # --------------------------------------------------------- the runtime responder
@@ -345,12 +362,34 @@ def test_starting_a_session_keeps_the_switch_on(tmp_path, monkeypatch):
         headless.read_session_config("k3m9", tmp_path)) is True
 
 
-def test_a_brand_new_session_defaults_to_off():
-    """Answering is something an operator switches on; a fresh session has to keep quiet."""
+def test_a_brand_new_session_defaults_to_on():
+    """Absence means on: silencing a session is the deliberate act, not enabling it.
+
+    The switch used to default to off, which meant every new session had to be switched on before
+    `#QS` would answer -- the operator asked for the opposite default.
+    """
     from qsick import headless
 
-    assert headless.session_status_command({}) is False
-    assert headless.session_status_command({"session": {}}) is False
+    assert headless.session_status_command({}) is True
+    assert headless.session_status_command({"session": {}}) is True
+
+
+def test_an_explicit_false_still_turns_it_off():
+    """The default must not swallow a deliberate "off" at either level."""
+    from qsick import headless
+
+    assert headless.session_status_command({"QSenabled": False}) is False
+    assert headless.session_status_command({"session": {"QSenabled": False}}) is False
+    assert headless.session_status_command({"session": {"status_command": False}}) is False
+
+
+def test_the_top_level_key_wins_over_the_nested_one():
+    from qsick import headless
+
+    assert headless.session_status_command(
+        {"QSenabled": True, "session": {"QSenabled": False}}) is True
+    assert headless.session_status_command(
+        {"QSenabled": False, "session": {"QSenabled": True}}) is False
 
 
 def test_the_launch_path_carries_the_flag_forward():

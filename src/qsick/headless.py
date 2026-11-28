@@ -335,29 +335,42 @@ def write_session_ports(tmp_id: str, root: Path | str = ROOT_NAME,
 def session_flag_enabled(config: dict[str, Any]) -> bool:
     """The top-level `QSenabled` flag, read the way the DLL reads `port`.
 
+    Absent means **on**. The switch is a way to *silence* a session, not a feature to be unlocked:
+    a monitor account that never answers is the rarer case, and a default of "off" meant an operator
+    had to remember to turn it on for every session they created.
+
     Separate from :func:`session_status_command` only so the two levels can be reasoned about apart;
     the legacy nested spellings live in that function.
     """
-    return bool(config.get("QSenabled"))
+    value = config.get("QSenabled")
+    return True if value is None else bool(value)
 
 
 def session_status_command(config: dict[str, Any]) -> bool:
-    """Whether this session answers the `#QS` status command.
+    """Whether this session answers the `#QS` status command. Default: yes.
 
     Stored as a top-level `QSenabled` in the session's own `qsick_pipe.json`, next to `port` and
     `ws_token`: the file is rewritten in full on every launch, so anything not read back from it here
     would reset. A nested `session.QSenabled` and the older `session.status_command` are also
     accepted, because sessions created by the first version of this switch wrote it there.
 
-    Opt-in per session rather than global, because the question it answers is per account: one
-    session may be a bot that should answer, while another on the same machine is a personal account
-    that should stay quiet.
+    Per session rather than global, because the question it answers is per account: one session may
+    be a bot that should answer, while another on the same machine is a personal account that should
+    stay quiet. What changed is only the default -- silence is now something you ask for.
+
+    Precedence, highest first: top-level `QSenabled`, then `session.QSenabled`, then the legacy
+    `session.status_command`. An explicit `false` at any level that was actually written wins, so a
+    session switched off through the WebUI stays off across launches.
     """
-    if session_flag_enabled(config):
-        return True
+    if "QSenabled" in config:
+        return bool(config.get("QSenabled"))
     block = config.get("session")
     block = block if isinstance(block, dict) else {}
-    return bool(block.get("QSenabled") or block.get("status_command"))
+    if "QSenabled" in block:
+        return bool(block.get("QSenabled"))
+    if "status_command" in block:
+        return bool(block.get("status_command"))
+    return True
 
 
 def set_session_status_command(tmp_id: str, enabled: bool,
@@ -2620,7 +2633,7 @@ class HeadlessManager:
                 # `#QS` 应答开关。字段名 `QSenabled`，顶层，和 DLL 读 `port` 的方式一致。
                 #
                 # 它属于这个 session 而不是这次启动，所以从上一份配置原样搬过来；没有上一份时
-                # 默认关闭（应答是要主动打开的行为）。
+                # 默认开启——要安静就在 WebUI 里关掉那个 session，而不是每个新 session 都得记得打开。
                 "QSenabled": session_status_command(previous),
                 # ABSOLUTE, and it has to be.
                 #
