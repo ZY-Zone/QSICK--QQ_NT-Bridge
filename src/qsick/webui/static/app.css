@@ -1061,6 +1061,12 @@ body.qr-window.embedded .qr-window-card { padding: 12px; }
   font-family: var(--mono); font-size: 10.5px; color: var(--faint);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* 「这条配置带 token」的标记。只表示存在与否，内容不回显。 */
+.net-row-main span.net-token {
+  display: inline-block; align-self: flex-start; padding: 0 6px; border-radius: 999px;
+  border: 1px solid var(--line-strong); color: var(--sky-strong); background: var(--panel);
+  font-size: 9.5px; letter-spacing: 0.3px;
+}
 .net-empty {
   display: flex; flex-direction: column; gap: 3px; padding: 22px 4px;
   color: var(--faint); font-size: 11.5px;

@@ -60,13 +60,17 @@ class ReverseWebSocketClient:
         account is not in.
         """
         self.runtime = runtime
-        #: `(url, account, report_self, protocol, profile_id)`.
+        #: `(url, account, report_self, protocol, profile_id, token)`.
         #:
         #: `protocol` also travels with the connection, for the same reason ownership does: the fan-out has to know
         #: which protocol this consumer speaks, and the action intake has to know which protocol to decode with.
         #: Before this, every reverse connection received the identical OneBot v11 JSON regardless of what its
         #: profile asked for.
-        self.targets: list[tuple[str, str, bool, str, str]] = []
+        #:
+        #: `token` travels here for the same reason again: it is a property of the *target*, not of this
+        #: process. Two upstreams may require different tokens, and one upstream may require one while our own
+        #: listeners require none.
+        self.targets: list[tuple[str, str, bool, str, str, str]] = []
         for item in targets:
             if isinstance(item, (tuple, list)) and len(item) >= 2:
                 url = str(item[0] or "").strip()
@@ -74,11 +78,13 @@ class ReverseWebSocketClient:
                 report_self = bool(item[2]) if len(item) >= 3 else True
                 protocol = str(item[3] or "").strip() if len(item) >= 4 else ""
                 profile_id = str(item[4] or "").strip() if len(item) >= 5 else ""
+                token = str(item[5] or "").strip() if len(item) >= 6 else ""
             else:
-                url, account, report_self, protocol, profile_id = str(item or "").strip(), "", True, "", ""
+                url, account, report_self, protocol, profile_id, token = (
+                    str(item or "").strip(), "", True, "", "", "")
             if url:
-                self.targets.append((url, account, report_self, protocol, profile_id))
-        self.urls = [url for url, _, _, _, _ in self.targets]
+                self.targets.append((url, account, report_self, protocol, profile_id, token))
+        self.urls = [url for url, *_ in self.targets]
         self.reconnect = max(1.0, reconnect)
         self._task: asyncio.Task[None] | None = None
         self._stopping = asyncio.Event()
@@ -246,7 +252,7 @@ class ReverseWebSocketClient:
         else:
             await self._await_identity()
             connected_self_id = self.runtime.self_id
-        headers = self._headers(connected_self_id)
+        headers = self._headers(connected_self_id, self._token_for(url, account))
         try:
             connector = websockets.connect(url, additional_headers=headers, max_size=16 * 1024 * 1024)
         except TypeError:  # websockets < 12
@@ -417,9 +423,9 @@ class ReverseWebSocketClient:
 
     def _protocol_for(self, url: str, account: str) -> str:
         """Protocol of the profile behind this connection, or empty for the default."""
-        for target_url, target_account, _report, protocol, _profile in self.targets:
-            if target_url == url and target_account == account:
-                return protocol
+        for target in self.targets:
+            if target[0] == url and target[1] == account:
+                return target[3]
         return ""
 
     def _report_for(self, url: str, account: str) -> bool:
@@ -428,13 +434,25 @@ class ReverseWebSocketClient:
         Read from `targets` rather than a second dict built at construction, so the answer cannot drift from the
         connection that is actually being opened.
         """
-        for target_url, target_account, report, _protocol, _profile in self.targets:
-            if target_url == url and target_account == account:
-                return report
+        for target in self.targets:
+            if target[0] == url and target[1] == account:
+                return target[2]
         return True
 
-    def _headers(self, self_id: int | None = None) -> dict[str, str]:
-        token = self.runtime.config.onebot.access_token
+    def _token_for(self, url: str, account: str) -> str:
+        """Token this target requires, or empty for none.
+
+        Falls back to the global `onebot.access_token` when the profile has none: that is what every reverse
+        connection used before a per-profile token existed, and dropping it would silently break existing setups.
+        """
+        for target in self.targets:
+            if target[0] == url and target[1] == account:
+                return target[5] or str(self.runtime.config.onebot.access_token or "")
+        return str(self.runtime.config.onebot.access_token or "")
+
+    def _headers(self, self_id: int | None = None, token: str = "") -> dict[str, str]:
+        if token == "":
+            token = str(self.runtime.config.onebot.access_token or "")
         headers = {
             "X-Self-ID": str(self_id if self_id is not None else self.runtime.self_id),
             "X-Client-Role": "Universal",

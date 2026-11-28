@@ -612,9 +612,10 @@ class Runtime:
                 })
 
         for index, target in enumerate(self._reverse_targets()):
-            # 目标元组从三元组扩到了五元组（多了协议与配置 id），这里解包也跟着走。
-            # 顺便把协议显示出来：网络面板要回答的是"这个端点现在用什么协议说话"。
-            url, account, _report, protocol, _profile = target
+            # 目标元组从三元组扩到五元组，再扩到六元组（加了上游 token）。
+            # 这里按下标取，避免每次加字段都要改解包——面板只需要前几项。
+            url, account = target[0], target[1]
+            protocol = target[3]
             status = self.reverse.status()
             connected = bool(status.get("connected"))
             cards.append({
@@ -1103,7 +1104,7 @@ class Runtime:
         """
         from . import network_profiles as netprofiles
 
-        targets: list[tuple[str, str, bool, str, str]] = []
+        targets: list[tuple[str, str, bool, str, str, str]] = []
         try:
             for account in self._active_accounts():
                 for profile in netprofiles.load_for(self.config, account):
@@ -1119,13 +1120,16 @@ class Runtime:
                             # 于是所有反向连接收到的 JSON 一模一样。
                             protocol_of(profile, self.pipelines.default()),
                             str(profile.get("id") or ""),
+                            # Token the upstream requires. Empty means "fall back to the global
+                            # access_token", which is what every reverse connection used before.
+                            str(profile.get("token") or "").strip(),
                         ))
         except Exception as exc:  # noqa: BLE001 - a broken store must not stop the runtime starting
             log.warn("could not read reverse ws targets from the profile store", error=str(exc))
         if targets:
             return targets
-        # 老配置没有 profile，也就没有协议：留空表示"用默认"。
-        return [(str(url).strip(), "", True, "", "")
+        # 老配置没有 profile，也就没有协议和 token：留空表示"用默认"。
+        return [(str(url).strip(), "", True, "", "", "")
                 for url in self.config.onebot.reverse_ws_urls if str(url).strip()]
 
     async def reload_reverse(self) -> bool:

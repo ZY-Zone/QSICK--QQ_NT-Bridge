@@ -616,6 +616,9 @@ def upsert(profiles: list[dict[str, Any]], payload: dict[str, Any],
             raise ValueError("max_payload_bytes 必须是整数") from None
     if kind == "ws_client":
         item["url"] = str(payload.get("url") or "")
+        # Token this upstream requires, sent as `Authorization: Bearer <token>` on connect. Empty means
+        # "fall back to the global access_token", so an existing config keeps behaving as it did.
+        item["token"] = str(payload.get("token") or "")
         # Reconnect cadence. A server never reconnects, so this field belongs here and nowhere else.
         reconnect = payload.get("reconnect_interval_ms")
         if reconnect not in (None, ""):

@@ -231,7 +231,7 @@ class TestTheReverseClientCarriesTheProtocol:
         from qsick.onebot.reverse import ReverseWebSocketClient
 
         client = ReverseWebSocketClient(_FakeRuntime(), [("ws://a/onebot", "111", False)])
-        assert client.targets == [("ws://a/onebot", "111", False, "", "")]
+        assert client.targets == [("ws://a/onebot", "111", False, "", "", "")]
 
     def test_a_target_with_a_protocol_keeps_it(self):
         from qsick.onebot.reverse import ReverseWebSocketClient

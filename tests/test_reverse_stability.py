@@ -96,14 +96,15 @@ class TestTargets:
     def test_the_owner_travels_with_the_url(self, tmp_path: Path):
         client = ReverseWebSocketClient(build(tmp_path, with_profile=False),
                                         [("ws://a/onebot", "111", False), ("ws://b/onebot", "222", True)])
-        assert client.targets == [("ws://a/onebot", "111", False, "", ""),
-                                 ("ws://b/onebot", "222", True, "", "")]
+        assert client.targets == [("ws://a/onebot", "111", False, "", "", ""),
+                                  ("ws://b/onebot", "222", True, "", "", "")]
         assert client.urls == ["ws://a/onebot", "ws://b/onebot"]
 
     def test_targets_come_from_the_accounts_own_profiles(self, tmp_path: Path):
         runtime = build(tmp_path)
         # The third element is the profile's `report_self_message`, so two profiles can disagree.
-        assert runtime._reverse_targets() == [(URL, ACCOUNT, False, "onebotv11", "p1")]
+        # The sixth is the upstream token (empty here -> fall back to the global one).
+        assert runtime._reverse_targets() == [(URL, ACCOUNT, False, "onebotv11", "p1", "")]
 
 
 class TestAnswerRouting:

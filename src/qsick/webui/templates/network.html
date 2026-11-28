@@ -98,6 +98,10 @@
                 {% endif %}
               </span>
               <span class="net-protocol">{{ protocol_names.get(profile.get("protocol", ""), profile.get("protocol", "")) }}</span>
+              {% if profile.get("token") %}
+              {# 只显示"有没有"，不回显内容：这一行在任何登录用户的屏幕上都能看到。 #}
+              <span class="net-token" title="连接目标时携带 Authorization: Bearer">token</span>
+              {% endif %}
               {% if kind != "ws_client" %}
               <span class="net-account" title="归属该实例：只收它的消息、只执行它的动作">
                 {{ profile.get("instance") or "C0" }}
@@ -184,6 +188,13 @@
       </div>
       <label id="profile-client-fields" hidden>连接地址
         <input id="profile-url" placeholder="ws://127.0.0.1:8080/onebot/v11/ws" spellcheck="false" />
+      </label>
+      {# 目标要求的 token。与服务器的 access token 不是同一件事：那个校验别人连进来，
+          这个证明我们连出去的身份。留空则沿用全局 access token（历史行为）。 #}
+      <label id="profile-client-token-wrap" hidden>Access token
+        <input id="profile-client-token" type="password" placeholder="留空则沿用全局 token"
+               autocomplete="new-password" />
+        <small class="hint">连接目标时作为 <code>Authorization: Bearer &lt;token&gt;</code> 发送。</small>
       </label>
       {# 重连间隔只对 ws 客户端有意义：服务器不会主动重连，给它这个字段会让人以为它有用。 #}
       <label id="profile-reconnect-wrap" hidden>重连间隔（毫秒）
@@ -298,6 +309,7 @@
       // server kinds -- but not http client, which has no WebSocket transport at all.
       document.getElementById("profile-max-payload-wrap").hidden = kind === "ws_client";
       document.getElementById("profile-reconnect-wrap").hidden = kind !== "ws_client";
+      document.getElementById("profile-client-token-wrap").hidden = kind !== "ws_client";
       document.getElementById("profile-report-self").checked =
         profile ? !!profile.report_self_message : false;
       document.getElementById("profile-enable-ws").checked =
@@ -313,6 +325,8 @@
       setPath(profile && profile.path ? profile.path : (kind === "http" ? "/" : "/ws"));
       document.getElementById("profile-token").value = profile && profile.token ? profile.token : "";
       document.getElementById("profile-url").value = profile && profile.url ? profile.url : "ws://127.0.0.1:8080/onebot/v11/ws";
+      document.getElementById("profile-client-token").value =
+        profile && profile.token ? profile.token : "";
       // 账号：沿用配置里的值；新配置默认当前页面选中的账户。
       // 配置里存的实例如果已经不存在（例如实例被删），select 会落回第一项——保存时才由后端校验并报错，
       // 而不是让界面悄悄把它改成"全部实例"。
@@ -391,6 +405,7 @@
       if (kind === "ws_client") {
         payload.url = document.getElementById("profile-url").value;
         payload.reconnect_interval_ms = Number(document.getElementById("profile-reconnect").value || 0);
+        payload.token = document.getElementById("profile-client-token").value;
       } else {
         payload.host = document.getElementById("profile-host").value;
         payload.port = Number(document.getElementById("profile-port").value || 0);
