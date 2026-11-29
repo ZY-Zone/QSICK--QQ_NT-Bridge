@@ -488,6 +488,47 @@ function createActionDispatcher(options = {}) {
     remember(uin, facts.get(uin));
     return uidByUin.get(uin);
   }
+  /**
+   * Send one OIDB request, preferring the hook-backed binary path.
+   *
+   * This mirrors exactly what the `oidb.call` op does, and for a measured reason: sending through
+   * `headless_oidb.sendOidb` alone returns `result=145 请求包解析失败` for both 0x8FC_2 and 0xED3_1,
+   * while the same body through `sendOidbRaw` succeeds.
+   *
+   * The difference is the napi2native hook. `sendOidbRaw` installs it before sending; without it the
+   * client's transport mangles a Buffer argument, so the server receives a packet it cannot parse.
+   * Routing every new OIDB op through this helper means none of them can rediscover that the hard way.
+   */
+  async function sendOidbThrough(session_, cmd, subCmd, body, timeoutMs, reserved) {
+    let binary = null;
+    try {
+      binary = typeof options.loadModule === 'function'
+        ? options.loadModule('headless_groupfile.cjs')
+        : require('./headless_groupfile.cjs');
+    } catch (error) { binary = null; }
+    if (binary && typeof binary.sendOidbRaw === 'function') {
+      try {
+        await binary.sendOidbRaw(() => session_.getMsgService(), cmd, subCmd, body, {
+          require: typeof require === 'function' ? require
+            : (options.loadModule && options.loadModule.require),
+          reserved,
+        });
+        return { transport: 'napi2native', name: 'OidbSvcTrpcTcp.0x'
+          + Number(cmd).toString(16).toUpperCase() + '_' + subCmd, errorCode: 0 };
+      } catch (error) {
+        const code = error && error.code;
+        // A refusal is an answer: report it rather than retrying through the string path.
+        if (code === 'TRANSPORT') throw error;
+        // NO_BUFFER: the hook ran but the reply carried nothing usable. The string path may still
+        // have an `rsp`, so fall through instead of declaring failure.
+      }
+    }
+    const oidb = typeof options.loadModule === 'function'
+      ? options.loadModule('headless_oidb.cjs')
+      : require('./headless_oidb.cjs');
+    return oidb.sendOidb(() => session_.getMsgService(), cmd, subCmd, body, timeoutMs, 'trpc', reserved);
+  }
+
   function normalizeGroup(g) {
     if (!object(g) || typeof g.groupName !== 'string') badResult('Malformed group record');
     return { group_id: resultId(g.groupCode, 'groupCode'), group_name: g.groupName,
@@ -2839,9 +2880,14 @@ function createActionDispatcher(options = {}) {
     const inner = new oidb.ProtoWriter()
       .bytes(1, Buffer.from(targetUid, 'utf8'))
       .bytes(5, Buffer.from(title, 'utf8'))
-      // int32 negative values are sign-extended to 64 bits in protobuf, which is what
-      // `ProtoWriter.varint` does for a value above 2^53 as long as it is given the unsigned form.
-      .varint(6, duration >= 0 ? duration : (2 ** 64 + duration))
+      // `-1` goes in as-is: `ProtoWriter._varint` already sign-extends through
+      // `BigInt.asUintN(64, v)`, which is exactly protobuf's int32-on-the-wire form.
+      //
+      // Do NOT pre-convert with `2 ** 64 + duration`: that arithmetic happens in float64, so
+      // `2**64 - 1` becomes …552000 and then …551616 (2^64), which is not a valid uint64 and made
+      // the whole packet unparsable -- the server answered nothing at all and the call timed out
+      // after the full deadline.
+      .varint(6, duration)
       .bytes(7, Buffer.from(title, 'utf8'))
       .toBuffer();
     const body = new oidb.ProtoWriter()
@@ -2851,9 +2897,9 @@ function createActionDispatcher(options = {}) {
 
     let sent;
     try {
-      sent = await oidb.sendOidb(() => s.getMsgService(), 0x8FC, 2, body,
+      sent = await sendOidbThrough(s, 0x8FC, 2, body,
         p.timeout_ms === undefined ? 15000 : integer(p.timeout_ms, 'timeout_ms', 1000, 60000),
-        'trpc', 0);
+        0);
     } catch (error) {
       fail('UPSTREAM', String((error && error.message) || error).slice(0, 300), {
         command: 0x8FC, sub_command: 2, group_id: groupId,
@@ -2899,13 +2945,16 @@ function createActionDispatcher(options = {}) {
 
     const writer = new oidb.ProtoWriter().varint(1, targetId);
     if (isGroup) writer.varint(2, groupRaw); else writer.varint(5, targetId);
-    const body = writer.varint(6, 0).toBuffer();
+    // `ext` is optional in NapCat's proto (`ext: ProtoField(6, ScalarType.UINT32, true)`), so a zero
+    // is omitted rather than written as `30 00`. Measured: writing it produced
+    // `result=145 请求包解析失败` on an otherwise correct packet.
+    const body = writer.toBuffer();
 
     let sent;
     try {
-      sent = await oidb.sendOidb(() => s.getMsgService(), 0xED3, 1, body,
+      sent = await sendOidbThrough(s, 0xED3, 1, body,
         p.timeout_ms === undefined ? 15000 : integer(p.timeout_ms, 'timeout_ms', 1000, 60000),
-        'trpc', 1);
+        1);
     } catch (error) {
       fail('UPSTREAM', String((error && error.message) || error).slice(0, 300), {
         command: 0xED3, sub_command: 1, user_id: targetId,

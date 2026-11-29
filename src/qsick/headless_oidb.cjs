@@ -92,20 +92,18 @@ const all = (map, field) => map.get(field) || [];
 
 /** OIDB envelope: {command, subCommand, body, isReserved}. */
 function encodeOidb(cmd, subCmd, body, reserved) {
-  const writer = new ProtoWriter()
+  // Field 12 is written **always**, including when it is 0.
+  //
+  // Omitting it (what proto3 does for a default-valued scalar) was tried and measured:
+  // `OidbSvcTrpcTcp.0x8FC_2` came back `result=69` — the server rejects the packet rather than
+  // defaulting the field. So the server treats it as required, and `0x60 0x00` is the correct
+  // encoding for "no uid semantics" even though a protobuf encoder would leave it out.
+  return new ProtoWriter()
     .varint(1, cmd)
     .varint(2, subCmd)
-    .bytes(4, body);     // body is field 4
-  // Field 12 is a plain (non-optional) uint32. Protobuf omits a field whose value is the default,
-  // so `isReserved = 0` is sent as **no field at all** -- not as `60 00`.
-  //
-  // That difference is not cosmetic: 0x8FC_2 (set a member's title) is built by NapCat with
-  // `isUid = false` -> `isReserved = 0`, and writing an explicit zero produced a packet the server
-  // acknowledged with an echo and then ignored. Emitting the field only when it is non-zero matches
-  // what protobuf-ts does for NapCat's own encoder.
-  const flag = reserved === undefined ? 1 : reserved;
-  if (flag !== 0) writer.varint(12, flag);
-  return writer.toBuffer();
+    .bytes(4, body)      // body is field 4
+    .varint(12, reserved === undefined ? 1 : reserved)
+    .toBuffer();
 }
 
 function decodeOidb(buf) {

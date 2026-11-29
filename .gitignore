@@ -228,3 +228,5 @@ tools/update_action_wire_status.py
 downloads/
 /tests/test_push_media_url.py
 /market/
+/tests/test_oidb_reserved_encoding.py
+/tests/test_special_title_and_poke.py
