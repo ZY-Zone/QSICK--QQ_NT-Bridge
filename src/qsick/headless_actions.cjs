@@ -36,6 +36,13 @@ const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const invalid = message => fail('INVALID_PARAMS', message);
 const badResult = message => fail('INVALID_RESULT', message);
 
+// First value of one protobuf field, from the Map `headless_oidb.decode` hands back.
+//
+// `decode` collects repeats into an array per field number, so reading a singular field is
+// `(map.get(n) || [])[0]`. That expression appeared once per field in the voice-URL response and
+// the missing-first mistake reads as `undefined` rather than failing, so it lives here instead.
+const firstOf = (map, field) => (map.get(field) || [])[0];
+
 function id(value, name, wide = false) {
   if (typeof value === 'number') {
     if (!Number.isSafeInteger(value) || value <= 0) invalid(`${name} must be a positive safe integer or decimal string`);
@@ -232,7 +239,11 @@ const UNRESOLVED = Object.freeze({
   'group.honor': 'Group honors are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupHonorInfo); no kernel equivalent',
   'get_group_system_msg': 'Requires the group-notify pull chain (NapCat uses getGroupNotifiesUnreadCount plus a notifies fetch); not implemented',
   'get_profile_like': 'Profile-like reads go through NodeIKernelProfileLikeService, whose response shape has not been measured on this client',
-  'media.url': 'Resolving a bare file id to a URL needs the media cache the receive path builds; pass message_id + element_id + chat to use media.download instead. Private files go through `private.file.download_url`, group files through `group.file.download` -- both are separate commands, not this one',
+  // `media.url` used to be listed here. It now answers for voice: a received voice element carries
+  // no URL, and the picture rkey route does not work for it (measured: HTTP 400 for appid 1403 with
+  // and without a token). Voice comes from NTV2 rich media instead -- OIDB 0x126E_200 group /
+  // 0x126D_200 private -- which is implemented below. Pictures keep their rkey route, files keep
+  // their download commands.
   // Group notices are the third member of the cookies family, despite living under group.*.
   //
   // NapCat reads them with `RequestUtil.HttpGetJson` against the qun.qq.com notice endpoint
@@ -404,6 +415,9 @@ const REQUIREMENTS = Object.freeze({
   // was never looking at them.
   'forward.send': ['Msg', 'multiForwardMsgWithComment'],
   'media.download': ['Msg', 'downloadRichMedia', 'addKernelMsgListener', 'removeKernelMsgListener'],
+  // Voice URLs come from an OIDB exchange (0x126E_200 / 0x126D_200), not a kernel rich-media call,
+  // so the only thing it needs from the service is the SSO channel.
+  'media.url': ['Msg', 'sendSsoCmdReqByContend'],
   'recent.list': ['RecentContact', 'getRecentContactListSnapShot'],
   'message.reactions': ['Msg', 'getMsgEmojiLikesList'],
   // Setting a reaction, as opposed to listing the ones on a message.
@@ -1102,6 +1116,9 @@ function createActionDispatcher(options = {}) {
     const NO_GROUP_ID_OPS = new Set([
       'friend.like', 'cache.clean', 'forward.get', 'media.download', 'recent.list',
       'message.reactions', 'message.emoji_like', 'system.ocr', 'system.rkey', 'system.oidb_probe',
+      // Addresses a chat by `scope`: a group by group_id, a private chat by user_id. Without the
+      // exemption the private branch was unreachable -- it failed on the group_id check first.
+      'media.url',
       // A raw OIDB call addresses nothing by itself: the command and its body are the whole request,
       // and the target (if any) is encoded inside `body_hex`. Without this exemption it failed with
       // "group_id must be a positive canonical decimal ID" before its own branch was reached.
@@ -1515,6 +1532,179 @@ function createActionDispatcher(options = {}) {
       if (!list.length) fail('INVALID_RESULT', 'OIDB returned no rkey entries');
       if (session() !== s) fail('NOT_READY', 'QQNT session changed during rkey fetch');
       return { rkeys: list.map(item => ({ rkey: item.rkey, ttl: item.ttl, type: item.type, time: item.time })) };
+    }
+    if (op === 'media.url') {
+      // Resolve a received media element to a URL on QQ's own content servers.
+      //
+      // Measured on a live session: a received voice element carries only a local `path` and a
+      // `fileUuid` -- no URL at all. The rkey `/download?appid=&fileid=&rkey=` route used for
+      // pictures does not answer for voice either (HTTP 400 for appid 1403, with and without a
+      // token), because voice is served by NTV2 rich media: OIDB 0x126E_200 for a group and
+      // 0x126D_200 for a private chat, both replying with `{domain, urlPath, rKeyParam}` that
+      // concatenate into the address (NapCat's `DownloadGroupPtt` / `DownloadPtt`).
+      //
+      // Only `record` is implemented here. Pictures already resolve through their own rkey route,
+      // and files have dedicated commands (`group.file.download` / `private.file.download_url`);
+      // answering for those from here would mean guessing which route a caller wanted.
+      const kind = text(p.kind, 'kind', false) || '';
+      if (kind !== 'record') {
+        fail('UNSUPPORTED', `media.url handles voice only; ${kind || 'this kind'} has its own `
+          + 'command (pictures: rkey download route; files: group.file.download / private.file.download_url)');
+      }
+      const fileUuid = text(p.file_id ?? p.file_uuid ?? p.file, 'file_id');
+      if (!fileUuid) invalid('file_id is required');
+      const inGroup = String(p.scope || 'group') === 'group';
+      let target;
+      if (inGroup) {
+        target = { groupId: id(p.group_id, 'group_id') };
+      } else {
+        const userId = id(p.user_id, 'user_id');
+        const peerUid = await resolveUid(userId);
+        if (typeof peerUid !== 'string' || !/^u_[A-Za-z0-9_-]+$/.test(peerUid)) {
+          fail('UNSUPPORTED', 'No verified private-peer UID for this voice download');
+        }
+        target = { peerUid };
+      }
+      const oidb = typeof options.loadModule === 'function'
+        ? options.loadModule('headless_oidb.cjs')
+        : require('./headless_oidb.cjs');
+
+      // NTV2RichMediaReq. Field numbers from the client's own schema:
+      //   1 reqHead{1 common{1 requestId, 2 command}, 2 scene{101 requestType, 102 businessType,
+      //     200 sceneType, 201 c2C{1 accountType, 2 targetUid}, 202 group{1 groupUin}},
+      //             3 client{1 agentType}}
+      //   3 download{1 node{2 fileUuid, 3 storeId, 4 uploadTime, 5 ttl, 6 subType},
+      //              2 download{2 video{1 busiType, 2 sceneType}}}
+      const scene = new oidb.ProtoWriter()
+        .varint(101, 1)     // requestType: download
+        .varint(102, 3)     // businessType: ptt
+        .varint(200, inGroup ? 2 : 1);
+      if (inGroup) scene.bytes(202, new oidb.ProtoWriter().varint(1, target.groupId).toBuffer());
+      else {
+        scene.bytes(201, new oidb.ProtoWriter()
+          .varint(1, 2)     // accountType: uid
+          .bytes(2, Buffer.from(target.peerUid, 'utf8'))
+          .toBuffer());
+      }
+      const head = new oidb.ProtoWriter()
+        .bytes(1, new oidb.ProtoWriter().varint(1, 1).varint(2, 200).toBuffer())
+        .bytes(2, scene.toBuffer())
+        .bytes(3, new oidb.ProtoWriter().varint(1, 2).toBuffer())
+        .toBuffer();
+      const node = new oidb.ProtoWriter()
+        .bytes(2, Buffer.from(fileUuid, 'utf8'))
+        .varint(3, 1)       // storeId
+        .varint(4, 0)       // uploadTime
+        .varint(5, 0)       // ttl
+        .varint(6, 0)       // subType
+        .toBuffer();
+      const downloadExt = new oidb.ProtoWriter()
+        .bytes(2, new oidb.ProtoWriter().varint(1, 0).varint(2, 0).toBuffer())
+        .toBuffer();
+      const body = new oidb.ProtoWriter()
+        .bytes(1, head)
+        .bytes(3, new oidb.ProtoWriter().bytes(1, node).bytes(2, downloadExt).toBuffer())
+        .toBuffer();
+
+      // 0x126E_200 for a group, 0x126D_200 for a private chat; `isReserved=0` is what the client
+      // builds for both.
+      const command = inGroup ? 0x126E : 0x126D;
+
+      // Send it through the **binary** channel first, and only fall back to the string one.
+      //
+      // Measured: the string path (`headless_oidb.sendOidb` -> `sendSsoCmdReqByContend` with the
+      // packet as a JS string) answers `result=145 请求包解析失败` for this request, while the very
+      // same bytes through `sendOidbRaw` (the napi2native hook, which carries a Buffer) return
+      // errorCode=0. The string form is lossy for protobuf bytes -- protobuf is not UTF-8 -- which is
+      // exactly why `oidb.call` prefers the hook too. A voice URL request is the first op here whose
+      // body carries non-ASCII bytes, so this path had never been exercised before.
+      let responseBody = null;
+      let errorCode = 0;
+      let errorMessage = '';
+      let transport = '';
+      let binary = null;
+      try {
+        binary = typeof options.loadModule === 'function'
+          ? options.loadModule('headless_groupfile.cjs')
+          : require('./headless_groupfile.cjs');
+      } catch (error) {
+        binary = null;
+      }
+      if (binary && typeof binary.sendOidbRaw === 'function') {
+        try {
+          const raw = await binary.sendOidbRaw(() => s.getMsgService(), command, 200, body, {
+            require: typeof require === 'function'
+              ? require
+              : (options.loadModule && options.loadModule.require),
+            reserved: 0,
+          });
+          // `sendOidbRaw` hands back the OIDB **body**, not the envelope: `oidb.call` publishes the
+          // same buffer raw as `body_hex`, and parsing that as the inner response is what works.
+          // Wrapping it in `decodeOidb` here stripped a layer that was not there, and the parse then
+          // failed with "no header" for a request the server had already answered successfully.
+          responseBody = Buffer.isBuffer(raw) ? raw : Buffer.from(raw || []);
+          errorCode = 0;      // a non-zero SSO result throws inside sendOidbRaw
+          errorMessage = '';
+          transport = 'napi2native';
+        } catch (error) {
+          const code = error && error.code;
+          // A transport refusal is an answer worth reporting; NO_BUFFER means "the hook ran but had
+          // nothing to hand back", which the string path may still answer.
+          if (code === 'TRANSPORT') {
+            fail('UPSTREAM', String((error && error.message) || error).slice(0, 300),
+              { command, sub_command: 200, transport: 'napi2native' });
+          }
+        }
+      }
+      if (!responseBody) {
+        const svc = service(s, 'Msg', ['sendSsoCmdReqByContend']);
+        const result = await oidb.sendOidb(() => svc, command, 200, body,
+          Math.max(5000, timeoutMs), 'trpc', 0);
+        errorCode = Number(result.errorCode || 0);
+        errorMessage = result.errorMsg || '';
+        responseBody = result.body || Buffer.alloc(0);
+        transport = 'sendSsoCmdReqByContend';
+      }
+      if (errorCode !== 0) {
+        fail('SERVICE_ERROR',
+          (errorMessage || ('OIDB returned errorCode=' + errorCode))
+            + ' | command=0x' + command.toString(16).toUpperCase() + ' sub=200'
+            + ' transport=' + transport
+            + ' bodyHex=' + responseBody.toString('hex').slice(0, 120),
+          { serviceCode: errorCode });
+      }
+      if (session() !== s) fail('NOT_READY', 'QQNT session changed during the voice URL lookup');
+
+      // NTV2RichMediaResp: 1 respHead{2 retCode, 3 message}, 3 download{1 rKeyParam,
+      // 3 info{1 domain, 2 urlPath}}. The answer's own retCode is checked because the OIDB
+      // envelope reports 0 even when the inner request was refused.
+      const root = oidb.decode(responseBody);
+      const inner = firstOf(root, 1);
+      if (!inner) fail('INVALID_RESULT', 'Voice URL response has no header');
+      const headFields = oidb.decode(inner);
+      const innerCode = Number(firstOf(headFields, 2) ?? 0n);
+      const innerMessage = firstOf(headFields, 3);
+      if (innerCode !== 0) {
+        fail('SERVICE_ERROR', `Voice URL request refused: retCode=${innerCode} `
+          + `${innerMessage ? innerMessage.toString('utf8') : ''}`.trim());
+      }
+      const downloadRaw = firstOf(root, 3);
+      if (!downloadRaw) fail('INVALID_RESULT', 'Voice URL response has no download section');
+      const downloadFields = oidb.decode(downloadRaw);
+      const rKeyParam = firstOf(downloadFields, 1);
+      const infoRaw = firstOf(downloadFields, 3);
+      if (!infoRaw) fail('INVALID_RESULT', 'Voice URL response has no download info');
+      const info = oidb.decode(infoRaw);
+      const domain = firstOf(info, 1);
+      const urlPath = firstOf(info, 2);
+      if (!domain || !urlPath) {
+        fail('INVALID_RESULT', 'Voice URL response is missing domain or path');
+      }
+      // `rKeyParam` already starts with `?` and carries the token, which is why the client
+      // concatenates rather than joins.
+      const url = `https://${domain.toString('utf8')}${urlPath.toString('utf8')}`
+        + (rKeyParam ? rKeyParam.toString('utf8') : '');
+      return { url, kind: 'record', scope: inGroup ? 'group' : 'private', file_id: fileUuid };
     }
     if (op === 'emoji.favorites') {
       const count = integer(p.count === undefined ? 48 : p.count, 'count', 1, 500);

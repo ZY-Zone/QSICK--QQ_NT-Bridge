@@ -95,7 +95,9 @@ class TestMediaUsesTheMessagesAccount:
 
         element = type("Element", (), {"type": "image", "data": {"file_id": "abc"}})()
         # No payload-side URL, so the rkey path is what runs.
-        async def no_payload(self, element, scope):  # noqa: ANN001
+        # `peer` and `account` are both part of the signature now: a voice URL cannot be asked for
+        # without the chat, and the payload request must name the account.
+        async def no_payload(self, element, scope, peer=None, account=""):  # noqa: ANN001
             return None
 
         resolver._payload_url = no_payload.__get__(resolver)  # type: ignore[assignment]

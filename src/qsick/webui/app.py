@@ -2610,8 +2610,10 @@ def create_app(runtime: "Runtime") -> FastAPI:
             else:
                 scope = "group" if target.is_group else "private"
                 try:
-                    remote = await runtime.media.url_for(element, scope=scope,
-                                                        account=str(getattr(target, "account", "") or ""))
+                    remote = await runtime.media.url_for(
+                        element, scope=scope,
+                        account=str(getattr(target, "account", "") or ""),
+                        peer=getattr(target, "chat_id", None))
                 except Exception as exc:  # noqa: BLE001
                     return PlainTextResponse(f"could not build the URL: {exc}", status_code=502)
                 if not remote:
@@ -2640,7 +2642,8 @@ def create_app(runtime: "Runtime") -> FastAPI:
                 try:
                     runtime.rkey.forget(account)
                     rebuilt = await runtime.media.url_for(
-                        element, scope="group" if target.is_group else "private", account=account)
+                        element, scope="group" if target.is_group else "private", account=account,
+                        peer=getattr(target, "chat_id", None))
                 except Exception:  # noqa: BLE001 - the first error is the one worth reporting
                     rebuilt = ""
                 # A different token is worth one more request; the same one would answer the same way.

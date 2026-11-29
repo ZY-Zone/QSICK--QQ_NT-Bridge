@@ -100,8 +100,11 @@ class EventMapper:
             message.account = str(self.self_id)
         scope = "group" if message.is_group else "private"
         # The message's own account, because a media URL is only valid for the account that received it.
+        # `peer` matters for voice: its URL comes from a command that has to name the conversation.
         await E.resolve_media(message.elements,
-                              lambda el: self.media.url_for(el, scope=scope, account=str(message.account)))
+                              lambda el: self.media.url_for(el, scope=scope,
+                                                            account=str(message.account),
+                                                            peer=message.chat_id))
         # 写库挪到线程池：store.put 是同步 SQLite 事务，直接在事件循环里跑会
         # 阻塞随后要处理的每一条消息与动作（发送和接收都会排队等它提交）。
         await asyncio.to_thread(self.store.put, message)

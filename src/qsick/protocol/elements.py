@@ -16,6 +16,10 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable
 
+from ..log import get_logger
+
+log = get_logger("Protocol.Elements")
+
 # OneBot-facing segment names we can produce.
 ONE_BOT_TYPES = {
     "text",
@@ -122,13 +126,23 @@ async def resolve_media(elements: list[Element], resolver: UrlResolver | None) -
         if resolver is not None:
             try:
                 url = await resolver(element)
-            except Exception:  # a broken resolver must not lose the message
+            except Exception as exc:  # a broken resolver must not lose the message
                 url = None
+                # Not silent any more: a swallowed resolver error is indistinguishable from "this
+                # kind has no URL", and that ambiguity cost several rounds on voice forwarding.
+                log.debug("media url resolver raised", kind=element.type,
+                          error=f"{type(exc).__name__}: {exc}")
         if url:
             element.data["url"] = url
         elif stored.startswith("/"):
             # No token could be had. An absolute URL is still more useful than a bare path.
             element.data["url"] = IMAGE_HOST + stored
+        elif resolver is not None:
+            # No URL and nothing to fall back to: say so, with the kind and the id it does have.
+            # Voice is the case that matters -- it is the only kind whose only route is the resolver,
+            # so a `None` here means the segment goes out carrying a bare fileUuid.
+            log.debug("media url unresolved", kind=element.type,
+                      file_id=str(element.data.get("file_id") or element.data.get("file") or "")[:48])
     return elements
 
 
@@ -188,7 +202,7 @@ def to_onebot(element: Element) -> dict[str, Any]:
     if t == "image":
         return {"type": "image", "data": _media_data(d, summary_key="summary", extra=("sub_type", "flash"))}
     if t == "record":
-        return {"type": "record", "data": _media_data(d, extra=("duration",))}
+        return {"type": "record", "data": _record_data(d)}
     if t == "video":
         return {"type": "video", "data": _media_data(d, extra=("duration", "thumb"))}
     if t == "file":
@@ -302,6 +316,25 @@ def to_onebot(element: Element) -> dict[str, Any]:
     if element.raw is not None:
         payload["raw"] = element.raw
     return {"type": "unknown", "data": payload}
+
+
+def _record_data(d: dict[str, Any]) -> dict[str, Any]:
+    """语音段的字段，其中 `file` 优先用可下载的地址。
+
+    语音是唯一一个「收到却取不到」的类型：载荷只给它本地 `path` 和 `fileUuid`，没有地址。
+    地址由 `MediaResolver` 经 OIDB 0x126E_200 / 0x126D_200 取回后放进 `url`，这里把它同时
+    写进 `file`——消费者按 `file` 取音频是更常见的写法。
+
+    `fileUuid` 不丢：它被挪到 `file_id`，那是 QQ 侧的稳定句柄，重发或再查都要用。
+    """
+    out = _media_data(d, extra=("duration",))
+    url = str(d.get("url") or "")
+    if url.startswith(("http://", "https://")):
+        original = str(out.get("file") or "")
+        if original and original != url:
+            out.setdefault("file_id", original)
+        out["file"] = url
+    return out
 
 
 def _media_data(d: dict[str, Any], *, summary_key: str | None = None, extra: tuple[str, ...] = ()) -> dict[str, Any]:
