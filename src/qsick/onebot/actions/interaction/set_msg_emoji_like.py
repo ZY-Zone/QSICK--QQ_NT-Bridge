@@ -40,11 +40,16 @@ def _from_cache(ctx: Any, message_id: Any) -> dict[str, Any]:
 async def _handle(ctx: Any, message_id: Any = None, emoji_id: str = "",
                   set: bool = True, group_id: Any = None, user_id: Any = None,
                   message_seq: Any = None, **_: Any) -> dict[str, Any]:
+    # `set` is OneBot v11's field name for "add or remove", and it shadows the builtin of the same
+    # name inside this function. Keeping the parameter name (the protocol dictates it) but never
+    # calling the builtin is what makes this correct; the earlier `set(payload)` raised
+    # `'bool' object is not callable` on **every** call, whatever the arguments.
+    add = bool(set)
     if message_id in (None, ""):
         raise ActionError("set_msg_emoji_like: message_id is required", models.BAD_REQUEST)
 
     payload: dict[str, Any] = {"message_id": str(message_id), "emoji_id": str(emoji_id or ""),
-                               "set": bool(set)}
+                               "set": add}
     # Explicit values first: a caller that just saw the message knows its sequence better than any
     # cache does.
     if group_id not in (None, ""):
@@ -54,7 +59,7 @@ async def _handle(ctx: Any, message_id: Any = None, emoji_id: str = "",
     if message_seq not in (None, ""):
         payload["message_seq"] = str(message_seq)
 
-    if not {"group_id", "user_id"} & set(payload):
+    if not any(key in payload for key in ("group_id", "user_id")):
         payload.update(_from_cache(ctx, message_id))
 
     result = await call(ctx, "message.emoji_like", payload, "emoji like")

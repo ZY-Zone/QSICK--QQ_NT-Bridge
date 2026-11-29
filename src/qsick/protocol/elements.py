@@ -172,9 +172,19 @@ def to_onebot(element: Element) -> dict[str, Any]:
             data["resultId"] = str(d["result_id"])
         return {"type": "face", "data": data}
     if t == "reply":
-        return {"type": "reply", "data": {"id": str(d.get("message_id", d.get("id", "")))}} if d.get(
-            "message_id", d.get("id")
-        ) is not None else {"type": "reply", "data": {}}
+        ident = d.get("message_id", d.get("id"))
+        if ident is None:
+            return {"type": "reply", "data": {}}
+        data = {"id": str(ident)}
+        # Keep the conversation-local sequence as well.
+        #
+        # OneBot v11 addresses a reply by message ID and that is what `id` carries, but Milky's
+        # spec addresses it by `message_seq`, and the payload reports both on an incoming reply.
+        # Dropping the seq here forced the Milky side to either invent one or send an ID where the
+        # spec says a sequence goes, so it is carried alongside instead of discarded.
+        if d.get("seq") not in (None, ""):
+            data["seq"] = str(d["seq"])
+        return {"type": "reply", "data": data}
     if t == "image":
         return {"type": "image", "data": _media_data(d, summary_key="summary", extra=("sub_type", "flash"))}
     if t == "record":

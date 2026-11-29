@@ -97,9 +97,19 @@ def segment_to_part(segment: Any) -> dict[str, Any]:
         return {"kind": KIND_EMOTION, "emotion": {"id": str(face_id)}}
 
     if tag == "reply":
+        # The spec's field is `message_seq` (see `04-数据结构.md`, `type = reply`). It is a
+        # conversation-local sequence, **not** a message ID, so it cannot be stored in `id` even
+        # though both are integers -- doing so sent a sequence to a path that looks messages up by
+        # ID, and the send failed with "reply message_id must be an exact positive decimal string".
+        #
+        # Both spellings are accepted because `message_id` / `id` are what this adapter used before
+        # and existing callers rely on them; `message_seq` is preferred when present.
+        seq = segment.get("message_seq")
+        if seq not in (None, ""):
+            return {"kind": KIND_REPLY, "message_seq": str(seq)}
         ident = segment.get("message_id", segment.get("id"))
         if ident is None or str(ident) == "":
-            raise PartError("reply segment needs 'message_id'")
+            raise PartError("reply segment needs 'message_seq'")
         # Milky 的 message_id 是 int64，可能超出 JS 安全整数范围；内部一律按字符串存。
         return {"kind": KIND_REPLY, "id": str(ident)}
 
@@ -171,6 +181,11 @@ def part_to_segment(part: dict[str, Any]) -> dict[str, Any]:
         return {"type": "face", "face_id": str(emotion.get("id") or "")}
 
     if kind == KIND_REPLY:
+        # The spec names `message_seq`. Emit it whenever the source carried one, and fall back to
+        # `message_id` only when it did not -- a client that reads the documented field should not
+        # have to guess which of the two it is looking at.
+        if part.get("seq") not in (None, ""):
+            return {"type": "reply", "message_seq": _number_or_text(part.get("seq"))}
         return {"type": "reply", "message_id": _number_or_text(part.get("id"))}
 
     if kind in MEDIA_KINDS:

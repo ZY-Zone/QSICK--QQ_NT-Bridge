@@ -271,6 +271,18 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
 
     async def _run_action(protocol: str, name: str, params: dict[str, Any],
                           echo: Any = None) -> dict[str, Any]:
+        # Bind the listener's own account before the action runs.
+        #
+        # A standard OneBot client does not send an `account` field -- it assumes the endpoint it
+        # dialled belongs to one bot. This endpoint does: the network profile that created it names
+        # an instance. Without this, every call but the purely local ones failed with "the request
+        # does not say which account should execute it, and several sessions are running", and the
+        # ones that did answer (`get_login_info`) answered for the *other* logged-in session.
+        #
+        # Milky is excluded because its bridge resolves the owner itself, with its own error codes;
+        # a value injected here would only mask its ambiguity check.
+        if config.account and protocol != "milky" and "account" not in params:
+            params = {**params, "account": config.account}
         pipelines = _pipelines()
         if pipelines is None:
             return await runtime.invoke(name, {**params, "echo": echo})

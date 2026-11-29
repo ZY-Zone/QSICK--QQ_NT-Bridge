@@ -226,7 +226,22 @@ tools/update_action_wire_status.py
 
 # Files the WebUI downloaded for the message cache page.
 downloads/
-/tests/test_push_media_url.py
+
+# --------------------------------------------------------------- market 子项目
+# 目录里只剩 __pycache__ 残留，没有任何源码入库（`git ls-files market` 为空）。上面的
+# `market/market.db*` 与 `market/.staging-*` 挡住的是运行期数据；这里把整个目录一并挡住，
+# 免得将来跑一次留下的缓存又被 `git add -A` 收进来。真要恢复这个子项目时删掉这条即可。
 /market/
-/tests/test_oidb_reserved_encoding.py
-/tests/test_special_title_and_poke.py
+
+# 曾经有三条规则点名忽略 tests/ 下的测试文件：
+#
+#     /tests/test_push_media_url.py
+#     /tests/test_oidb_reserved_encoding.py
+#     /tests/test_special_title_and_poke.py
+#
+# 它们是测试，不是脚手架：`pytest` 会跑它们，它们也确实抓到过回归。被忽略的后果是这些用例
+# 永远进不了仓库——新克隆的机器上少跑几十条断言，而且没有任何提示。已删除。
+#
+# 与上面「local test / probe scripts」一节的边界是目录，不是命名：`tools/` 里按前缀筛掉的
+# 是一次性探针，`tests/` 是常驻套件。以后要临时挡住某个文件，用 `git update-index --skip-worktree`
+# 或干脆别 add，不要改这里。

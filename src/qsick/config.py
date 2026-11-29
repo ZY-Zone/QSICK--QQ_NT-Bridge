@@ -41,6 +41,17 @@ class OneBotConfig:
     # OneBot reverse WebSocket: QSICK dials these URLs and acts as a client.
     reverse_ws_urls: list[str] = field(default_factory=list)
     reverse_reconnect_seconds: float = 5.0
+    #: Which account this listener answers for.
+    #:
+    #: Filled in from the network profile that produced the listener. Without it a request that
+    #: does not name an account cannot be routed: with two sessions logged in the runtime refuses to
+    #: guess, and every action but the purely local ones failed with "does not say which account
+    #: should execute it". The Milky endpoint never had this problem because its bridge resolves the
+    #: owner from the profile; this is the same fact made available to the v11 endpoint.
+    #:
+    #: Empty means "not bound" -- a legacy config with a single session keeps working through the
+    #: runtime's own single-account fallback.
+    account: str = ""
     # Drop duplicate message events (QQ re-delivery / receive+sent echo).
     dedupe_seconds: float = 120.0
     dedupe_max: int = 4096

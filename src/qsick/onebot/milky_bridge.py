@@ -22,6 +22,14 @@ from typing import Any
 _SENT_SEQ_LIMIT = 4096
 _sent_seqs: "OrderedDict[tuple[str, str, str, int], int]" = OrderedDict()
 
+#: `message_id -> (account, chat, peer, seq)`，方向与上面相反。
+#:
+#: NapCat 维护一张双向索引（`message-unique`），所以它的 `set_essence_msg` 只收一个
+#: `message_id` 就能反查出会话。这里缺的正是这个反向：内核对精华操作的入参里没有 msgId，只有
+#: `{groupCode, msgSeq, msgRandom}`，而 `getMsgsIncludeSelf` 又要先知道群号才能查——对本进程
+#: 自己发出的消息（不进消息缓存），这张表是唯一能补上群号的地方。
+_sent_ids: "OrderedDict[int, tuple[str, str, str, int]]" = OrderedDict()
+
 
 def remember_sent(account: Any, kind: str, peer: Any, seq: Any, message_id: Any) -> None:
     """Record a send receipt's (seq, message ID) pair, if both are exact."""
@@ -36,6 +44,10 @@ def remember_sent(account: Any, kind: str, peer: Any, seq: Any, message_id: Any)
     _sent_seqs.move_to_end(key)
     while len(_sent_seqs) > _SENT_SEQ_LIMIT:
         _sent_seqs.popitem(last=False)
+    _sent_ids[mid] = key
+    _sent_ids.move_to_end(mid)
+    while len(_sent_ids) > _SENT_SEQ_LIMIT:
+        _sent_ids.popitem(last=False)
 
 
 def recall_sent(account: Any, kind: str, peer: Any, seq: Any) -> int | None:
@@ -44,6 +56,24 @@ def recall_sent(account: Any, kind: str, peer: Any, seq: Any) -> int | None:
         return _sent_seqs.get((str(account), str(kind), str(peer), int(seq)))
     except (TypeError, ValueError):
         return None
+
+
+def recall_sent_peer(account: Any, message_id: Any) -> tuple[str, str, int] | None:
+    """`(chat_type, peer, seq)` for a message this process sent, or None.
+
+    The reverse of :func:`recall_sent`. Used where the caller only has the message ID -- the
+    essence operations need the group code, and the kernel call has no field for a message ID.
+    """
+    try:
+        got = _sent_ids.get(int(message_id))
+    except (TypeError, ValueError):
+        return None
+    if got is None:
+        return None
+    owner, kind, peer, seq = got
+    if str(account) and owner != str(account):
+        return None
+    return kind, peer, seq
 
 
 async def run_milky(runtime: Any, pipelines: Any, api: str, body: dict[str, Any], echo: Any = None) -> dict[str, Any]:
@@ -66,6 +96,9 @@ async def run_milky(runtime: Any, pipelines: Any, api: str, body: dict[str, Any]
     bridge = MilkyBridge(runtime)
     try:
         body = {**body, "account": bridge.account(body)}
+        # A quoted message arrives as a sequence; the send path needs an ID. Done before `prepare`
+        # so both paths see the same, already-resolved body.
+        body = await bridge.resolve_reply_seqs(api, body)
         prepared = await bridge.prepare(api, body)
         name, params = prepared if prepared is not None else pipelines.decode_action("milky", api, body)
         params = {**params, "account": body["account"]}
@@ -191,9 +224,16 @@ class MilkyBridge:
                 raise BridgeError("message ID cache belongs to a different conversation/account", -409)
             return match.message_id, match
         key = "group_id" if kind == "group" else "user_id"
-        result = await self.runtime.invoke(
-            "get_group_msg_history" if kind == "group" else "get_friend_msg_history",
-            {"account": account, key: peer, "message_seq": seq, "count": 20})
+        try:
+            result = await self.runtime.invoke(
+                "get_group_msg_history" if kind == "group" else "get_friend_msg_history",
+                {"account": account, key: peer, "message_seq": seq, "count": 20})
+        except Exception as exc:  # noqa: BLE001 - a failed lookup is a refusal, not a crash
+            # 让传输层异常也变成明确的拒绝：调用方要的是"这条序号定位不到"，
+            # 不是一个从 bridge 里漏出去的 AttributeError/TransportError。
+            raise BridgeError(f"message history lookup failed: {exc}", -404) from exc
+        if not isinstance(result, dict):
+            raise BridgeError("message history lookup returned no result", -404)
         if result.get("status") == "failed":
             raise BridgeError("message history lookup failed: " + str(result.get("message") or result.get("wording") or "unavailable"), -404)
         rows = (result.get("data") or {}).get("messages", [])
@@ -211,6 +251,52 @@ class MilkyBridge:
             raise BridgeError("message ID cache belongs to a different conversation/account", -409)
         return mid, cached
 
+    async def resolve_reply_seqs(self, api: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Rewrite Milky `reply` segments to carry the message ID the send path needs.
+
+        The spec addresses a quoted message by `message_seq`, and the internal send path addresses
+        it by message ID. Both are integers, which is exactly the trap: passing the sequence through
+        as an ID produced "reply message_id must be an exact positive decimal string" for a message
+        that existed, and sending it unchanged would in the worst case quote a *different* message.
+
+        Resolved through the same lookup `recall_group_message` uses, so a sequence that cannot be
+        pinned down fails closed instead of quoting something arbitrary.
+        """
+        message = body.get("message")
+        if not isinstance(message, list) or not message:
+            return body
+        if api == "send_group_message":
+            kind, field = "group", "group_id"
+        elif api == "send_private_message":
+            kind, field = "private", "user_id"
+        else:
+            return body
+
+        rebuilt: list[Any] = []
+        changed = False
+        for segment in message:
+            if not isinstance(segment, dict) or str(segment.get("type") or "") != "reply":
+                rebuilt.append(segment)
+                continue
+            data = segment.get("data") if isinstance(segment.get("data"), dict) else {}
+            seq = data.get("message_seq")
+            if seq in (None, ""):
+                rebuilt.append(segment)
+                continue
+            try:
+                peer = _positive(body.get(field), field)
+                mid, _ = await self._resolve(body["account"], kind, peer,
+                                             _positive(seq, "message_seq"))
+            except BridgeError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - surface lookup failures as a refusal
+                raise BridgeError(f"reply message_seq could not be resolved: {exc}", -404) from exc
+            rebuilt.append({**segment, "data": {"id": str(mid)}})
+            changed = True
+        if not changed:
+            return body
+        return {**body, "message": rebuilt}
+
     async def prepare(self, api: str, body: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         account = body["account"]
         if api == "get_forwarded_messages":
@@ -227,6 +313,23 @@ class MilkyBridge:
                 raise BridgeError("forward_id has no unambiguous cached conversation context", -404)
             kind, peer = contexts.pop()
             return "get_forward_msg", {"account": account, "id": fid, "chat_type": kind, "chat_id": peer}
+        if api == "send_group_message_reaction":
+            # The spec names the message by `message_seq`; the emoji action wants `message_id`.
+            #
+            # Without this the call failed with "missing required parameter 'message_id'" on every
+            # reaction -- the sequence was simply dropped on the way through.
+            kind, peer = "group", _positive(body.get("group_id"), "group_id")
+            seq = _positive(body.get("message_seq"), "message_seq")
+            mid, _ = await self._resolve(account, kind, peer, seq)
+            params = {
+                "account": account,
+                "message_id": mid,
+                "emoji_id": body.get("reaction"),
+                "group_id": peer,
+                "message_seq": seq,
+                "set": body.get("is_add", True),
+            }
+            return "set_msg_emoji_like", params
         if api not in {"recall_private_message", "recall_group_message", "get_message", "set_group_essence_message", "mark_message_as_read"}:
             return None
         kind, peer = self._scope(api, body)

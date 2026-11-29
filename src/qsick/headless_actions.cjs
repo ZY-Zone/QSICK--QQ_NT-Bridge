@@ -2715,8 +2715,34 @@ function createActionDispatcher(options = {}) {
       const groupId = id(p.group_id, 'group_id');
       const msgId = text(p.message_id ?? p.msg_id);
       if (!msgId) invalid('message_id is required');
-      const msgSeq = p.msg_seq === undefined ? '' : String(p.msg_seq);
-      const msgRandom = p.msg_random === undefined ? '' : String(p.msg_random);
+      let msgSeq = p.msg_seq === undefined ? '' : String(p.msg_seq);
+      let msgRandom = p.msg_random === undefined ? '' : String(p.msg_random);
+
+      // Missing sequence/random are looked up, the way NapCat does it.
+      //
+      // `addGroupEssence` / `removeGroupEssence` take `{groupCode, msgSeq, msgRandom}` -- there is
+      // no msgId in the kernel call at all. NapCat's OneBot action accepts only `message_id` and
+      // resolves the pair first (`apis/group.ts:396-409`) via
+      // `getMsgsIncludeSelf({chatType:2, guildId:'', peerUid: groupCode}, msgId, 1, false)`.
+      //
+      // This matters for a message this process sent: it is not in the message store unless the
+      // network profile reports self messages, so a cache-only lookup cannot supply these and the
+      // action used to refuse. The kernel call below returns it regardless of who sent it.
+      if (!msgSeq || !msgRandom) {
+        const msgService = service(s, 'Msg', ['getMsgsIncludeSelf']);
+        const peer = { chatType: 2, guildId: '', peerUid: String(groupId) };
+        const response = resultCode(await msgService.getMsgsIncludeSelf(peer, msgId, 1, false));
+        if (session() !== s) fail('NOT_READY', 'QQNT session changed while reading the message');
+        const list = response && Array.isArray(response.msgList) ? response.msgList : [];
+        const record = list[0];
+        if (!object(record)) {
+          fail('NOT_FOUND',
+            'The message is not readable from the client, so its sequence and random id are '
+            + 'unknown; the server identifies an essence message by those, not by message id');
+        }
+        if (!msgSeq) msgSeq = String(record.msgSeq === undefined ? '' : record.msgSeq);
+        if (!msgRandom) msgRandom = String(record.msgRandom === undefined ? '' : record.msgRandom);
+      }
       if (!msgSeq || !msgRandom) {
         invalid('msg_seq and msg_random are required: the server identifies an essence message by all three ids');
       }
@@ -2905,12 +2931,39 @@ function createActionDispatcher(options = {}) {
         command: 0x8FC, sub_command: 2, group_id: groupId,
       });
     }
+
+    // Read the title back, so the caller is told what actually happened rather than what was asked.
+    //
+    // The read-back is forced through the kernel (`members(..., true)`). An earlier version of this
+    // note claimed an empty title was silently ignored -- that conclusion came from reading the
+    // member list through a cached path, which kept returning the old value. With a forced refresh
+    // an empty title does take effect and the member ends up with no title text, matching what the
+    // QQ client itself shows when the owner clears it.
+    //
+    // What the client does NOT offer is "revoke": the title is set to empty rather than removed, so
+    // there is no distinct cancelled state to reproduce. Reporting the observed value keeps that
+    // visible instead of asserting a semantic the server does not have.
+    let titleAfter = null;
+    try {
+      const list = await members(s, groupId, true);
+      const found = list.find(m => String(m.user_id) === String(userId));
+      if (found) titleAfter = typeof found.title === 'string' ? found.title : '';
+    } catch (error) {
+      // Leave null: "not checked" must not be reported as "unchanged".
+      titleAfter = null;
+    }
+    if (session() !== s) fail('NOT_READY', 'QQNT session changed during the title read-back');
+
     return {
       group_id: groupId,
       user_id: userId,
       user_id_uid: targetUid,
       special_title: title,
       duration,
+      // The title as observed after the request; null when it could not be read.
+      title_after: titleAfter,
+      // true / false when known, null when the read-back failed.
+      applied: titleAfter === null ? null : titleAfter === title,
       resolved: sent && sent.name ? String(sent.name) : '',
       error_code: sent && sent.errorCode !== undefined ? Number(sent.errorCode) : 0,
     };
@@ -2930,9 +2983,16 @@ function createActionDispatcher(options = {}) {
     // `sub_type: poke`, so the request really reaches the client rather than being acknowledged and
     // dropped.
     const targetId = id(p.user_id, 'user_id');
-    const groupRaw = p.group_id === undefined || p.group_id === null || p.group_id === ''
-      ? 0 : id(p.group_id, 'group_id');
-    const isGroup = Number(groupRaw) > 0;
+    // `0` means "no group" here, not "group 0".
+    //
+    // OneBot's `friend_poke` fills `group_id` with 0 because its handler has a numeric default, and
+    // Milky's `send_friend_nudge` reaches the same op through `send_poke`. Passing that 0 to `id()`
+    // threw `group_id must be a positive safe integer` -- so a *friend* poke failed on a group check
+    // it should never have reached. A group code is never 0, so treating it as absent loses nothing.
+    const hasGroup = !(p.group_id === undefined || p.group_id === null || p.group_id === ''
+      || p.group_id === 0 || p.group_id === '0');
+    const groupRaw = hasGroup ? id(p.group_id, 'group_id') : 0;
+    const isGroup = hasGroup;
 
     let oidb;
     try {

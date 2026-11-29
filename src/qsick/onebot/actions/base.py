@@ -209,6 +209,21 @@ async def send_message(ctx: ActionContext, chat: dict[str, Any], message: Any, a
     for key in ("message_seq", "time"):
         if key in data:
             out[key] = data[key]
+    # Record the (sequence, message id) pair for both protocols, not just Milky.
+    #
+    # `recall_*` and any reply/reaction that names a message by sequence need this mapping, and a
+    # message this process sent is not in the store unless the network profile reports self
+    # messages. It used to be remembered only on the Milky send path, so a message sent through
+    # OneBot v11 could not afterwards be recalled or quoted by anyone resolving through the bridge.
+    try:
+        from ..milky_bridge import remember_sent
+
+        rule = chat.get("type")
+        peer = chat.get("id")
+        if rule in ("group", "private"):
+            remember_sent(ctx.account, rule, peer, out.get("message_seq"), message_id)
+    except Exception:  # noqa: BLE001 - bookkeeping must never fail a successful send
+        pass
     return out
 
 

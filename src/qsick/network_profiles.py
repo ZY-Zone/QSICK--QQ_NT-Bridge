@@ -511,6 +511,14 @@ def derive_listeners(config: RuntimeConfig,
         listener.enable_http = False
         listener.enable_ws = False
         listener.enable_sse = False
+        # The account this endpoint answers for, taken from whichever profile created it.
+        #
+        # HTTP wins over WS when both share an address, matching which profile decides the protocol
+        # there. `instance` is the persisted field name (see `owner_of`); a profile written by an
+        # older build may spell it `account`.
+        owner_profile = http if http is not None else ws
+        listener.account = str(
+            (owner_profile or {}).get("instance") or (owner_profile or {}).get("account") or "").strip()
 
         if http is not None:
             listener.enable_http = True
