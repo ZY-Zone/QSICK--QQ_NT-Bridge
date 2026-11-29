@@ -285,8 +285,12 @@ class TestRightRewrite:
         client = FakeClient([(200, '{"code":0}')])
         client.own_msg_detail = lambda tid: _resolved(detail)
         await client.set_msg_right("tid-1", 1)
-        _method, _url, _headers, body = client.requests[0]
+        method, _url, headers, body = client.requests[0]
         import urllib.parse
+        # POST with the OIDB-issued cookie. Measured, four combinations on a live post:
+        #   jar cookie + GET -> -10001; jar cookie + POST -> 500
+        #   OIDB cookie + GET -> -10001; OIDB cookie + POST -> code 0 (works)
+        assert method == "POST", "set_msg_right must be a POST"
         # `keep_blank_values` matters: a text-only post sends `richval=` and dropping it would look like the
         # field was never written at all.
         return dict(urllib.parse.parse_qsl(body.decode("utf-8"), keep_blank_values=True))
@@ -340,38 +344,103 @@ async def _resolved(value):
 class TestProfileRename:
     """The profile CGI takes a bitmap of which fields are being set, and ignores anything unflagged.
 
-    Measured: sending `spacename` without `mb` answers `code 0` and changes nothing -- indistinguishable from
-    success until the profile is read back.
+    Measured: sending `spacename` without `mb` answers `code 0` and changes nothing -- indistinguishable
+    from success until the profile is read back. Measured too: the same fields as a POST answer HTTP 500
+    (empty body) and as a POST-with-query answer `{"ret":"error","type":"illegality"}`, so only a GET
+    with the query actually renames the space.
     """
 
-    async def _body(self, **kwargs) -> dict:
+    async def _query(self, **kwargs) -> dict:
         client = FakeClient([(200, '{"code":0}')])
         await client.set_profile(**kwargs)
-        _method, _url, _headers, body = client.requests[0]
+        method, url, _headers, body = client.requests[0]
         import urllib.parse
-        return dict(urllib.parse.parse_qsl(body.decode("utf-8"), keep_blank_values=True))
+        assert method == "GET", "set_profile must be a GET; POST answers 500 / 非法操作"
+        assert body is None, "the fields belong in the query string, not a body"
+        query = urllib.parse.urlsplit(url).query
+        return dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
 
     async def test_the_name_sets_its_bit(self):
-        body = await self._body(name="SICKCC")
-        assert body["spacename"] == "SICKCC"
-        assert body["mb"] == "2048"
+        query = await self._query(name="SICKCC")
+        assert query["spacename"] == "SICKCC"
+        assert query["mb"] == "2048"
 
     async def test_the_description_sets_its_own_bit(self):
-        body = await self._body(description="hi")
-        assert body["desc"] == "hi"
-        assert body["mb"] == "4096"
+        query = await self._query(description="hi")
+        assert query["desc"] == "hi"
+        assert query["mb"] == "4096"
 
     async def test_both_fields_combine_into_one_bitmap(self):
-        body = await self._body(name="a", description="b")
-        assert body["mb"] == str(2048 | 4096)
+        query = await self._query(name="a", description="b")
+        assert query["mb"] == str(2048 | 4096)
 
-    async def test_the_form_carries_what_the_cgi_expects(self):
-        body = await self._body(name="a")
-        assert body["pageindex"] == "3"
-        assert body["fupdate"] == "1"
-        assert body["uin"] == "3905548034"
+    async def test_the_query_carries_what_the_cgi_expects(self):
+        query = await self._query(name="a")
+        assert query["pageindex"] == "3"
+        assert query["fupdate"] == "1"
+        assert query["uin"] == "3905548034"
+        assert query["hostuin"] == "3905548034"
+        assert query["qdrefer"] == "https://user.qzone.qq.com/3905548034"
+        assert query["qzreferrer"] == "https://user.qzone.qq.com/3905548034"
 
     async def test_nothing_to_set_is_refused(self):
         client = FakeClient([])
         with pytest.raises(qzone.QzoneError):
             await client.set_profile()
+
+
+class TestGtkFollowsTheCookie:
+    """`g_tk` must be hash33 of the SAME token that goes into the cookie.
+
+    Measured regression: sending the ptlogin2 jar's `p_skey` while deriving `g_tk` from the
+    OIDB-issued one made every CGI answer HTTP 403. Matching them answers 200. Two sources for one
+    credential is the entire failure, so the cookie has to decide.
+    """
+
+    async def test_a_jar_derives_g_tk_from_its_own_pskey(self):
+        from qsick.protocol import qzone as mod
+
+        payload = {"uin": "3905548034", "pskey": "OIDB_TOKEN", "g_tk": mod.hash33("OIDB_TOKEN"),
+                   "client_key": "CK", "key_index": 19, "available": {}}
+        jar = {"uin": "o3905548034", "p_skey": "JUMP_TOKEN", "skey": "S"}
+
+        async def caller(op, params):
+            return payload
+
+        async def jar_fetcher(*args, **kwargs):
+            return dict(jar)
+
+        original = mod.cookie_jar
+        mod.cookie_jar = jar_fetcher
+        try:
+            client = mod.QzoneClient(caller, account="3905548034")
+            got = await client.credentials(refresh=True)
+        finally:
+            mod.cookie_jar = original
+
+        assert got.g_tk == mod.hash33("JUMP_TOKEN"), "g_tk 必须跟着 cookie 的 p_skey"
+        assert "p_skey=JUMP_TOKEN" in got.cookie
+        assert "skey=S" in got.cookie
+
+    async def test_without_a_jar_the_pskey_triple_survives(self):
+        from qsick.protocol import qzone as mod
+
+        payload = {"uin": "3905548034", "pskey": "OIDB_TOKEN", "g_tk": 42,
+                   "client_key": "", "key_index": 19, "available": {}}
+
+        async def caller(op, params):
+            return payload
+
+        original = mod.cookie_jar
+        async def no_jar(*args, **kwargs):
+            return {}
+        mod.cookie_jar = no_jar
+        try:
+            client = mod.QzoneClient(caller, account="3905548034")
+            got = await client.credentials(refresh=True)
+        finally:
+            mod.cookie_jar = original
+
+        assert got.g_tk == 42
+        assert got.cookie == "uin=o3905548034; p_uin=o3905548034; p_skey=OIDB_TOKEN"
+

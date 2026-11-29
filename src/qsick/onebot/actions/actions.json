@@ -2327,13 +2327,40 @@
       "module": "qzone/get_qzone_share_ark",
       "class": "GetQzoneShareArkAction",
       "category": "qzone",
-      "summary": "生成空间分享卡片（NapCat 无此动作，需要 Ark API，未实现）",
-      "status": "planned",
-      "read_only": false,
-      "params": [],
-      "op": "get_qzone_share_ark",
-      "wire": "pending",
-      "hint": "planned: 需要 QQ 的 Ark API 生成分享卡片，本仓库尚未接入；NapCat 4.18.42 也没有这个动作，不在对齐范围内"
+      "summary": "生成空间分享卡片（调 CreateShare，服务端返回 Ark JSON）",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {
+          "name": "tid",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "说说 id；与 feed_ref 二选一"
+        },
+        {
+          "name": "feed_ref",
+          "kind": "dict",
+          "required": false,
+          "default": null,
+          "desc": "列表返回的 feed 引用 {tid, uin, appid}"
+        },
+        {
+          "name": "target_uin",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "说说所属 QQ 号"
+        },
+        {
+          "name": "feed",
+          "kind": "dict",
+          "required": false,
+          "default": null,
+          "desc": "列表项里的 feed 原始对象，传了就省一次详情请求"
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "get_recent_contact",
@@ -4698,6 +4725,86 @@
         }
       ],
       "wire": "payload"
+    },
+    {
+      "name": "delete_qzone_comment",
+      "module": "qzone/delete_qzone_comment",
+      "class": "DeleteQzoneCommentAction",
+      "category": "qzone",
+      "summary": "删除自己空间的一条评论（NapCat 无此动作）",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {
+          "name": "tid",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "说说 id；与 feed_ref 二选一"
+        },
+        {
+          "name": "feed_ref",
+          "kind": "dict",
+          "required": false,
+          "default": null,
+          "desc": "列表返回的 feed 引用"
+        },
+        {
+          "name": "target_uin",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "说说所属 QQ 号"
+        },
+        {
+          "name": "comment_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "评论 id，从 get_qzone_comment_list 取"
+        }
+      ],
+      "wire": "core"
+    },
+    {
+      "name": "delete_qzone_reply",
+      "module": "qzone/delete_qzone_reply",
+      "class": "DeleteQzoneReplyAction",
+      "category": "qzone",
+      "summary": "删除自己空间的一条回复（NapCat 无此动作）",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {
+          "name": "tid",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "说说 id；与 feed_ref 二选一"
+        },
+        {
+          "name": "feed_ref",
+          "kind": "dict",
+          "required": false,
+          "default": null,
+          "desc": "列表返回的 feed 引用"
+        },
+        {
+          "name": "comment_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "父评论 id（也可传 comment 对象）"
+        },
+        {
+          "name": "reply_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "回复 id，来自 comment_qzone 建楼时的返回或 replies[].reply_id"
+        }
+      ],
+      "wire": "core"
     }
   ],
   "aliases": {

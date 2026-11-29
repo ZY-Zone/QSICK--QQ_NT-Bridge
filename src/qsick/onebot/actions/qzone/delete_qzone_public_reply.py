@@ -1,20 +1,37 @@
 """空友爱看删回复（`delete_qzone_public_reply`）。
 
-走同一条 trpc 网关，只是路由与 body 不同。本账号各项 `public_qzone_*` 开关为 false、
-`GetPublicRecomFeeds` 回 total 0 —— 即在白名单之外，所以这些调用可达但没有对象可操作，
-返回什么就如实给出什么。
+与 `delete_qzone_public_comment` 同一处问题的同一处修法：原本把 `comment_id`/`reply_id`
+平铺进 body 交给 `InteractionWriter/DeleteReply`（0x998a），而那条路由要的是
+`comment: {id, user}` + `reply: {id, user}` 的紧凑形状——平铺写法回
+`retcode 10000 [backend] 遇到一点小问题`，这个动作此前同样从未真正可用。
+
+现在复用 `delete_qzone_reply` 已验证的路径。
 """
 from __future__ import annotations
 
 from typing import Any
 
+from ... import models
+from ...registry import ActionError
 from ._common import QzoneAction, client, resolve_ref
 
 
 class DeleteQzonePublicReplyAction(QzoneAction):
-    async def handle(self, ctx: Any, **params: Any) -> Any:
-        qzone = client(ctx)
-        kind = "public_delete_reply"
-        ref = await resolve_ref(ctx, params)
-        return await qzone.public_call("delete_reply", ref=ref,
-                                       extra={"comment_id": str(params.get("comment_id") or "")})
+    async def handle(self, ctx: Any, reply_id: Any = "", comment_id: Any = "",
+                     comment: Any = None, **params: Any) -> Any:
+        identifier = str(reply_id or "").strip()
+        if not identifier:
+            raise ActionError(
+                "qzone: delete_qzone_public_reply needs the reply_id",
+                models.BAD_REQUEST)
+        parent = str(comment_id or "").strip()
+        if not parent and isinstance(comment, dict):
+            parent = str(comment.get("comment_id") or comment.get("id") or "")
+        if not parent:
+            raise ActionError(
+                "qzone: delete_qzone_public_reply needs comment_id (or the parent `comment` object)",
+                models.BAD_REQUEST)
+        return await client(ctx).delete_reply(
+            await resolve_ref(ctx, params), parent, identifier,
+            uin=str(params.get("target_uin") or ""),
+        )

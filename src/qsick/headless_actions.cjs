@@ -1508,10 +1508,65 @@ function createActionDispatcher(options = {}) {
       const gtk = hash & 0x7fffffff;
       const boot = global.__qsickLoginBoot || {};
       const uin = String(boot.uin || '');
+      // The client key, for the ptlogin2 jump that mints a real cookie jar.
+      //
+      // `pskey` alone is enough for the trpc gateway and the `emotion_cgi_*` endpoints, which is
+      // why every Qzone action worked without this. It is NOT enough for the more browser-shaped h5
+      // endpoints (`feeds3_html_more` and friends): those check a cookie set that ptlogin2 hands out
+      // in exchange for a `clientKey` + `keyIndex`. Measured on a live session:
+      //
+      //     0x102A_1 (empty body)  -> keyIndex=19, clientKey (96 chars), expireTime=1800
+      //     ptlogin2 /jump + follow -> 11 cookies incl. p_skey (44 chars), skey, p_uin, pt4_token
+      //     feeds3_html_more       -> HTTP 200, 155 KB, code 0
+      //
+      // Best effort: a failure here must not cost the caller its pskey, which is what every other
+      // Qzone route runs on.
+      let clientKey = '';
+      let keyIndex = 19;
+      let clientKeyExpire = 0;
+      try {
+        const oidb = typeof options.loadModule === 'function'
+          ? options.loadModule('headless_oidb.cjs')
+          : require('./headless_oidb.cjs');
+        // `sendOidbRaw` (the binary channel) rather than `sendOidb`: the same lesson 0x126E taught --
+        // the string channel is lossy, and this request/response pair is protobuf.
+        let raw = null;
+        try {
+          const binary = typeof options.loadModule === 'function'
+            ? options.loadModule('headless_groupfile.cjs')
+            : require('./headless_groupfile.cjs');
+          if (binary && typeof binary.sendOidbRaw === 'function') {
+            raw = await binary.sendOidbRaw(() => s.getMsgService(), 0x102A, 1, Buffer.alloc(0), {
+              require: typeof require === 'function' ? require : (options.loadModule && options.loadModule.require),
+              reserved: 0,
+            });
+          }
+        } catch (error) { raw = null; }
+        if (!raw) {
+          const svcMsg = service(s, 'Msg', ['sendSsoCmdReqByContend']);
+          const result = await oidb.sendOidb(() => svcMsg, 0x102A, 1, Buffer.alloc(0), 8000, 'trpc', 0);
+          if (result.errorCode !== 0) throw new Error('OIDB errorCode=' + result.errorCode);
+          raw = result.body;
+        }
+        const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw || []);
+        const answer = oidb.decode(buffer);
+        const key = firstOf(answer, 3);
+        const index = firstOf(answer, 2);
+        const expire = firstOf(answer, 4);
+        if (key) clientKey = key.toString('utf8');
+        if (index !== undefined) keyIndex = Number(index);
+        if (expire !== undefined) clientKeyExpire = Number(expire);
+      } catch (error) {
+        clientKey = '';
+      }
       return {
         uin: uin || String(account || ''),
         pskey,
         g_tk: gtk,
+        // Empty means "could not be fetched"; the caller then keeps the pskey-only cookie.
+        client_key: clientKey,
+        key_index: keyIndex,
+        client_key_expire: clientKeyExpire,
         // Lengths, not values: enough to see which domains the client will hand over without copying tickets
         // around in logs.
         available: Object.fromEntries(Object.entries(keys).map(([name, value]) => [name, value ? value.length : 0])),

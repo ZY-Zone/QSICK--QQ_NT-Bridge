@@ -49,13 +49,34 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
+
+from ..log import get_logger
+
+from . import js_literal, qzone_html
+
+log = get_logger("Protocol.Qzone")
+
+#: The gateway and the h5 CGIs are the ones the PC Qzone page talks to; a browser-like agent is part of
+#: being accepted there. Shared so the cookie jump and every CGI request present the same identity.
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
 TRPC_ROOT = "https://h5.qzone.qq.com/http2rpc/gotrpc/v1/"
 WEB_ROOT = "https://h5.qzone.qq.com/proxy/domain/"
+#: The legacy feed CGI. h5-only: it answers to a cookie jar, not to a pskey.
+FEEDS_SNOWLUMA_URL = ("https://h5.qzone.qq.com/proxy/domain/ic2.qzone.qq.com/cgi-bin/feeds/"
+                      "feeds3_html_more")
 #: Writes go through a different gateway. Measured: the publish CGI on the `h5` root answers 403, while the same
 #: path on `user` answers; the read CGIs are the other way round. So the root is chosen per route, not globally.
 USER_ROOT = "https://user.qzone.qq.com/proxy/domain/"
 #: Routes that must use `USER_ROOT`.
+#: Routes that answer on `user.qzone.qq.com`.
+#:
+#: `set_msg_right` is listed here after testing the alternative: NapCat sends `emotion_cgi_update`
+#: to the `h5.qzone.qq.com/proxy/domain/` root, but measured here the h5 root answers `403` to both
+#: the pskey cookie and the full jar, and `user.` root at least accepts `ugc_right=1`. Moving it
+#: bought nothing, so it stays where something works.
 USER_ROOT_ROUTES = frozenset({"publish", "delete_msg", "set_profile", "set_ban", "set_msg_right"})
 #: The picture upload endpoint is not behind /proxy/domain -- it is its own host.
 UP_URL = "https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image"
@@ -91,6 +112,9 @@ TRPC_ROUTES: dict[str, tuple[str, str, str, str]] = {
     "public_downvote": ("trpc.public_qzone.interaction.UFOComment", "Downvote", "0x9d19", "1"),
     "public_follow": ("trpc.public_qzone.relation.RelationService", "Follow", "0x9d1a", "1"),
     "public_unfollow": ("trpc.public_qzone.relation.RelationService", "Unfollow", "0x9d1b", "1"),
+    # Share cards. `CreateShare` is what the Qzone pages call for "分享到…"; it answers with the
+    # Ark JSON in `template_data`, so no local Ark builder is needed.
+    "share_ark": ("trpc.qq.share.Service", "CreateShare", "0x9409", "1"),
 }
 
 #: Old CGI routes: key -> (host + path, needs g_tk). Bodies are form-encoded on writes and query strings on reads.
@@ -119,15 +143,91 @@ class QzoneError(Exception):
         self.payload = payload
 
 
+async def cookie_jar(client_key: str, key_index: int, uin: str) -> dict[str, str]:
+    """Swap a `clientKey` for a real cookie set via ptlogin2, or return {} on failure.
+
+    `p_skey` alone carries the trpc gateway and the `emotion_cgi_*` endpoints, which is why Qzone
+    worked without this. The browser-shaped h5 endpoints (`feeds3_html_more` …) want the fuller set
+    ptlogin2 hands out in exchange for the client key:
+
+        OIDB 0x102A_1 → keyIndex + clientKey
+          → https://ssl.ptlogin2.qq.com/jump?ptlang=1033&clientuin=…&clientkey=…&u1=…&keyindex=…
+          → 302; the cookies arrive across the redirect chain, so it has to be followed
+
+    Measured on a live session: following yields 11 cookies including `p_skey` (44 chars), `skey`,
+    `p_uin`, `pt4_token`, `RK`, `ptcz`. The landing page itself answers 404 — that is the `u1` path
+    not existing, not a failure: the cookies are already set by then.
+
+    Never raises: a cookie jar is an optimisation, and losing it must leave the pskey path intact.
+    """
+    token = str(client_key or "").strip()
+    if not token:
+        return {}
+    uin_text = str(uin or "").strip()
+    if not uin_text.isdigit():
+        return {}
+    target = f"https://qzone.qq.com/{uin_text}/infocenter"
+    url = ("https://ssl.ptlogin2.qq.com/jump?ptlang=1033"
+           f"&clientuin={uin_text}&clientkey={quote(token, safe='')}"
+           f"&u1={quote(target, safe='')}&keyindex={int(key_index or 19)}")
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            await client.get(url, headers={"User-Agent": BROWSER_UA})
+            jar = {name: value for name, value in client.cookies.items() if name and value}
+    except Exception as exc:  # noqa: BLE001 - see the docstring: this is best effort
+        log.debug("qzone cookie jump failed", error=f"{type(exc).__name__}: {exc}")
+        return {}
+    # A positive signal as well as a negative one: without it, "the jar was used" and
+    # "the jar was never obtained" look identical in a log that only records failures.
+    log.debug("qzone cookie jar obtained", names=len(jar), has_pskey=bool(jar.get("p_skey")))
+    if not jar.get("p_skey"):
+        # ptlogin2 omits p_skey on some paths; the caller falls back to the OIDB-issued one.
+        log.debug("qzone cookie jump returned no p_skey", names=len(jar))
+    return jar
+
+
 @dataclass(slots=True)
 class Credentials:
     uin: str
     pskey: str
     g_tk: int
     available: dict[str, int] = field(default_factory=dict)
+    #: The full cookie set from the ptlogin2 jump, when one could be had. Empty means "not obtained",
+    #: and the pskey-only cookie below stays in charge.
+    cookies: dict[str, str] = field(default_factory=dict)
 
     @property
     def cookie(self) -> str:
+        """The `Cookie` header.
+
+        With a jar, send the jar: the h5 endpoints check more than `p_skey`. Without one, the
+        pskey-only triple is what every trpc and `emotion_cgi_*` route has been running on.
+        """
+        if self.cookies:
+            return "; ".join(f"{name}={value}" for name, value in self.cookies.items())
+        return self.pskey_cookie
+
+    @property
+    def g_tk_pskey(self) -> int:
+        """`g_tk` derived from the **OIDB-issued** `p_skey`.
+
+        Different from :attr:`g_tk`, which follows the cookie jar. Measured on `set_msg_right`: the
+        jar's cookies with the jar's `g_tk` answer `-10001`, the OIDB cookie alone answers `403`, so
+        the working combination is the jar's cookies with this token's `g_tk`.
+        """
+        return hash33(self.pskey)
+
+    @property
+    def pskey_cookie(self) -> str:
+        """The OIDB-issued `p_skey` on its own.
+
+        Kept separate from :attr:`cookie` because the two are different tokens: this one comes from
+        `TipOff.getPskey`, the jar's comes from the ptlogin2 jump. Content writes (publish / update)
+        worked on this token before the jar existed, so they get it back explicitly rather than
+        silently switching to the other one.
+        """
         return f"uin=o{self.uin}; p_uin=o{self.uin}; p_skey={self.pskey}"
 
 
@@ -311,6 +411,21 @@ def _picture_bo(picture: dict[str, Any]) -> str | None:
     return None
 
 
+def _has_media_value(value: Any) -> bool:
+    """NapCat's `hasMediaValue`: is this detail field actually carrying something?
+
+    `0`, `"0"`, `""`, `None`, `False` and `{}` all mean "absent" -- the CGI fills those in for
+    ordinary posts. An empty list is absent; a non-empty one is not; anything else present is.
+    """
+    if value is None or value is False or value == 0 or value == "" or value == "0":
+        return False
+    if isinstance(value, (list, tuple)):
+        return len(value) > 0
+    if isinstance(value, dict):
+        return len(value) > 0
+    return True
+
+
 def _as_int(value: Any) -> int:
     try:
         return int(value)
@@ -340,11 +455,32 @@ class QzoneClient:
         payload = await self._caller("qzone.credentials", {"account": self._account})
         if not isinstance(payload, dict) or not payload.get("pskey"):
             raise QzoneError("the session returned no p_skey for qzone.qq.com")
+        uin = str(payload.get("uin") or self._account)
+        # Exchange the client key for a cookie jar, once per refresh.
+        #
+        # This is the only way to reach the browser-shaped h5 endpoints; every trpc / CGI route
+        # keeps working on the pskey alone if this returns nothing, so a failure here is a lost
+        # capability rather than a broken client.
+        cookies = await cookie_jar(str(payload.get("client_key") or ""),
+                                   int(payload.get("key_index") or 19), uin)
+        if cookies:
+            # The OIDB-issued p_skey is authoritative when the jump omits one.
+            cookies.setdefault("p_skey", str(payload["pskey"]))
+        # `g_tk` must be the hash33 of the SAME token that goes into the cookie.
+        #
+        # Measured: sending the jar's `p_skey` while deriving `g_tk` from the OIDB-issued one
+        # answered HTTP 403 on every CGI; matching the two answers 200. Two sources for one
+        # credential was the entire failure, so when a jar exists its token decides.
+        pskey = str(payload["pskey"])
+        g_tk = int(payload.get("g_tk") or hash33(pskey))
+        if cookies:
+            g_tk = hash33(str(cookies.get("p_skey") or pskey))
         self._credentials = Credentials(
-            uin=str(payload.get("uin") or self._account),
-            pskey=str(payload["pskey"]),
-            g_tk=int(payload.get("g_tk") or hash33(str(payload["pskey"]))),
+            uin=uin,
+            pskey=pskey,
+            g_tk=g_tk,
             available=dict(payload.get("available") or {}),
+            cookies=cookies,
         )
         self._credentials_at = time.monotonic()
         return self._credentials
@@ -356,8 +492,7 @@ class QzoneClient:
             "Origin": ORIGIN,
             "Referer": REFERER,
             # A browser-like agent: the gateway is the one the H5 page talks to.
-            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                           "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+            "User-Agent": BROWSER_UA,
         }
         if oidb is not None:
             headers["x-oidb"] = json.dumps({"uint32_command": oidb[0], "uint32_service_type": oidb[1]})
@@ -409,14 +544,23 @@ class QzoneClient:
         return data if isinstance(data, dict) else answer
 
     async def cgi(self, route: str, params: dict[str, Any], *, post: bool = False,
-                  full: bool = False) -> Any:
-        """One old-CGI call. The answer is JSONP-wrapped, so it is unwrapped before parsing."""
+                  full: bool = False, use_pskey: bool = False,
+                  g_tk: int | None = None) -> Any:
+        """One old-CGI call. The answer is JSONP-wrapped, so it is unwrapped before parsing.
+
+        `use_pskey` sends the OIDB-issued `p_skey` instead of the cookie jar. Content writes need it:
+        measured, publish/update answer `-10001 非法请求` on the jar's token and answered `code 0`
+        on the OIDB one before the jar was introduced.
+        """
         target = CGI_ROUTES[route]
         credentials = await self.credentials()
         root = USER_ROOT if route in USER_ROOT_ROUTES else WEB_ROOT
         url = f"{root}{target}"
-        query = {"g_tk": credentials.g_tk, "uin": credentials.uin, **params}
+        query = {"g_tk": credentials.g_tk if g_tk is None else g_tk,
+                 "uin": credentials.uin, **params}
         headers = self._headers(credentials, oidb=None)
+        if use_pskey:
+            headers["Cookie"] = credentials.pskey_cookie
         if post:
             import urllib.parse
 
@@ -575,6 +719,43 @@ class QzoneClient:
             raise QzoneError("the server accepted the comment but returned no object for it", route="add_comment")
         return {"comment_id": str(result.get("id") or ""), "comment": result, "raw": data}
 
+    async def delete_comment(self, ref: dict[str, Any], comment_id: str, *,
+                             uin: str = "") -> dict[str, Any]:
+        """Delete one comment from a feed this account owns.
+
+        The body is small on purpose. Measured against `InteractionWriter/DeleteComment` (0x9989):
+        a `comment` object carrying the full comment answers `retcode 1 [backend] 服务器错误`, while
+        `{id, user:{uin}}` answers `retcode 0` and the comment is really gone. Replaying the whole
+        object looks more faithful and is simply wrong.
+        """
+        credentials = await self.credentials()
+        data = await self.trpc("delete_comment", {
+            "union_id": ref.get("union_id"),
+            "cell_feed_transfer": ref.get("cell_feed_transfer"),
+            "comment": {"id": str(comment_id), "user": {"uin": str(uin or credentials.uin)}},
+        })
+        return {"comment_id": str(comment_id), "deleted": True, "raw": data}
+
+    async def delete_reply(self, ref: dict[str, Any], comment_id: str,
+                           reply_id: str, *, uin: str = "") -> dict[str, Any]:
+        """Delete one reply under a comment.
+
+        Same lesson as :meth:`delete_comment`, measured on a live post: passing the **full** parent
+        comment object answers `retcode 1 [backend] 服务器错误`, while
+        `comment: {id, user:{uin}}` + `reply: {id, user:{uin}}` answers `retcode 0` and the reply is
+        gone. The fuller body reads as more faithful and is simply rejected.
+        """
+        credentials = await self.credentials()
+        owner = str(uin or credentials.uin)
+        data = await self.trpc("delete_reply", {
+            "union_id": ref.get("union_id"),
+            "cell_feed_transfer": ref.get("cell_feed_transfer"),
+            "comment": {"id": str(comment_id), "user": {"uin": owner}},
+            "reply": {"id": str(reply_id), "user": {"uin": owner}},
+        })
+        return {"reply_id": str(reply_id), "comment_id": str(comment_id), "deleted": True,
+                "raw": data}
+
     async def profile(self, uin: str = "") -> dict[str, Any]:
         """Space profile. `uin` reads someone else's; empty reads this account's.
 
@@ -616,7 +797,8 @@ class QzoneClient:
             fields["allow_uins"] = "|".join(target_uins)
             fields["who"] = "1"
         # The publish CGI puts `tid` at the top level and leaves `data` null, so the whole answer is needed.
-        answer = await self.cgi("publish", fields, post=True, full=True)
+        # `use_pskey`: content writes need the OIDB-issued token, not the cookie jar.
+        answer = await self.cgi("publish", fields, post=True, full=True, use_pskey=True)
         data = answer if isinstance(answer, dict) else {}
         tid = str(data.get("tid") or data.get("t1_tid") or "")
         return {"tid": tid, "content": text, "ugc_right": ugc_right,
@@ -678,18 +860,36 @@ class QzoneClient:
     async def delete_msg(self, tid: str, *, uin: str = "") -> dict[str, Any]:
         credentials = await self.credentials()
         answer = await self.cgi("delete_msg",
-                                {"tid": tid, "hostuin": uin or credentials.uin, "format": "json"}, post=True)
+                                {"tid": tid, "hostuin": uin or credentials.uin, "format": "json"},
+                                post=True, use_pskey=True)
         return {"tid": tid, "deleted": True, "raw": answer}
 
     async def set_profile(self, *, name: str = "", description: str = "") -> dict[str, Any]:
         """Rename the space or change its description.
 
-        The CGI takes a **bitmap** of which fields are being set -- 2048 for the name, 4096 for the description --
-        and ignores anything not flagged. Measured: sending `spacename` without `mb` answers `code 0` and changes
-        nothing, which reads like success until the profile is read back. The field names are `spacename` and `desc`,
-        not `name`/`signature`, and `pageindex=3` is part of the expected form.
+        The CGI takes a **bitmap** of which fields are being set -- 2048 for the name, 4096 for the
+        description -- and ignores anything not flagged. Measured: sending `spacename` without `mb`
+        answers `code 0` and changes nothing, which reads like success until the profile is read back.
+        The field names are `spacename` and `desc`, not `name`/`signature`.
+
+        It must be a **GET**. Measured on a live session, the same fields:
+            POST body              -> HTTP 500, empty body
+            POST with query string -> {"ret":"error","type":"illegality","msg":"非法操作"}
+            GET  with query string -> code 0, message 修改成功, and the space really is renamed
+        `qdrefer` and `qzreferrer` are part of the form the page itself sends.
         """
-        fields: dict[str, Any] = {"pageindex": "3", "fupdate": "1", "format": "json"}
+        if not name and not description:
+            raise QzoneError("set_profile needs a name or a description")
+        credentials = await self.credentials()
+        uin = credentials.uin
+        fields: dict[str, Any] = {
+            "pageindex": "3",
+            "fupdate": "1",
+            "format": "json",
+            "hostuin": uin,
+            "qdrefer": f"https://user.qzone.qq.com/{uin}",
+            "qzreferrer": f"https://user.qzone.qq.com/{uin}",
+        }
         bitmap = 0
         if name:
             fields["spacename"] = str(name).replace("\r", "")
@@ -697,13 +897,10 @@ class QzoneClient:
         if description:
             fields["desc"] = str(description).replace("\r", "")
             bitmap |= 4096
-        if bitmap == 0:
-            raise QzoneError("set_profile needs a name or a description")
         fields["mb"] = str(bitmap)
-        credentials = await self.credentials()
-        fields["uin"] = credentials.uin
-        answer = await self.cgi("set_profile", fields, post=True, full=True)
+        answer = await self.cgi("set_profile", fields, full=True)
         return {"name": name, "description": description, "mb": bitmap, "raw": answer}
+
 
     async def own_msg_detail(self, tid: str) -> dict[str, Any]:
         """The legacy detail of one of *this account's* posts, read via `emotion_cgi_msgdetail_v6`.
@@ -718,6 +915,11 @@ class QzoneClient:
         query = urllib.parse.urlencode({
             "tid": tid, "uin": credentials.uin, "format": "json",
             "inCharset": "utf-8", "outCharset": "utf-8", "g_tk": credentials.g_tk,
+            # These four are what NapCat sends for the same read, and they are not cosmetic:
+            # `need_right` is what makes the answer carry the permission block, and a resubmit
+            # built from a right-less detail is refused for the non-public rights. `not_trunc_con`
+            # keeps the body whole (the default answer truncates long posts).
+            "t1_source": "1", "not_trunc_con": "1", "need_right": "1", "not_adapt_outpic": "1",
         })
         url = f"{WEB_ROOT}taotao.qq.com/cgi-bin/emotion_cgi_msgdetail_v6?{query}"
         status, text = await self._request("GET", url, headers=self._headers(credentials, oidb=None))
@@ -752,10 +954,32 @@ class QzoneClient:
             raise QzoneError("the detail does not describe the post that was asked for")
         if str(detail.get("uin") or "") not in ("", str(credentials.uin)):
             raise QzoneError("only this account's own posts can have their visibility changed")
-        for field in ("video", "videos", "music", "forward", "origin", "rt_tid"):
-            # A forward or a clip cannot be rebuilt from this detail; rewriting would lose it.
-            if detail.get(field):
+        # The field list and the "is this value really media?" rule follow NapCat's
+        # `assertSupportedMedia` / `hasMediaValue`: a clip, a voice note or a forward cannot be
+        # rebuilt from this detail, and rewriting it would silently drop the content.
+        #
+        # `rt_con` needs one exception: the legacy CGI answers ordinary text and image posts with the
+        # exact empty object `{"conlist": null, "content": ""}`, so treating any `rt_con` as a forward
+        # would refuse every normal post.
+        empty_forward = (detail.get("rt_tid") == "" and detail.get("rt_uin") == 0
+                         and detail.get("rt_source") == 0
+                         and isinstance(detail.get("rt_con"), dict)
+                         and set(detail["rt_con"]) == {"conlist", "content"}
+                         and detail["rt_con"].get("conlist") is None
+                         and detail["rt_con"].get("content") == "")
+        for field in ("video", "videos", "video_info", "video_url", "videoid", "video_id", "vid",
+                      "music", "music_info", "audio", "voice", "voice_info",
+                      "rt_tid", "rt_uin", "rt_con", "rt_source", "forward", "forward_info",
+                      "forward_tid", "origin", "origin_tid", "origin_feed", "cell_origin"):
+            if field == "rt_con" and empty_forward and _has_media_value(detail.get(field)):
+                continue
+            if _has_media_value(detail.get(field)):
                 raise QzoneError(f"this post carries `{field}`, which cannot be rebuilt; refusing to rewrite it")
+        for field in ("appid", "app_id"):
+            if detail.get(field) is not None and str(detail.get(field)) != "311":
+                raise QzoneError("only ordinary Qzone posts (appid 311) can have their visibility changed")
+        if str(detail.get("special_url") or "") != "":
+            raise QzoneError("this post carries special share content; refusing to rewrite it")
 
         conlist = detail.get("conlist")
         if isinstance(conlist, list) and conlist:
@@ -817,7 +1041,19 @@ class QzoneClient:
             if not target_uins:
                 raise QzoneError("ugc_right 16/128 needs target_uins")
             fields_out["allow_uins"] = "|".join(target_uins)
-        answer = await self.cgi("set_msg_right", fields_out, post=True, full=True)
+        # GET, not POST: measured on a live post, the same fields as a POST body answer `HTTP 500`
+        # with an empty body, and the identical query as a GET answers `code 0`. `set_profile` on
+        # the same `user.qzone.qq.com` gateway had exactly the same requirement.
+        # POST with the **OIDB-issued** cookie. Measured on a live post, four combinations:
+        #
+        #     jar cookie   + GET  -> -10001 非法请求
+        #     jar cookie   + POST -> HTTP 500
+        #     OIDB cookie  + GET  -> -10001 非法请求
+        #     OIDB cookie  + POST -> code 0, and the post is updated
+        #
+        # The earlier "this CGI must be a GET" note came from testing it with the jar cookie, where
+        # POST answers 500 for an unrelated reason: the token was wrong all along.
+        answer = await self.cgi("set_msg_right", fields_out, post=True, full=True, use_pskey=True)
         return {"tid": tid, "ugc_right": ugc_right, "images": len(rich_parts), "raw": answer}
 
     async def set_ban(self, target_uin: str, *, banned: bool = True) -> dict[str, Any]:
@@ -843,6 +1079,205 @@ class QzoneClient:
         if extra:
             body.update(extra)
         return await self.trpc(route, body)
+
+    # ---------------------------------------------------------------- snowluma feeds
+    async def feeds_snowluma(self, *, count: int = 10, page_num: int = 1,
+                             cursor: str = "") -> dict[str, Any]:
+        """Friend feeds the way NapCat's default (`format=snowluma`) reads them.
+
+        `feeds3_html_more` is an h5-only endpoint: it answers only to a real cookie set, which is why
+        this needs the ptlogin2 jar and refuses honestly when there is none. The body is a JavaScript
+        object literal, so it goes through :mod:`qsick.protocol.js_literal` (never `eval`), and each
+        feed arrives as an HTML fragment that :mod:`qsick.protocol.qzone_html` turns into text.
+
+        Paging continues through the parameters the answer itself hands back (`begintime`, `endtime`,
+        `dayspac`, the `aisort*` triple), carried in `next_cursor` as JSON.
+        """
+        # `refresh=True` on purpose: a cached `Credentials` from an earlier native call carries no
+        # cookie jar, and returning it unchanged would make this path fail for the whole TTL after
+        # any other Qzone read -- a failure that looks like "snowluma does not work" rather than
+        # "the cache was full".
+        credentials = self._credentials
+        if credentials is None or not credentials.cookies:
+            credentials = await self.credentials(refresh=True)
+        if not credentials.cookies:
+            raise QzoneError(
+                "qzone: format=snowluma needs the cookie jar from the ptlogin2 jump, and this "
+                "session did not get one; use format=native, which runs on the pskey alone")
+
+        count = max(1, min(int(count or 10), 50))
+        page_num = max(1, int(page_num or 1))
+
+        state: dict[str, Any] = {
+            "page": 1, "begintime": "0", "endtime": "", "dayspac": "0",
+            "aisortEndTime": "0", "aisortBeginTime": "0", "aisortOffset": "0",
+            "getAisort": "0", "pagenum": "0",
+        }
+        if cursor:
+            try:
+                decoded = json.loads(cursor)
+            except ValueError:
+                raise QzoneError("qzone: next_cursor is not the JSON this action returned") from None
+            if not isinstance(decoded, dict):
+                raise QzoneError("qzone: next_cursor must be a JSON object")
+            state.update({key: decoded[key] for key in state if key in decoded})
+
+        target = page_num
+        if cursor and page_num not in (1, int(state.get("page") or 1)):
+            raise QzoneError("qzone: page_num and cursor disagree on which page to read")
+        if cursor:
+            target = int(state.get("page") or 1)
+
+        feeds: list[dict[str, Any]] = []
+        has_more = False
+        for _ in range(max(1, target - int(state.get("page") or 1) + 1)):
+            main, items = await self._snowluma_page(count=count, state=state)
+            for item in items:
+                feeds.append(_snowluma_feed(item))
+            has_more = bool(main.get("hasMoreFeeds"))
+            state = {
+                "page": int(state.get("page") or 1) + 1,
+                "begintime": str(main.get("begintime") or "0") or "0",
+                "endtime": str(main.get("endtime") or ""),
+                "dayspac": str(main.get("dayspac") or "0") or "0",
+                "aisortEndTime": str(main.get("aisortEndTime") or "0") or "0",
+                "aisortBeginTime": str(main.get("aisortBeginTime") or "0") or "0",
+                "aisortOffset": str(main.get("aisortOffset") or "0") or "0",
+                "getAisort": str(main.get("aisortNextTime") or "0") or "0",
+                "pagenum": str(main.get("pagenum") or "0") or "0",
+            }
+            if not has_more:
+                break
+
+        return {
+            "feeds": feeds,
+            "has_more": has_more,
+            "next_cursor": json.dumps(state) if has_more else None,
+        }
+
+    async def _snowluma_page(self, *, count: int, state: dict[str, Any]
+                             ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """One `feeds3_html_more` request. Returns its `main` block and the feed items."""
+        import random
+        import time as _time
+        import urllib.parse
+
+        credentials = await self.credentials()
+        query = {
+            "uin": credentials.uin, "scope": "0", "view": "1", "gid": "", "flag": "1",
+            "filter": "all", "applist": "all", "refresh": "0", "firstGetGroup": "0",
+            "mixnocache": "0", "scene": "0", "sidomain": "qzonestyle.gtimg.cn",
+            "count": str(count),
+            "aisortEndTime": str(state.get("aisortEndTime") or "0"),
+            "aisortOffset": str(state.get("aisortOffset") or "0"),
+            "aisortBeginTime": str(state.get("aisortBeginTime") or "0"),
+            "begintime": str(state.get("begintime") or "0"),
+            "endtime": str(state.get("endtime") or ""),
+            "dayspac": str(state.get("dayspac") or "0"),
+            "getAisort": str(state.get("getAisort") or "0"),
+            "g_tk": str(credentials.g_tk),
+            "callback": "_preloadCallback", "format": "jsonp", "useutf8": "1",
+            "outputhtmlfeed": "1",
+            "usertime": str(int(_time.time() * 1000)),
+            "rd": str(random.random()), "windowId": str(random.random()),
+        }
+        url = FEEDS_SNOWLUMA_URL + "?" + urllib.parse.urlencode(query)
+        status, text = await self._request("GET", url,
+                                           headers=self._headers(credentials, oidb=None))
+        if status != 200:
+            raise QzoneError(f"feeds_snowluma: HTTP {status}: {text[:160]}", route="feeds_snowluma")
+        try:
+            answer = js_literal.parse_callback(text, name="_preloadCallback")
+        except ValueError as exc:
+            raise QzoneError(f"feeds_snowluma: the body is not the expected literal: {exc}",
+                             route="feeds_snowluma") from None
+        if not isinstance(answer, dict):
+            raise QzoneError("feeds_snowluma: the answer is not an object", route="feeds_snowluma")
+        code = _as_int(answer.get("code"))
+        if code != 0:
+            raise QzoneError(f"feeds_snowluma: code {code} {answer.get('message') or ''}".strip(),
+                             route="feeds_snowluma", retcode=code, payload=answer)
+        body = answer.get("data") if isinstance(answer.get("data"), dict) else {}
+        main = body.get("main") if isinstance(body.get("main"), dict) else {}
+        items = [item for item in (body.get("data") or []) if isinstance(item, dict)] \
+            if isinstance(body.get("data"), list) else []
+        return main, items
+
+    async def raw_feed(self, ref: dict[str, Any]) -> dict[str, Any]:
+        """The **unnormalised** feed, `cell_*` keys and all.
+
+        `feed_detail` maps a feed into NapCat's schema, which drops `cell_operation` / `cell_common` /
+        `cell_feed_transfer`. Share cards are built out of exactly those, so they need the raw object.
+        """
+        data = await self.trpc("feed_detail", {
+            "union_id": ref.get("union_id"),
+            "cell_feed_transfer": ref.get("cell_feed_transfer"),
+            "feed_action_domain_type": ref.get("feed_action_domain_type", 1),
+            "from_page": 1,
+        })
+        inner = data.get("feed") if isinstance(data, dict) else None
+        if isinstance(inner, dict) and isinstance(inner.get("feed"), dict):
+            return inner["feed"]
+        return inner if isinstance(inner, dict) else {}
+
+    async def share_ark(self, ref: dict[str, Any], *,
+                        feed: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Build the share card ("分享到…") for one feed.
+
+        The card is not assembled locally: `trpc.qq.share.Service/CreateShare` returns it as JSON in
+        `template_data`, and that is exactly what a caller needs to hand to a send action. Measured on a
+        live session: retcode 0, `app=com.tencent.miniapp.lua`, `prompt=[分享]空间说说`.
+
+        A feed whose `cell_common.operate_mask` has bit 17 set may not be shared. The server says so
+        through `share_out_button_toast` ("内容有权限，暂不支持分享" / "该内容暂不支持分享"), which is the
+        only useful message here -- so it is raised verbatim rather than replaced with a generic failure.
+        """
+        raw = feed if isinstance(feed, dict) and feed.get("cell_operation") else None
+        if raw is None:
+            raw = await self.raw_feed(ref)
+        if not isinstance(raw, dict) or not raw:
+            raise QzoneError("share: the feed could not be read, so there is nothing to share")
+
+        share = (raw.get("cell_operation") or {}).get("share_outside") \
+            if isinstance(raw.get("cell_operation"), dict) else {}
+        share = share if isinstance(share, dict) else {}
+        resource = share.get("share_access_resource")
+        resource = resource if isinstance(resource, dict) else {}
+        mask = (raw.get("cell_common") or {}).get("operate_mask") \
+            if isinstance(raw.get("cell_common"), dict) else None
+
+        if isinstance(mask, int) and (mask & (1 << 17)):
+            toast = share.get("share_out_button_toast")
+            raise QzoneError(str(toast or "该空间动态暂不支持分享"))
+
+        busi_id = str(resource.get("busi_id") or "")
+        resource_id = str(resource.get("resource_id") or "")
+        transfer = str(raw.get("cell_feed_transfer") or "")
+        if not (busi_id and resource_id and transfer):
+            raise QzoneError("share: this feed carries no share resource; read it from a listing or detail")
+
+        data = await self.trpc("share_ark", {"info": {
+            "busi_id": busi_id,
+            "resource_id": resource_id,
+            "template": "ark_busi_select",
+            "busi_data": transfer,
+            "plat": 1,
+            "target": 3,
+        }})
+        error = data.get("err") if isinstance(data, dict) else None
+        if isinstance(error, dict):
+            code = _as_int(error.get("code"))
+            if code:
+                raise QzoneError(f"share: {code} {error.get('msg') or ''}".strip(),
+                                 route="share_ark", retcode=code, payload=data)
+        template = data.get("template_data") if isinstance(data, dict) else None
+        if not isinstance(template, str) or not template.strip():
+            raise QzoneError("share: the server returned no card", route="share_ark", payload=data)
+        try:
+            ark = json.loads(template)
+        except ValueError:
+            raise QzoneError("share: the card is not JSON", route="share_ark") from None
+        return {"ark": ark, "ark_json": template, "info": data.get("info"), "raw": data}
 
     # ---------------------------------------------------------------- public qzone
     async def public_feeds(self, *, count: int = 10) -> dict[str, Any]:
@@ -946,3 +1381,23 @@ def _normalize_comment(item: Any) -> dict[str, Any]:
     return out
 
 
+
+
+
+def _snowluma_feed(item: dict[str, Any]) -> dict[str, Any]:
+    """One `feeds3_html_more` entry in the same shape the native route returns."""
+    parsed = qzone_html.parse_feed_html(str(item.get("html") or ""))
+    key = str(item.get("key") or "")
+    return {
+        "tid": parsed["tid"] or key,
+        "key": key,
+        "user_id": str(item.get("uin") or ""),
+        "nickname": str(item.get("nickname") or ""),
+        "time": _as_int(item.get("abstime")),
+        "appid": str(item.get("appid") or ""),
+        "content": parsed["content"] or None,
+        "content_complete": parsed["content_complete"],
+        "images": parsed["images"] or None,
+        "like_num": _as_int(item.get("likecnt")) or None,
+        "comment_num": _as_int(item.get("commentcnt")) or None,
+    }
