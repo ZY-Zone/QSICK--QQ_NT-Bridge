@@ -301,7 +301,12 @@ async function sendOidbRaw(getMsgService, cmd, subCmd, body, options) {
   }
   const requireFn = options.require || require;
   const hook = ensureHook(requireFn);
-  const packet = encodeOidbPacket(cmd, subCmd, body);
+  // `isReserved` is NOT a constant. It was hardcoded to 1 here, and that is why 0x8FC_2 (set a
+  // member's title) looked "accepted but inert": NapCat builds it with `isUid = false` ->
+  // `isReserved = 0`, and the caller's `reserved` never reached the wire -- `oidb.call` echoed the
+  // requested value back in its result, so the two settings appeared identical.
+  const reserved = options.reserved === undefined ? 1 : Number(options.reserved) ? 1 : 0;
+  const packet = encodeOidbPacket(cmd, subCmd, body, reserved);
   // Uppercase hex in the command name, matching both NapCat and what the server accepts.
   const name = 'OidbSvcTrpcTcp.0x' + cmd.toString(16).toUpperCase() + '_' + subCmd;
 
@@ -330,12 +335,12 @@ async function sendOidbRaw(getMsgService, cmd, subCmd, body, options) {
 }
 
 // The OIDB envelope: 1 command, 2 subCommand, 3 errorCode, 4 body, 5 errorMsg, 12 isReserved.
-function encodeOidbPacket(cmd, subCmd, body) {
+function encodeOidbPacket(cmd, subCmd, body, reserved = 1) {
   return new ProtoWriter()
     .varint(1, cmd)
     .varint(2, subCmd)
     .bytes(4, body)
-    .varint(12, 1)
+    .varint(12, reserved)
     .toBuffer();
 }
 

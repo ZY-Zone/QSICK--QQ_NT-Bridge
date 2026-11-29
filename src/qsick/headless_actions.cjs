@@ -199,9 +199,14 @@ const ALIASES = Object.freeze({
   set_qzone_msg_right: 'qzone.detail', set_qzone_profile: 'qzone.detail',
 });
 const UNRESOLVED = Object.freeze({
-  'group.special_title': 'No verified title-setting service signature',
   'friend.remark': 'setBuddyRemark returns void; cached profile remark readback does not establish server-confirmed completion',
   'friend.delete': 'delBuddy returns unknown; no verified completion result contract',
+  // `group.special_title` used to be listed here as "No verified title-setting service signature".
+  // That reading was right about the service -- there is none -- and wrong about the capability: it
+  // is OIDB 0x8FC_2, and it works. Measured on a live session: the member's title changed and the
+  // group chat announced "获得群主授予的…头衔". The two things that had been missing were
+  // `isReserved = 0` (omitted from the envelope, not written as zero) and addressing the target by
+  // uid rather than uin.
   'group.ignored_notifies': 'General notify pages do not verify ignored-only filtering or complete ignored-list retrieval',
   'guild.list': 'Local guild list action is an empty void stub; no verified service payload contract',
   'guild.profile': 'Local guild profile action is an empty void stub; no verified service payload contract',
@@ -311,6 +316,13 @@ const REQUIREMENTS = Object.freeze({
   // Agree / refuse / ignore one pending request. `operateSysNotify` spreads its second argument.
   'group.request.operate': ['Group', 'operateSysNotify'],
   'group.file.download': ['Msg', 'sendSsoCmdReqByContend'],
+  // Both of these are OIDB-only: the client exposes no kernel method for either.
+  //
+  // `group.special_title` additionally needs the UID of the target, because the request addresses
+  // the member by uid and the caller only knows the uin.
+  'group.special_title': ['Msg', 'sendSsoCmdReqByContend', 'Profile', 'getUidByUin'],
+  // Poke addresses the target by uin, so it needs nothing but the SSO transport.
+  'poke.send': ['Msg', 'sendSsoCmdReqByContend'],
   // Private (C2C) file download URL. `0xE37_800` per report 15; its request layout is not
   // reverse-engineered, so this op probes and reports rather than pretending to answer.
   'private.file.download_url': ['Msg', 'sendSsoCmdReqByContend'],
@@ -1061,6 +1073,9 @@ function createActionDispatcher(options = {}) {
       // Neither addresses a group by id: one lists notices across groups, the other names its
       // target by `seq`.
       'group.notices', 'group.request.operate',
+      // A poke is addressed by `user_id` and may target a group OR a private chat. Requiring
+      // `group_id` up front would reject the private case before its own branch could look at it.
+      'poke.send',
       'upload_private_file', 'private.file.download_url',
       'emoji.favorites', 'emoji.favorite.add', 'emoji.favorite.remove',
       // Destination is resolved by the handler from group_id OR user_id.
@@ -1302,6 +1317,9 @@ function createActionDispatcher(options = {}) {
       // The plain `headless_oidb.sendOidb` remains as the fallback for a client where the hook
       // cannot be installed; a caller can tell which one ran from `transport` in the result.
       let binary = null;
+      // Why the hook-backed path was abandoned, when it was. Empty means it either ran or was never
+      // available at all; a message here means it ran and had nothing usable to hand back.
+      let binaryNote = '';
       try {
         binary = typeof options.loadModule === 'function'
           ? options.loadModule('headless_groupfile.cjs')
@@ -1313,6 +1331,9 @@ function createActionDispatcher(options = {}) {
         try {
           const raw = await binary.sendOidbRaw(() => s.getMsgService(), command, subCommand, body, {
             require: typeof require === 'function' ? require : (options.loadModule && options.loadModule.require),
+            // Forwarding this is the whole point: `sendOidbRaw` used to hardcode `isReserved = 1`,
+            // so `reserved: 0` never reached the packet while the result below still echoed it back.
+            reserved,
           });
           const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw || []);
           return {
@@ -1338,6 +1359,9 @@ function createActionDispatcher(options = {}) {
               { command, sub_command: subCommand, transport: 'napi2native' });
           }
           // NO_BUFFER: fall through to the string path, which may still have an `rsp`.
+          // Remember why, so the caller can tell "the hook is not installed" from "the reply was
+          // empty" without guessing -- the fallback used to report the same shape for both.
+          binaryNote = String((error && error.message) || error).slice(0, 200);
         }
       }
       let decoded;
@@ -1357,10 +1381,23 @@ function createActionDispatcher(options = {}) {
       const responseBody = decoded && (decoded.body || decoded.payload);
       const buffer = Buffer.isBuffer(responseBody) ? responseBody
         : Buffer.from(responseBody || []);
+      // The exact envelope that went out, not a reconstruction from the parameters.
+      //
+      // Two rounds were spent on 0x8FC_2 assuming `reserved` reached the wire because the result
+      // echoed it back; it had not. Reporting the bytes makes that class of mistake impossible to
+      // repeat -- and lets a caller diff against another client's request byte for byte.
+      let sentHex = '';
+      try {
+        sentHex = oidb.encodeOidb(command, subCommand, body, reserved).toString('hex');
+      } catch (error) { sentHex = ''; }
       return {
         command: Number(command),
         sub_command: Number(subCommand),
         reserved: Number(reserved),
+        request_hex: sentHex,
+        request_size: sentHex ? sentHex.length / 2 : 0,
+        // Present only when the binary path was tried and gave up; see `binaryNote`.
+        binary_note: binaryNote,
         // Which sender actually ran. A caller probing an unmapped command needs to know whether it
         // used the hook-backed binary path or the older string one.
         transport: decoded && decoded.transport ? String(decoded.transport) : '',
@@ -2756,6 +2793,132 @@ function createActionDispatcher(options = {}) {
         return normalizeGroup(detail);
       });
     }
+  if (op === 'group.special_title') {
+    // Set one member's group title.
+    //
+    // OIDB 0x8FC_2 -- there is no kernel service method for this in the client, which is why it sat
+    // in UNRESOLVED for so long. Layout, from NapCat (`proto/oidb/Oidb.0x8FC_2.ts` and
+    // `transformer/action/SetSpecialTitle.ts`, which builds it against a live client):
+    //
+    //     1 groupUin
+    //     3 body { 1 targetUid(string), 5 specialTitle(optional), 6 expiredTime(int32),
+    //               7 uinName(optional), 8 targetName }
+    //
+    // Three separate things had to be right, and two of them were not:
+    //
+    //   * `isReserved` must be 0. NapCat calls `OidbBase.build(0x8FC, 2, body, false, false)`, where
+    //     the fourth argument is `isUid` and it becomes `isReserved`. It is also OMITTED from the
+    //     envelope rather than written as zero -- see the note in `headless_oidb.encodeOidb`.
+    //   * The target is a **uid**, not a uin. Measured on a live session: a bogus uid is accepted
+    //     and silently ignored, while a bogus group code is rejected -- so a "success" reply proves
+    //     nothing about the target. It must be resolved, not passed through.
+    //   * `postscript`-style emptiness does not apply here, but an empty title DOES clear the title,
+    //     which is why the field is written whenever the caller supplied one (even empty).
+    const groupId = id(p.group_id, 'group_id');
+    const userId = id(p.user_id, 'user_id');
+    const title = text(p.special_title === undefined ? '' : String(p.special_title),
+      'special_title', true);
+    // `-1` is NapCat's constant: no expiry. A caller may pass a duration in seconds instead, which
+    // is how the OneBot action has always parameterised it.
+    const duration = p.duration === undefined || p.duration === null || p.duration === ''
+      ? -1 : integer(Number(p.duration), 'duration', -1, 31536000);
+
+    const targetUid = await resolveUid(userId);
+    if (session() !== s) fail('NOT_READY', 'QQNT session changed; the title was not issued');
+    if (Date.now() >= deadline) fail('TIMEOUT', 'UID resolution exhausted the action deadline; the title was not issued');
+
+    let oidb;
+    try {
+      oidb = typeof options.loadModule === 'function'
+        ? options.loadModule('headless_oidb.cjs')
+        : require('./headless_oidb.cjs');
+    } catch (error) {
+      fail('UNSUPPORTED', `OIDB module unavailable: ${String((error && error.message) || error).slice(0, 160)}`);
+    }
+
+    const inner = new oidb.ProtoWriter()
+      .bytes(1, Buffer.from(targetUid, 'utf8'))
+      .bytes(5, Buffer.from(title, 'utf8'))
+      // int32 negative values are sign-extended to 64 bits in protobuf, which is what
+      // `ProtoWriter.varint` does for a value above 2^53 as long as it is given the unsigned form.
+      .varint(6, duration >= 0 ? duration : (2 ** 64 + duration))
+      .bytes(7, Buffer.from(title, 'utf8'))
+      .toBuffer();
+    const body = new oidb.ProtoWriter()
+      .varint(1, groupId)
+      .bytes(3, inner)
+      .toBuffer();
+
+    let sent;
+    try {
+      sent = await oidb.sendOidb(() => s.getMsgService(), 0x8FC, 2, body,
+        p.timeout_ms === undefined ? 15000 : integer(p.timeout_ms, 'timeout_ms', 1000, 60000),
+        'trpc', 0);
+    } catch (error) {
+      fail('UPSTREAM', String((error && error.message) || error).slice(0, 300), {
+        command: 0x8FC, sub_command: 2, group_id: groupId,
+      });
+    }
+    return {
+      group_id: groupId,
+      user_id: userId,
+      user_id_uid: targetUid,
+      special_title: title,
+      duration,
+      resolved: sent && sent.name ? String(sent.name) : '',
+      error_code: sent && sent.errorCode !== undefined ? Number(sent.errorCode) : 0,
+    };
+  }
+  if (op === 'poke.send') {
+    // Poke someone in a group or a private chat.
+    //
+    // OIDB 0xED3_1. NapCat's `transformer/action/SendPoke.ts`:
+    //
+    //     1 uin (the target)   2 groupUin   5 friendUin   6 ext
+    //
+    // and it builds with `OidbBase.build(0xED3, 1, data)` -- **no** fourth argument, so `isUid`
+    // defaults to true and `isReserved` is 1. That is the opposite of 0x8FC_2 above, which is why
+    // the flag cannot be a constant in the envelope encoder.
+    //
+    // Verified on a live session: a self-poke in group 2169010946 produced a `notice.notify` with
+    // `sub_type: poke`, so the request really reaches the client rather than being acknowledged and
+    // dropped.
+    const targetId = id(p.user_id, 'user_id');
+    const groupRaw = p.group_id === undefined || p.group_id === null || p.group_id === ''
+      ? 0 : id(p.group_id, 'group_id');
+    const isGroup = Number(groupRaw) > 0;
+
+    let oidb;
+    try {
+      oidb = typeof options.loadModule === 'function'
+        ? options.loadModule('headless_oidb.cjs')
+        : require('./headless_oidb.cjs');
+    } catch (error) {
+      fail('UNSUPPORTED', `OIDB module unavailable: ${String((error && error.message) || error).slice(0, 160)}`);
+    }
+
+    const writer = new oidb.ProtoWriter().varint(1, targetId);
+    if (isGroup) writer.varint(2, groupRaw); else writer.varint(5, targetId);
+    const body = writer.varint(6, 0).toBuffer();
+
+    let sent;
+    try {
+      sent = await oidb.sendOidb(() => s.getMsgService(), 0xED3, 1, body,
+        p.timeout_ms === undefined ? 15000 : integer(p.timeout_ms, 'timeout_ms', 1000, 60000),
+        'trpc', 1);
+    } catch (error) {
+      fail('UPSTREAM', String((error && error.message) || error).slice(0, 300), {
+        command: 0xED3, sub_command: 1, user_id: targetId,
+      });
+    }
+    return {
+      user_id: targetId,
+      group_id: isGroup ? Number(groupRaw) : 0,
+      is_group: isGroup,
+      resolved: sent && sent.name ? String(sent.name) : '',
+      error_code: sent && sent.errorCode !== undefined ? Number(sent.errorCode) : 0,
+    };
+  }
     const svc = service(s, 'Group', REQUIREMENTS[op].slice(1));
     let response;
     if (op === 'group.mute') {
