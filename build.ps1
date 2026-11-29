@@ -22,6 +22,12 @@
 .PARAMETER NoSync
     跳过 uv sync，直接用现有环境构建（依赖已装好时省一次解析）。
 
+.PARAMETER AllowUntrackedSrc
+    允许 `src/` 下存在未被 git 跟踪的文件并继续构建。
+
+    默认是**不允许**：`src/` 是要被导入的 Python 代码，少一个被 import 的模块不是"少了个可选
+    资源"，而是动作加载失败。见下面「未跟踪文件」那一段。
+
 .EXAMPLE
     .\build.ps1
 
@@ -31,7 +37,8 @@
 [CmdletBinding()]
 param(
     [switch]$Clean,
-    [switch]$NoSync
+    [switch]$NoSync,
+    [switch]$AllowUntrackedSrc
 )
 
 Set-StrictMode -Version Latest
@@ -79,7 +86,11 @@ $BuildVenv = Join-Path $RepoRoot '.venv-build'
 #:   native/     qsick_pipe.dll（注入用）、qsick_payload.dll、inithook.node（群文件下载的原生钩子）
 #:   build/      QQNT.dll —— headless 实例的宿主垫片，缺失时创建实例会报错
 #:   plugins/    随发行提供的内置插件
-$ResourceRoots = @('src', 'protocols', 'native', 'build', 'plugins')
+#:   sentences/  `src/qsick/quotes.py` 按 `parents[2]` 读 `sentences/meaningfulsentences.txt`
+#:
+#: `sentences/` 漏掉时**不会报错**：quotes.py 把读不到当成"没有可展示的句子"，仪表盘上少一块
+#: 装饰而已。正因为失败是静默的，它才容易被忘掉——所以写在这里，和其余几项一样带理由。
+$ResourceRoots = @('src', 'protocols', 'native', 'build', 'plugins', 'sentences')
 
 #: 单独复制的根目录文件。
 #:
@@ -174,6 +185,48 @@ try {
     }
     $headShort = (& git rev-parse --short HEAD).Trim()
     Write-Info "repo      $RepoRoot @ $headShort"
+
+    # 资源清单的可用性检查放在这里，**早于**冻结。
+    #
+    # 这个检查原先写在复制阶段，代价是：PyInstaller 先把上一步的 `dist/QSICK-<版本>` 删掉重建成
+    # 半个产物（只有 exe 和 _internal，没有 src\ / protocols\），然后才在这里失败。也就是说一次
+    # 本该被很早拦下的错误，会把上一份能用的产物换成一份不能用的。
+    #
+    # 现在它排在冻结之前：失败时磁盘上什么都不变动。
+    #
+    # 为什么 `src/` 下未跟踪是致命的：那里是要 import 的 Python 代码，少一个被 import 的模块，
+    # 对应动作在加载阶段就失败。实际发生过一次——`actions/extended/_essence_params.py` 被精华
+    # 动作 import，未跟踪时打出来的包里精华能力整块消失。一条滚过去的警告拦不住这种事。
+    # 其余根目录仍是警告：native\、build\、plugins\ 里的漏网文件通常确实只是本地残留。
+    # 曾经的先例：`src/qsick/webui/static/logo.png` 被 `base.html` 引用却从没提交过，第一版产物
+    # 的界面因此缺了 logo，而清单本身看起来完全正常——漏掉的东西不在清单里。
+    $untracked = & git -c core.quotepath=false ls-files --others --exclude-standard -- $ResourceRoots
+    $untracked = @($untracked | Where-Object { $_ -and $_.Trim() })
+    if ($untracked.Count -gt 0) {
+        $inSource = @($untracked | Where-Object { $_ -match '^src[\\/]' })
+        if ($inSource.Count -gt 0 -and -not $AllowUntrackedSrc) {
+            $lines = ($inSource | ForEach-Object { "  $_" }) -join [Environment]::NewLine
+            throw @"
+src\ 下有未被 git 跟踪的文件，已停止构建（尚未改动 dist\）。
+
+$lines
+
+这些东西不会进入产物（资源清单来自 `git ls-files`），而 src\ 是要被 import 的代码，
+缺了它构建出来仍然能启动，只是相关能力在运行到那一步时才报错。
+
+处理办法二选一：
+  - 它属于项目：git add 它，然后重新构建
+  - 它是本地草稿：从 src\ 移走，或加进 .gitignore
+
+确实要带着它构建（例如只是本地试一下）：.\build.ps1 -AllowUntrackedSrc
+"@
+        }
+        Write-Warning "以下文件存在但未被 git 跟踪，不会进入产物："
+        foreach ($item in $untracked) {
+            Write-Warning "  $item"
+        }
+        Write-Warning '  如果是运行必需的，请先 `git add` 它。'
+    }
 }
 finally {
     Pop-Location
@@ -270,20 +323,7 @@ try {
     $tracked = @($tracked | Where-Object { $_ -and $_.Trim() })
     Write-Info "被跟踪的资源文件：$($tracked.Count) 个"
 
-    # 防漏：资源目录里"存在但未被跟踪"的文件不会进产物。
-    #
-    # 这不是理论风险。`src/qsick/webui/static/logo.png` 被 `base.html` 引用，却从没被提交过，
-    # 于是第一版构建产出的界面缺了 logo —— 而清单本身看起来完全正常，因为漏掉的东西不在清单里。
-    # 让它在这里出声，而不是等到用户发现页面缺图。
-    $untracked = & git -c core.quotepath=false ls-files --others --exclude-standard -- $ResourceRoots
-    $untracked = @($untracked | Where-Object { $_ -and $_.Trim() })
-    if ($untracked.Count -gt 0) {
-        Write-Warning "以下文件存在于资源目录但未被 git 跟踪，不会进入产物："
-        foreach ($item in $untracked) {
-            Write-Warning "  $item"
-        }
-        Write-Warning '  如果是运行必需的，请先 `git add` 它。'
-    }
+    # 未跟踪文件的检查在「前置检查」里做完了——它必须在冻结之前失败，否则会留下半成品产物。
 
     $copied = 0
     foreach ($relative in $tracked) {
@@ -349,7 +389,8 @@ QSICK 分发版
   QSICK.exe        启动入口（已并入原 start.bat 与 隐藏窗口启动.bat 的能力：
                    自动打开浏览器、已在运行时直接打开而不是起第二份）
   src\ protocols\  运行时资源，不要移动或删除
-  native\          DLL：注入用 qsick_pipe.dll、qsick_payload.dll、inihook.node
+  sentences\       仪表盘每次启动随机选一句的来源，可自行编辑
+  native\          DLL：注入用 qsick_pipe.dll、qsick_payload.dll、inithook.node
   build\QQNT.dll   headless 实例的宿主垫片
   plugins\         内置插件
   qsick.example.json  配置样板。需要改端口/令牌时，复制成 qsick.json 再改
