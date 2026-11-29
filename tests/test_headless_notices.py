@@ -72,14 +72,20 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
 
 class TestGroupNameChange:
-    def test_it_becomes_a_group_name_notice(self):
+    def test_it_becomes_a_notify_group_name(self):
+        """OneBot v11 的群改名是 `notice_type=notify` + `sub_type=group_name`，字段 `name_new`。
+
+        NapCat 的 `OB11GroupNameEvent` 就是这么发的。以前发 `notice.group_name` + `group_name`，
+        按规范监听的客户端一个字段都读不到。
+        """
         out = _run(message(group_tip({"type": 5, "groupName": "新群名", "memberUid": "u_admin"})))
         assert len(out["notices"]) == 1
         notice = out["notices"][0]
-        assert notice["cmd"] == "notice.group_name"
-        assert notice["payload"]["group_name"] == "新群名"
+        assert notice["cmd"] == "notice.notify"
+        assert notice["payload"]["sub_type"] == "group_name"
+        assert notice["payload"]["name_new"] == "新群名"
         assert notice["payload"]["group_id"] == "2169010946"
-        assert notice["payload"]["operator_id"] == "200"
+        assert notice["payload"]["user_id"] == "200"
 
     def test_a_tip_without_a_name_reports_nothing(self):
         """没有名字就没有事件。发一个空名字只会让客户端把群名刷成空白。"""
@@ -147,9 +153,18 @@ class TestMemberChange:
         assert notice["payload"]["user_id"] == "100"
 
     def test_a_dissolved_group(self):
+        """解散是 `group_decrease` 的 `sub_type=disband`，不是独立的 `group_disband`。
+
+        OneBot v11 没有 `group_disband` 通知类型；NapCat 把消息类型 129 映射到 `group_decrease`
+        的 disband 子类型。Milky 那边有独立事件，由适配器再拆回去。
+        """
         for kind in (2, 10):
             out = _run(message(group_tip({"type": kind, "memberUid": "u_admin"})))
-            assert out["notices"][0]["cmd"] == "notice.group_disband", kind
+            notice = out["notices"][0]
+            assert notice["cmd"] == "notice.group_decrease", kind
+            assert notice["payload"]["sub_type"] == "disband", kind
+            # 解散没有"被移出的成员"，按惯例给 0 而不是编一个。
+            assert notice["payload"]["user_id"] == 0, kind
 
 
 class TestPoke:
@@ -255,11 +270,14 @@ class TestTitleChange:
 
     def test_a_title_change_is_read_from_the_fixed_slots(self):
         # The tail item's text is what identifies the tip -- it carries no busiId worth matching on.
+        # OneBot v11 spells this `notice_type=notify` + `sub_type=title`; there is no
+        # `notice.group_title` (NapCat's `OB11GroupTitleEvent` agrees).
         out = _run(message(self._tip([
             {"txt": "x"}, {"txt": "", "param": ["u_member"]}, {"txt": "x"},
             {"txt": "大佬"}, {"txt": "头衔"}])))
         notice = out["notices"][0]
-        assert notice["cmd"] == "notice.group_title"
+        assert notice["cmd"] == "notice.notify"
+        assert notice["payload"]["sub_type"] == "title"
         assert notice["payload"]["user_id"] == "100"
         assert notice["payload"]["title"] == "大佬"
 
@@ -320,12 +338,18 @@ class TestEssence:
         }}
 
     def test_an_essence_change_reads_the_sequence_out_of_the_url(self):
+        """`essence`，不是 `group_essence`：OneBot v11 这条通知不带 `group_` 前缀。
+
+        NapCat 的 `OB11GroupEssenceEvent` 用的也是 `notice_type = 'essence'`。
+        """
         out = _run(message(self._tip(
             "https://x/y?groupCode=2169010946&msgSeq=555")))
         notice = out["notices"][0]
-        assert notice["cmd"] == "notice.group_essence"
+        assert notice["cmd"] == "notice.essence"
         assert notice["payload"]["message_seq"] == "555"
         assert notice["payload"]["group_id"] == "2169010946"
+        # 真实 message_id 不由序号推导：字段存在但为 0，调用方据此区分两者。
+        assert notice["payload"]["message_id"] == 0
 
     def test_an_essence_url_for_another_group_is_ignored(self):
         out = _run(message(self._tip("https://x/y?groupCode=999&msgSeq=555")))

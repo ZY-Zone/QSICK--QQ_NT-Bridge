@@ -237,27 +237,37 @@ def _notice(event: dict[str, Any]) -> dict[str, Any] | None:
 
     # 戳一戳在 OneBot 里是 `notice.notify` + `sub_type=poke`，Milky 把它分成好友与群两个事件。
     # 分开的依据就是有没有 group_id —— 与 OneBot 的约定一致。
+    #
+    # `notify` 现在承载三种 sub_type，必须分开看：poke 有 Milky 事件，group_name 有（名字不同），
+    # title 没有。合并处理会把改名当成戳一戳。
     if notice_type == "notify":
-        return _nudge(event)
+        sub_type = str(event.get("sub_type") or "")
+        if sub_type == "group_name":
+            return _name_change(event)
+        # `title` 没有对应的 Milky 事件（规范的 21 个判别值里没有头衔变更）。
+        # `poke` 与 `input_status` 继续走下面的分派。
+        if sub_type == "poke":
+            return _nudge(event)
+        return None
     if notice_type in ("peer_pin", "peer_pin_change"):
         # 会话置顶不在本程序范围内，没有对应的 Milky 事件可发。返回 None 让分流点跳过这条连接，
         # 而不是编一个字段不全的。
         return None
     if notice_type == "group_disband":
-        out = _envelope("group_disband", event)
-        out["data"] = {
-            "group_id": _uin(event.get("group_id")),
-            "operator_id": _uin_or_zero(event.get("operator_id")),
-        }
-        return out
+        # 兼容旧内部分类：解散现在按 OneBot 规范归到 `group_decrease`+`sub_type=disband`，
+        # 见 `_member_decrease`。这条分支留着是因为旧的事件队列里可能还有这个值。
+        return _member_decrease({**event, "sub_type": "disband"})
 
     builders = {
         "group_increase": _member_increase,
         "group_decrease": _member_decrease,
         "group_admin": _admin_change,
         "group_ban": _member_mute,
+        # 这不是 OneBot v11 标准里的 notice_type，是本程序对"全员禁言"的内部分类：标准没有
+        # 对应通知形态。Milky 恰好有 `group_whole_mute`，所以这里继续接；OB11 侧是否对外发
+        # 见 `onebot/events.py`。
         "group_whole_ban": _whole_mute,
-        "group_name": _name_change,
+        # `group_name` 走 `notify` + `sub_type`，`group_disband` 在表外单独处理，都不在这张表里。
         "group_upload": _file_upload,
         "group_title": _title_change,
         "group_essence": _essence_change,
@@ -289,6 +299,15 @@ def _member_increase(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def _member_decrease(event: dict[str, Any]) -> dict[str, Any]:
+    # OneBot 把"整群解散"归在 `group_decrease` 的 `sub_type=disband` 里（NapCat 的
+    # `OB11GroupDecreaseEvent` 用 129 映射到它）。Milky 则把它单独算一个事件，所以这里分流。
+    if str(event.get("sub_type") or "") == "disband":
+        out = _envelope("group_disband", event)
+        out["data"] = {
+            "group_id": _uin(event.get("group_id")),
+            "operator_id": _uin_or_zero(event.get("operator_id")),
+        }
+        return out
     out = _envelope("group_member_decrease", event)
     out["data"] = {
         "group_id": _uin(event.get("group_id")),
@@ -343,11 +362,16 @@ def _whole_mute(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def _name_change(event: dict[str, Any]) -> dict[str, Any]:
+    """OneBot 的 `notice.notify`(group_name) -> Milky `group_name_change`。
+
+    OneBot 的字段叫 `name_new`（NapCat 的 `OB11GroupNameEvent` 就是这么发的），Milky 叫
+    `new_group_name`。两者都只在这里出现一次，映射关系写在一处。
+    """
     out = _envelope("group_name_change", event)
     out["data"] = {
         "group_id": _uin(event.get("group_id")),
-        "new_group_name": str(event.get("group_name") or ""),
-        "operator_id": _uin_or_zero(event.get("operator_id")),
+        "new_group_name": str(event.get("name_new") or event.get("group_name") or ""),
+        "operator_id": _uin_or_zero(event.get("operator_id") or event.get("user_id")),
     }
     return out
 
@@ -370,18 +394,17 @@ def _file_upload(event: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _title_change(event: dict[str, Any]) -> dict[str, Any]:
-    """群成员专属头衔。Milky 的 `group_member_special_title` 形态是 `{group_id, user_id, title}`。
+def _title_change(event: dict[str, Any]) -> dict[str, Any] | None:
+    """群成员专属头衔变更 —— Milky **没有**这个事件。
 
-    空标题是合法值（表示取消），所以不判空。
+    规范 `04-数据结构.md` 列出的 21 个 `event_type` 判别值里没有头衔变更，NapCat 的
+    `OB11GroupTitleEvent` 也只是 OneBot 侧的形态。以前这里自己编了一个
+    `group_member_special_title_change`，客户端拿到不认识的 event_type 只能丢弃或报错——
+    那比不发更糟，因为它看起来像发了。
+
+    与 `peer_pin_change` 同样处理：返回 None，让分流点跳过这条事件。
     """
-    out = _envelope("group_member_special_title_change", event)
-    out["data"] = {
-        "group_id": _uin(event.get("group_id")),
-        "user_id": _uin(event.get("user_id")),
-        "title": str(event.get("title") or ""),
-    }
-    return out
+    return None
 
 
 def _essence_change(event: dict[str, Any]) -> dict[str, Any]:

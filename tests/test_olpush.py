@@ -215,10 +215,13 @@ class TestCapturedShapes:
         change = (_field(1, 7) + _field(2, 1) + _field(3, b"u_me") + _field(4, 1)
                   + _field(5, info))
         event = _mapper().map_bytes(_message(_head(34), change))[0]
-        assert event["notice_type"] == "group_disband"
+        # OneBot v11 把解散归到 `group_decrease` 的 disband 子类型，没有独立的 notice_type。
+        # `user_id` 现在是必备字段（解散没有成员，给 0），以前这个分支不发它。
+        assert event["notice_type"] == "group_decrease"
+        assert event["sub_type"] == "disband"
         assert event["group_id"] == 7
         assert event["operator_id"] == 999
-        assert "user_id" not in event
+        assert event["user_id"] == 0
 
     def test_a_kick_carries_the_operator_in_an_envelope(self):
         # 实抓原帧：5 = {1: {1: 操作人 uid, 2: 6, 3: <6 字节>, 4: 0}}；131 他人被踢也是这种内嵌。
@@ -231,13 +234,16 @@ class TestCapturedShapes:
 
     def test_disband_matches_the_graytip_channel(self):
         """129 来自参考实现（NapCat / SnowLuma），应是**非群主成员**收到的解散值；群主自己
-        解散时实抓到的值是 1（见上一个用例）。两者都发 `group_disband`。"""
+        解散时实抓到的值是 1（见上一个用例）。两者都发 `group_decrease` + `sub_type=disband`，
+        与灰条通道一致。"""
         change = _field(1, 7) + _field(3, b"u_me") + _field(4, 129) + _field(5, _field(1, _field(1, b"u_admin")))
         event = _mapper().map_bytes(_message(_head(34), change))[0]
-        assert event["notice_type"] == "group_disband"
+        assert event["notice_type"] == "group_decrease"
+        assert event["sub_type"] == "disband"
         assert event["group_id"] == 7
         assert event["operator_id"] == 200
-        assert "user_id" not in event
+        # user_id 是 group_decrease 的必备字段，但解散没有"被移出的成员"：给 0，不编。
+        assert event["user_id"] == 0
 
     def test_type_85_self_join_becomes_group_increase(self):
         """2026-11-24 实抓：本号经管理员批准 / 接受邀请入群发 85，33 不发。

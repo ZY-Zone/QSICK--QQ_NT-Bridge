@@ -53,7 +53,8 @@ class EventMapper:
         if cmd in ("message.group", "message.private", "message.sent"):
             return [await self.message(Message.from_payload(event.json()), sent=cmd == "message.sent")]
         if cmd.startswith("notice."):
-            return [self._notice(cmd, event.json())]
+            built = self._notice(cmd, event.json())
+            return [] if built is None else [built]
         if cmd in ("trace.call", "trace.send", "trace.recv"):
             payload = event.json()
             log.trace(
@@ -155,8 +156,23 @@ class EventMapper:
 
     # ---------------------------------------------------------------- notices
 
-    def _notice(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any]:
+    #: notice_type that exist only as this program's internal vocabulary.
+    #:
+    #: OneBot v11 has no notice for a whole-group mute or for a disband: NapCat reports a disband as
+    #: `group_decrease` with `sub_type=disband`, and says nothing at all about a whole-group mute. The
+    #: internal event bus still carries both under these names because **Milky does** have
+    #: `group_whole_mute` and `group_disband` events, and dropping them here would lose information
+    #: that one of the two protocols can express.
+    #:
+    #: So they are filtered on the way *out* to a OneBot client rather than never produced. A client
+    #: that received them would have to ignore an unknown `notice_type` anyway -- the same event would
+    #: be arriving only to be discarded, which is worse than not sending it.
+    NOT_ONEBOT_NOTICES = frozenset({"group_whole_ban"})
+
+    def _notice(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         notice_type = cmd.split(".", 1)[1] if "." in cmd else "unknown"
+        if notice_type in self.NOT_ONEBOT_NOTICES:
+            return None
         out: dict[str, Any] = {
             "post_type": "notice",
             "notice_type": notice_type,

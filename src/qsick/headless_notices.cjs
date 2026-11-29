@@ -232,9 +232,16 @@ function createNoticeExtractor(options) {
     if (type === GROUP_TYPE.NAME_MODIFIED) {
       const name = typeof body.groupName === "string" ? body.groupName : "";
       if (!name) return;
+      // `notice_type: notify` + `sub_type: group_name`, field `name_new`.
+      //
+      // OneBot v11 has no top-level `group_name` notice; NapCat reports this as
+      // `OB11GroupNameEvent` with `notice_type = 'notify'`, `sub_type = 'group_name'` and a
+      // `name_new` field. Emitting `notice.group_name` with a `group_name` field meant a
+      // NapCat-compatible client listening for the documented shape saw nothing at all.
       found.push({
-        cmd: "notice.group_name",
-        payload: { group_id: context.groupId, group_name: name, operator_id: operator, user_id: operator },
+        cmd: "notice.notify",
+        payload: { sub_type: "group_name", group_id: context.groupId, user_id: operator,
+                   name_new: name },
       });
       return;
     }
@@ -291,9 +298,17 @@ function createNoticeExtractor(options) {
     }
 
     if (type === GROUP_TYPE.DISBANDED || type === GROUP_TYPE.DISBAND_OR_RECYCLED) {
+      // OneBot v11 has no `group_disband` notice. A disband is a `group_decrease` whose
+      // `sub_type` is `disband` -- NapCat maps message type 129 to exactly that
+      // (`OB11GroupDecreaseEvent`, `GroupDecreaseSubType = 'leave'|'kick'|'kick_me'|'disband'`).
+      //
+      // `user_id` is required by the event but there is no member to name in a disband, so it is 0
+      // rather than invented. Milky, which does have a standalone `group_disband` event, splits this
+      // back out in `protocols/milky/events.py`.
       found.push({
-        cmd: "notice.group_disband",
-        payload: { group_id: context.groupId, operator_id: operator },
+        cmd: "notice.group_decrease",
+        payload: { group_id: context.groupId, sub_type: "disband",
+                   user_id: 0, operator_id: operator },
       });
     }
     // CREATED / BLOCK / UNBLOCK / BE_RECYCLED have no OneBot v11 event. Reported as nothing rather
@@ -333,10 +348,13 @@ function createNoticeExtractor(options) {
       const member = uinOf(param[0], context.seeded);
       const title = items[3] ? String(items[3].txt || "") : "";
       if (!member) return;
+      // `notice_type: notify` + `sub_type: title`, per OneBot v11 / NapCat's `OB11GroupTitleEvent`.
+      // There is no `notice.group_title` type; a client listening for the documented shape never
+      // saw our title changes.
       found.push({
-        cmd: "notice.group_title",
+        cmd: "notice.notify",
         // An empty string is a real value here: it means the title was cleared.
-        payload: { group_id: context.groupId, user_id: member, title },
+        payload: { sub_type: "title", group_id: context.groupId, user_id: member, title },
       });
       return;
     }
@@ -349,9 +367,15 @@ function createNoticeExtractor(options) {
     if (!seq) return;
     if (group && group[1] !== context.groupId) return;
     found.push({
-      cmd: "notice.group_essence",
+      // `essence`, not `group_essence`: OneBot v11 names this notice without the `group_` prefix,
+      // and NapCat's `OB11GroupEssenceEvent` sets `notice_type = 'essence'`.
+      cmd: "notice.essence",
       payload: {
         group_id: context.groupId,
+        // The event field is `message_id`. The value we have is a message *sequence* (it comes from
+        // `msgSeq` in the tip's URL), so it is reported under the sequence name too rather than
+        // relabelled -- a client that needs a real message id can tell the two apart this way.
+        message_id: 0,
         message_seq: seq[1],
         // The tip says "a message was made an essence"; which one is in the URL, who did it is the
         // sender of the tip itself. Neither field is invented.

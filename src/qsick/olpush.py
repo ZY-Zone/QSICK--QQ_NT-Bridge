@@ -708,10 +708,17 @@ class PushEventMapper:
             self._self_joins.pop(change.group_uin, None)
         if kind in (CHANGE_TYPE_DISSOLVED_BY_OWNER, CHANGE_TYPE_DISBANDED):
             # 1 = 群主自己解散（2026-11-24 实抓：member 与 operator 都是本号）；129 = 参考实现里
-            # 的"群解散"，应是非群主成员侧收到的值。两者都发 `group_disband`，与灰条通道
-            # （headless_notices.cjs 的 DISBANDED）一致，Milky 侧才会都落到 group_disband。
-            event = self._notice("group_disband")
+            # 的"群解散"，应是非群主成员侧收到的值。
+            #
+            # 两者都发 `group_decrease` + `sub_type=disband`，与灰条通道
+            # （headless_notices.cjs 的 DISBANDED）一致：OneBot v11 没有独立的 `group_disband`
+            # 通知类型，NapCat 把 129 映射成 `group_decrease` 的 disband 子类型。Milky 有独立事件，
+            # 由 protocols/milky/events.py 再拆回去。
+            event = self._notice("group_decrease")
             event.update({
+                "sub_type": "disband",
+                # 解散没有"被移出的成员"，字段按惯例给 0 而不是编一个。
+                "user_id": 0,
                 "group_id": change.group_uin,
                 "operator_id": self._uin(decode_operator(change.operator_raw)),
             })
