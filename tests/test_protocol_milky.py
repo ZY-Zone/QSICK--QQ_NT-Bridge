@@ -81,11 +81,15 @@ class TestSegments:
 
     def test_a_64_bit_reply_id_survives(self, milky):
         # 超出 2^53 的消息 id 转成数字会被静默改值，接收端就会引用一个不存在的消息。
+        #
+        # 规范里 reply 段只有 `message_seq`，没有 `message_id`；所以输入容忍 `message_id`，
+        # 输出一律落在 `message_seq` 上——否则客户端按文档读会读到 undefined。
         big = 771069947330992833
         parts = milky.decode_message([{"type": "reply", "message_id": big}])
         assert parts[0]["id"] == str(big)
         back = milky.encode_message(parts)
-        assert str(back[0]["data"]["message_id"]) == str(big)
+        assert str(back[0]["data"]["message_seq"]) == str(big)
+        assert "message_id" not in back[0]["data"]
 
     def test_text_round_trips(self, milky):
         segments = milky.encode_message([{"kind": "text", "text": "你好"}])

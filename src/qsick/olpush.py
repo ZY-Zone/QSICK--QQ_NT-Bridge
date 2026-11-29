@@ -872,6 +872,9 @@ class PushEventMapper:
             # Milky 要显示的三个字段就在模板参数里；OneBot 的 poke 事件不带它们，多给的字段
             # 会被标准客户端忽略，但省掉它们就得让 Milky 侧留空。
             "target_id": to_uin or from_uin,
+            # NapCat 的事件带 `raw_info`（模板原文）；这是它的来源，同一条 732 的内层参数。
+            "raw_info": {"busi_type": body.nudge_busi_type, **params},
+            # Milky 要显示的三个字段也在模板参数里；OneBot 客户端会忽略多余的字段。
             "display_action": params.get("action_str", ""),
             "display_suffix": params.get("suffix_str", ""),
             "display_action_img_url": params.get("action_img_url", ""),
@@ -883,6 +886,8 @@ class PushEventMapper:
         if reaction is None or not body.group_uin or not reaction.sequence:
             return None
         event = self._notice("group_msg_emoji_like")
+        # NapCat 的事件同时给 `emoji_id` 与 `count`（顶层），以及 `likes` 数组。
+        # 我们只有序列号、没有消息 id，所以 `message_seq` 保留、不编造 `message_id`。
         event.update({
             "group_id": body.group_uin,
             "user_id": self._uin(reaction.operator_uid),
@@ -891,4 +896,7 @@ class PushEventMapper:
             "likes": ([{"emoji_id": reaction.code, "count": reaction.count or 1}]
                       if reaction.code else []),
         })
+        if reaction.code:
+            event["emoji_id"] = reaction.code
+            event["count"] = reaction.count or 1
         return event

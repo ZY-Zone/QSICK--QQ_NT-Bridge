@@ -134,11 +134,35 @@ def segment_to_part(segment: Any) -> dict[str, Any]:
             payload["name"] = payload["file_name"]
         return {"kind": _MEDIA_TAGS[tag], **payload}
 
-    # 未建模但语义清楚的：原样保留数据和 tag，让上层能看见。
+    # 未建模但语义清楚的：按规范字段名映射回内部形状，其余原样带上。
+    #
+    # Milky 这几类段的字段名和 OneBot 不同（`json_payload` / `xml_payload` / `forward_id` /
+    # `app_name`），只改 `type` 名会让 OB11 侧读到 `data` 为空。
+    if tag == "light_app":
+        # 规范名是 `json_payload`；旧客户端（以及内部扁平形状）用 `data`，两种都收。
+        payload = segment.get("json_payload", segment.get("data"))
+        data = {"data": str(payload if payload is not None else "")}
+        if segment.get("app_name") not in (None, ""):
+            data["app"] = str(segment["app_name"])
+        return {"kind": KIND_UNKNOWN, "type": "json", "data": data}
+    if tag == "xml":
+        data = {"data": str(segment.get("xml_payload", segment.get("data")) or "")}
+        if segment.get("service_id") not in (None, ""):
+            data["service_id"] = segment["service_id"]
+        return {"kind": KIND_UNKNOWN, "type": "xml", "data": data}
+    if tag in ("market_face", "mface"):
+        data = {key: value for key, value in segment.items()
+                if key not in ("type", "data") and key not in ("emoji_package_id", "emoji_id", "key")}
+        data.update({key: segment[key] for key in ("emoji_package_id", "emoji_id", "key")
+                     if segment.get(key) not in (None, "")})
+        return {"kind": KIND_UNKNOWN, "type": "mface", "data": data}
+    if tag == "forward":
+        data = {"id": str(segment.get("forward_id") or "")}
+        for extra in ("title", "preview", "summary"):
+            if segment.get(extra) not in (None, ""):
+                data[extra] = segment[extra]
+        return {"kind": KIND_UNKNOWN, "type": "forward", "data": data}
     forwarded = {key: value for key, value in segment.items() if key != "type"}
-    if tag in ("light_app", "xml", "markdown", "market_face", "forward"):
-        kind_map = {"light_app": "json", "market_face": "mface"}
-        return {"kind": KIND_UNKNOWN, "type": kind_map.get(tag, tag), "data": forwarded}
     return {"kind": KIND_UNKNOWN, "type": tag, "data": forwarded}
 
 
@@ -184,9 +208,15 @@ def part_to_segment(part: dict[str, Any]) -> dict[str, Any]:
         # The spec names `message_seq`. Emit it whenever the source carried one, and fall back to
         # `message_id` only when it did not -- a client that reads the documented field should not
         # have to guess which of the two it is looking at.
-        if part.get("seq") not in (None, ""):
-            return {"type": "reply", "message_seq": _number_or_text(part.get("seq"))}
-        return {"type": "reply", "message_id": _number_or_text(part.get("id"))}
+        # 规范里 reply 的必需字段只有 `message_seq`；没有它就编不出合规的段。
+        # 以前这里回落成 `message_id`，而规范里没有这个字段——客户端按文档读 `message_seq`
+        # 会读到 undefined。所以两种内部拼法都归到 `message_seq` 上。
+        sequence = part.get("seq")
+        if sequence in (None, ""):
+            sequence = part.get("id")
+        if sequence in (None, ""):
+            raise PartError("reply segment needs a message sequence to encode")
+        return {"type": "reply", "message_seq": _number_or_text(sequence)}
 
     if kind in MEDIA_KINDS:
         return _media_segment(kind, part)
@@ -194,9 +224,32 @@ def part_to_segment(part: dict[str, Any]) -> dict[str, Any]:
     if kind == KIND_UNKNOWN:
         tag = str(part.get("type") or "")
         data = part.get("data") if isinstance(part.get("data"), dict) else {}
-        if tag in ("json", "xml", "markdown", "forward", "mface", "market_face", "light_app"):
-            out_tag = {"json": "light_app", "mface": "market_face"}.get(tag, tag)
-            return {"type": out_tag, **data}
+        if tag in ("json", "light_app"):
+            # 规范：`{app_name, json_payload}`。内部是 `{data: <json 字符串>, app?}`。
+            payload = data.get("json_payload", data.get("data"))
+            app_name = data.get("app_name") or data.get("app") or ""
+            if not app_name:
+                app_name = _app_name_from_payload(payload)
+            return {"type": "light_app", "app_name": str(app_name),
+                    "json_payload": str(payload if payload is not None else "")}
+        if tag == "xml":
+            # 规范：`{service_id, xml_payload}`。
+            return {"type": "xml",
+                    "service_id": _as_int(data.get("service_id")),
+                    "xml_payload": str(data.get("xml_payload", data.get("data")) or "")}
+        if tag == "markdown":
+            return {"type": "markdown",
+                    "content": str(data.get("content", data.get("data")) or "")}
+        if tag == "forward":
+            # 规范：`{forward_id, title?, preview?, summary?}`；内部把 id 叫 `id`。
+            identifier = data.get("forward_id", data.get("id"))
+            out: dict[str, Any] = {"type": "forward", "forward_id": str(identifier or "")}
+            for extra in ("title", "preview", "summary"):
+                if data.get(extra) not in (None, ""):
+                    out[extra] = data[extra]
+            return out
+        if tag in ("mface", "market_face"):
+            return {"type": "market_face", **data}
         # 内部认不出、Milky 也没有对应发送段：整个段透传，标签保持原样。
         return {"type": tag or "unknown", **data}
 
@@ -238,6 +291,35 @@ _MEDIA_FIELDS = {
 }
 
 
+def _as_int(value: Any) -> int:
+    """规范里的 `int32` 字段：拿不到数字就写 0，不把字符串塞进去。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _app_name_from_payload(payload: Any) -> str:
+    """从 JSON 载荷里取小程序名。
+
+    规范把 `app_name` 定为必填，而内部只有载荷本身；载荷是 JSON 时读它的 `app` 字段，读不到就留空
+    ——编一个名字比留空更容易误导人。
+    """
+    import json
+
+    if not isinstance(payload, str) or not payload.strip():
+        return ""
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        return ""
+    if isinstance(parsed, dict):
+        for key in ("app", "app_name", "appName"):
+            if isinstance(parsed.get(key), str) and parsed[key]:
+                return parsed[key]
+    return ""
+
+
 def _media_segment(kind: str, part: dict[str, Any]) -> dict[str, Any]:
     """内部媒体部件 -> 规范形状的 Milky 媒体段。
 
@@ -261,8 +343,12 @@ def _media_segment(kind: str, part: dict[str, Any]) -> dict[str, Any]:
         if isinstance(value, str) and value:
             segment["resource_id"] = value
             break
-    if part.get("url"):
-        segment["temp_url"] = str(part["url"])
+    # `temp_url` 按规范是"临时 URL"。内部为了让 OB11 侧能播放，取不到地址时会把本地路径放进
+    # `url`（NapCat 的行为）；那是文件系统路径，不是 URL，放进 `temp_url` 只会让 Milky 客户端
+    # 拿着一张废票去请求。没有真地址就不带这个字段。
+    url = str(part.get("url") or "")
+    if url.startswith(("http://", "https://")):
+        segment["temp_url"] = url
     for field in _MEDIA_FIELDS.get(tag, ()):
         if part.get(field) is not None:
             segment[field] = part[field]

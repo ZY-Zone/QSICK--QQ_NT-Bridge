@@ -1,11 +1,14 @@
-"""语音消息的 `file` 字段要带一个可用的 QQ 服务器地址。
+"""语音段的形状与 NapCat 的 `pttElement` 对齐：`{file, path, url, file_size}`。
 
 现象：语音元素在事件里只有本地 `path` 与 `fileUuid`，没有任何地址——它是唯一一个「收到却取不到」
-的类型。图片有自己的 `originImageUrl` 与 rkey 路由，文件有各自的下载命令。
+的类型。地址来自 NTV2 富媒体：群聊 OIDB 0x126E_200、私聊 0x126D_200，应答里 `{domain,
+urlPath, rKeyParam}` 三段拼成地址；取它的是 `MediaResolver.url_for`（`EventMapper` 通过
+`E.resolve_media` 调用）。
 
-地址来自 NTV2 富媒体：群聊 OIDB 0x126E_200、私聊 0x126D_200，应答里 `{domain, urlPath,
-rKeyParam}` 三段拼成地址。取它的是既有的 `MediaResolver.url_for`（`EventMapper` 通过
-`E.resolve_media` 调用），不是另造一条链路。
+关键一条：**地址放 `url`，不放 `file`**。NapCat 的 `file` 是身份标识（它那边是
+`FileNapCatOneBotUUID` 编码），`url` 才是地址，取不到地址时 `url` 回落到本地路径。
+把地址写进 `file` 会破坏回传——`from_onebot` 反向转换时把段的 `file` 当成 `file_id`，
+重发时就会把一串 URL 当 `fileUuid` 递上去。
 """
 
 from __future__ import annotations
@@ -37,28 +40,40 @@ def _record(**overrides):
 
 # ------------------------------------------------------------------ 段形状
 
-def test_record_file_carries_the_url():
+def test_record_file_stays_the_identity_and_the_url_goes_to_url():
+    """NapCat 的 `file` 是 fileCode，地址在 `url`——两者的位置不能互换。"""
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record(url=URL))["data"]
-    assert data["file"] == URL
+    assert data["file"] == FILE_UUID
     assert data["url"] == URL
+    assert "file_id" not in data, "NapCat 没有这个键；`file` 本身就是身份"
 
 
-def test_the_file_uuid_survives_next_to_the_url():
-    """`file` 被地址占用，fileUuid 必须搬到 `file_id`：它是 QQ 侧的稳定句柄。"""
+def test_without_a_url_the_url_falls_back_to_the_local_path():
+    """NapCat 取不到地址时把 `element.filePath` 放进 `url`，不是留空。"""
     from qsick.protocol.elements import to_onebot
 
-    data = to_onebot(_record(url=URL))["data"]
-    assert data["file_id"] == FILE_UUID
+    data = to_onebot(_record(path="D:/x/a.amr"))["data"]
+    assert data["file"] == FILE_UUID
+    assert data["url"] == "D:/x/a.amr"
 
 
-def test_without_a_url_the_segment_is_unchanged():
+def test_without_url_or_path_there_is_no_url_key():
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record())["data"]
     assert data["file"] == FILE_UUID
     assert "url" not in data
+
+
+def test_the_segment_round_trips_back_to_the_file_uuid():
+    """回传时 `file` 会成为 `file_id`；它必须是 uuid，不能是 URL。"""
+    from qsick.protocol.elements import from_onebot, to_onebot
+
+    segment = to_onebot(_record(url=URL))
+    element = from_onebot(segment)
+    assert element.data["file_id"] == FILE_UUID
 
 
 def test_other_media_kinds_are_not_touched():

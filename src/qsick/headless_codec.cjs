@@ -468,7 +468,10 @@ function normalizeMessage(raw, account, suppliedContext) {
     message_id: messageId,
     seq: native.msgSeq,
     time: native.msgTime,
-    chat: { type: chatType === '2' ? 'group' : 'private', id: peerId },
+    // `name` is the group's own display name. NapCat reports it as `group_name` on the event and
+    // reads it from the same peer name this payload had all along; leaving it out made every
+    // consumer look the name up a second time (or show nothing).
+    chat: { type: chatType === '2' ? 'group' : 'private', id: peerId, name: text(raw.peerName) },
     sender: { uin: senderUin, uid: senderUid, nickname: text(raw.sendNickName) || text(raw.sendRemarkName), card: text(raw.sendMemberName), role: 'member' },
     elements,
     native,

@@ -319,21 +319,29 @@ def to_onebot(element: Element) -> dict[str, Any]:
 
 
 def _record_data(d: dict[str, Any]) -> dict[str, Any]:
-    """语音段的字段，其中 `file` 优先用可下载的地址。
+    """语音段，字段与 NapCat 的 `pttElement` 对齐。
 
-    语音是唯一一个「收到却取不到」的类型：载荷只给它本地 `path` 和 `fileUuid`，没有地址。
-    地址由 `MediaResolver` 经 OIDB 0x126E_200 / 0x126D_200 取回后放进 `url`，这里把它同时
-    写进 `file`——消费者按 `file` 取音频是更常见的写法。
+    NapCat 的形状是 `{file, path, url, file_size}`：
 
-    `fileUuid` 不丢：它被挪到 `file_id`，那是 QQ 侧的稳定句柄，重发或再查都要用。
+    * `file` 是**身份标识**（它那边是 `FileNapCatOneBotUUID` 编码），不是地址；
+    * `url` 才是可下载地址，而且解析不出地址时回落到本地 `path`；
+    * `path` 一直带着。
+
+    早先这里把 `url` 同时写进 `file`，理由是"消费者按 `file` 取音频更常见"。那是个错误：
+    `from_onebot` 反向转换时会把段的 `file` 当成 `file_id`（见 `_ELEMENT_FROM_SEGMENT_KEYS`），
+    于是重发时拿到一串 URL 而不是 `fileUuid`，QQ 侧根本认不出来。地址留在 `url` 里，两边都不丢。
     """
     out = _media_data(d, extra=("duration",))
     url = str(d.get("url") or "")
     if url.startswith(("http://", "https://")):
-        original = str(out.get("file") or "")
-        if original and original != url:
-            out.setdefault("file_id", original)
-        out["file"] = url
+        out["url"] = url
+    elif not out.get("url"):
+        # NapCat 在同一位置回落到 `element.filePath`：取不到地址时它不是留空，而是给本地路径。
+        path = str(d.get("path") or d.get("local_path") or "")
+        if path:
+            out["url"] = path
+    # NapCat 没有这个键：`file` 本身就是那个身份。
+    out.pop("file_id", None)
     return out
 
 
@@ -525,10 +533,14 @@ def to_cq_string(elements: Iterable[Element]) -> str:
         elif element.type == "face":
             parts.append(f"[CQ:face,id={element.data.get('id', 0)}]")
         elif element.type in ("image", "record", "video", "file"):
-            # `file` carries the URL a consumer can fetch; the id is only the fallback when no URL exists.
-            d = element.data
-            target = d.get("url") or d.get("file_id") or d.get("file") or ""
-            parts.append(f"[CQ:{element.type},file={_cq_param(target)}]")
+            # Render the segment, not the raw element.
+            #
+            # NapCat builds `raw_message` from the very segments it publishes
+            # (`validSegments.map(encodeCQCode)`), so `file` there is the identity and the address
+            # arrives as its own `url` attribute. Reading `element.data` here instead put the URL
+            # into `file` and dropped every other field -- and once `file` went back to being the
+            # `fileUuid`, that left `raw_message` with no address at all.
+            parts.append(_cq_segment(to_onebot(element)))
         elif element.type == "forward":
             # OneBot v11 has a CQ form for a merged forward. Emitting it keeps `raw_message`
             # readable and round-trippable; the previous fallback collapsed a whole chat record
@@ -561,6 +573,20 @@ def to_cq_string(elements: Iterable[Element]) -> str:
         else:
             parts.append(f"[QSICK:{element.type}]")
     return "".join(parts)
+
+
+def _cq_segment(segment: dict[str, Any]) -> str:
+    """One OneBot segment -> a CQ code, with all of its ``data`` fields in order.
+
+    Mirrors NapCat's ``encodeCQCode``: it walks every key the segment carries, so ``file`` keeps
+    its identity while ``url`` / ``file_size`` / ``duration`` arrive as attributes instead of being
+    folded into one value.
+    """
+    tag = str(segment.get("type") or "")
+    data = segment.get("data") if isinstance(segment.get("data"), dict) else {}
+    rendered = "".join(f",{name}={_cq_param(value)}" for name, value in data.items()
+                       if value is not None)
+    return f"[CQ:{tag}{rendered}]"
 
 
 def _escape(text: str) -> str:

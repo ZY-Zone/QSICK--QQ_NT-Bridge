@@ -1,4 +1,4 @@
-"""推送格式回归：CQ 码的 `file` 带 URL；Milky 段是 `{type, data}`。"""
+"""推送格式回归：CQ 码由段渲染（`file` 是身份、地址在 `url`）；Milky 段是 `{type, data}`。"""
 
 from __future__ import annotations
 
@@ -12,9 +12,11 @@ def _image(**data):
     return el.Element(type="image", data=data)
 
 
-def test_cq_file_carries_url_not_file_id():
-    item = _image(file_id="ABC.jpg", url="https://gchat.qpic.cn/x?rkey=1")
-    assert el.to_cq_string([item]) == "[CQ:image,file=https://gchat.qpic.cn/x?rkey=1]"
+def test_cq_renders_every_segment_field():
+    """NapCat 的 `encodeCQCode` 渲染段的全部 data 字段，`file` 不再是地址的容器。"""
+    item = _image(file="ABC.jpg", url="https://gchat.qpic.cn/x?rkey=1")
+    assert el.to_cq_string([item]) == \
+        "[CQ:image,file=ABC.jpg,url=https://gchat.qpic.cn/x?rkey=1]"
 
 
 def test_cq_file_falls_back_to_file_id_without_url():
@@ -22,8 +24,8 @@ def test_cq_file_falls_back_to_file_id_without_url():
 
 
 def test_cq_url_with_comma_is_escaped():
-    out = el.to_cq_string([_image(url="https://h/a,b")])
-    assert out == "[CQ:image,file=https://h/a&#44;b]"
+    out = el.to_cq_string([_image(file="ABC.jpg", url="https://h/a,b")])
+    assert out == "[CQ:image,file=ABC.jpg,url=https://h/a&#44;b]"
 
 
 def test_host_relative_gchatpic_path_gets_host_without_resolver():

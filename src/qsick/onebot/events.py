@@ -124,7 +124,13 @@ class EventMapper:
                            else str(message.message_id)),
             "message_id_str": str(message.message_id),
             "real_id": str(message.message_id),
+            # `message_seq` 是本仓库的**真实序列号**，不是 message_id：内部的 `set_msg_emoji_like`、
+            # `get_msg`、缓存重建都按它定位消息（见 runtime.py 里 `Message.from_payload({"seq":
+            # event["message_seq"]})`）。NapCat 把 `message_seq` 直接写成 message_id，
+            # 而真实序列号放在 `real_seq`——两边对同一个字段的用法不同，所以这里补上 `real_seq`
+            # 让按 NapCat schema 读的客户端也能拿到序列号，同时不动 `message_seq` 的语义。
             "message_seq": message.seq,
+            "real_seq": str(message.seq) if message.seq else "",
             "user_id": message.sender_uin,
             "time": message.time,
             "self_id": self.self_id,
@@ -148,10 +154,10 @@ class EventMapper:
         }
         if message.is_group:
             out["group_id"] = message.chat_id
-            # No `group_name`: NapCat fills it from the peer's cached name, but the normalised payload does
-            # not carry one -- `chat` is `{type, id}` only. The field is optional in NapCat's own schema, and
-            # inventing a value from the raw message would be guessing at a name the client may not have.
-            # Adding it needs the codec to capture `peerName` first.
+            # NapCat 从 `msg.peerName` 填它；载荷现在也把同一个名字带进来了（`chat.name`），
+            # 以前不带，客户端只能再查一次。取不到就不写——不编一个群名出来。
+            if message.chat_name:
+                out["group_name"] = message.chat_name
             out["anonymous"] = None
         else:
             out["target_id"] = message.chat_id
