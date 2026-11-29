@@ -52,6 +52,14 @@ class OneBotConfig:
     #: Empty means "not bound" -- a legacy config with a single session keeps working through the
     #: runtime's own single-account fallback.
     account: str = ""
+    #: 这条监听器要不要把本账号发出的消息作为 `message_sent` 下发。
+    #:
+    #: 默认关闭：把机器人自己的输出再喂回去，正是回路的起点。
+    #:
+    #: 这个开关原来只对反向 WS 生效，而界面里它对每种配置都显示、也都保存——正向的 HTTP/SSE/WS
+    #: 上它静默不生效，配置的人以为自己关掉了。现在四处注册点都把它放到连接上，由
+    #: `routing.delivers_event` 统一判断，两条路不再各说各话。
+    report_self_message: bool = False
     # Drop duplicate message events (QQ re-delivery / receive+sent echo).
     dedupe_seconds: float = 120.0
     dedupe_max: int = 4096

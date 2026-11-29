@@ -15,38 +15,13 @@ from typing import Any, TYPE_CHECKING
 import websockets
 
 from .. import log as logmod
+from . import routing
+from .routing import is_self_sent_to_others  # noqa: F401 - re-exported: this module was its original home
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runtime import Runtime
 
 log = logmod.get_logger("OneBot.Reverse")
-
-
-def is_self_sent_to_others(payload: dict[str, Any]) -> bool:
-    """True when this event is a message the account itself sent to somebody else.
-
-    Those are the ones `report_self_message` governs. A private chat with the account itself is excluded: writing
-    to your own account is an ordinary conversation, and hiding it would make a working login look broken.
-
-    Both shapes count. Our own outgoing message normally arrives as `message_sent`; a message we sent can also
-    come back as a `message` event whose `user_id` is the account itself.
-    """
-    kind = str(payload.get("post_type") or "")
-    if kind not in ("message", "message_sent"):
-        return False
-    self_id = str(payload.get("self_id") or "").strip()
-    if not self_id:
-        return False
-    private = str(payload.get("message_type") or "") == "private"
-    target = str(payload.get("target_id") or "").strip()
-    same_account = str(payload.get("user_id") or "").strip() == self_id
-    if kind == "message_sent":
-        # `target_id` is the peer of a private message. Treat a shape we do not recognise as self-sent, so an
-        # unexpected payload cannot slip past a profile that switched reporting off.
-        return not (private and target and target == self_id)
-    if not same_account:
-        return False
-    return not private
 
 
 class ReverseWebSocketClient:
@@ -139,7 +114,10 @@ class ReverseWebSocketClient:
         # Route by the event's own account. A connection that handshook as account X must never receive account
         # Y's events: the consumer keys its bot by `X-Self-ID`, so such an event is either discarded or, worse,
         # acted on as if X had received it.
-        wanted = str(payload.get("self_id") or "").strip()
+        #
+        # The decision lives in `routing` and is shared with the forward `EventHub.broadcast`, which had grown
+        # up without this check entirely -- see that module for what went wrong when the two diverged.
+        wanted = routing.event_account(payload)
         # One decision per connection: two profiles may disagree about self-messages, so a single filtered copy
         # for everyone would make the option unable to differ between them.
         self_sent = is_self_sent_to_others(payload)
@@ -147,7 +125,7 @@ class ReverseWebSocketClient:
         # receive different JSON for one event.
         frames: dict[str, list[str]] = {}
         for (url, owner), queue in list(self._queues.items()):
-            if wanted and owner and owner != wanted:
+            if not routing.delivers(owner, wanted):
                 continue
             if self_sent and not self._report_self.get((url, owner), True):
                 continue

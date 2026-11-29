@@ -519,6 +519,9 @@ def derive_listeners(config: RuntimeConfig,
         owner_profile = http if http is not None else ws
         listener.account = str(
             (owner_profile or {}).get("instance") or (owner_profile or {}).get("account") or "").strip()
+        # 是否下发本账号自己发出的消息。取值来自同一条 profile——这个字段本来就是按配置存的，
+        # 只是正向监听器以前读不到它，于是那个开关在 HTTP/SSE/WS 上保存了却没有效果。
+        listener.report_self_message = bool((owner_profile or {}).get("report_self_message", False))
 
         if http is not None:
             listener.enable_http = True

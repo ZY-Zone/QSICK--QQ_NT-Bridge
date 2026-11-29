@@ -46,13 +46,21 @@ SSE_EVENT_NAME = "milky_event"
 
 def register_milky_routes(app: FastAPI, runtime: Any, hub: Any, authorized: Any, *,
                           api_path: str | None = None, sse_path: str | None = None,
-                          ws_path: str | None = None) -> None:
+                          ws_path: str | None = None, account: str = "",
+                          report_self: bool | None = None) -> None:
     """Mount only the transports selected by this listener's profile.
 
     `None` means "do not mount that route". Paths are already resolved by `create_app`, including
     the configured base path; no protocol prefix is added here.
-    """
-    """把 Milky 的两个端点挂到已有应用上。
+
+    `account` is the account this listener serves, taken from the same profile that produced it.
+    Both transports below put it on their `Connection`, which is what lets `EventHub.broadcast`
+    route by account: without it the endpoint delivered every logged-in account's events, with
+    `self_id` naming whichever account the event came from.
+
+    `report_self` is that profile's `report_self_message`. `None` keeps the dataclass default.
+
+    把 Milky 的两个端点挂到已有应用上。
 
     `authorized` 复用 v11 的鉴权（`access_token` 双向复用是 Milky 的明确要求：`/api` 与
     `/event` 都由协议端校验 `Authorization: Bearer`，`/event` 还允许 `?access_token=`）。
@@ -103,7 +111,8 @@ def register_milky_routes(app: FastAPI, runtime: Any, hub: Any, authorized: Any,
             return unauthorized()
         # 协议显式写死：`/MILKY/event` 是 Milky 的固定路径，它的协议由路径本身决定，
         # 按 profile 反查只可能查错。
-        queue = hub.add_sse(hub.connection("sse", "/event", protocol="milky"))
+        queue = hub.add_sse(hub.connection("sse", "/event", protocol="milky", account=account,
+                                           report_self=report_self))
 
         async def stream() -> Any:
             try:
@@ -128,7 +137,8 @@ def register_milky_routes(app: FastAPI, runtime: Any, hub: Any, authorized: Any,
             await ws.close(code=1008, reason="unauthorized")
             return
         await ws.accept()
-        await hub.add_ws(ws, hub.connection("ws_server", "/event", protocol="milky"))
+        await hub.add_ws(ws, hub.connection("ws_server", "/event", protocol="milky",
+                                            account=account, report_self=report_self))
         log.info("milky websocket connected", clients=len(hub._websockets))
         try:
             while True:

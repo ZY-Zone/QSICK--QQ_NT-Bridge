@@ -13,7 +13,7 @@ from starlette.websockets import WebSocketState
 
 from .. import log as logmod
 from ..network_profiles import join_path, normalize_path
-from . import models
+from . import models, routing
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..runtime import Runtime
@@ -73,18 +73,23 @@ class EventHub:
         return ""
 
     def connection(self, kind: str, path: str = "", account: str = "",
-                   protocol: str | None = None) -> Any:
+                   protocol: str | None = None, report_self: bool | None = None) -> Any:
         """Build a `Connection` for an incoming server-side client.
 
         `protocol` overrides the profile lookup. Some paths fix their protocol intrinsically --
         Milky's `/event` is Milky whatever the profiles say -- and a lookup there could only ever get it wrong.
+
+        `report_self` carries the profile's `report_self_message`; `None` keeps the dataclass default,
+        which is "report" -- a connection created without a profile behind it (tests, internal callers)
+        must not silently lose its self-messages.
         """
         from .pipeline import Connection
 
         chosen = self.protocol_for(kind, path) if protocol is None else str(protocol)
         key = f"{kind}:{path}:{account}" if account else f"{kind}:{path}"
+        extra = {} if report_self is None else {"report_self": bool(report_self)}
         return Connection(key=key, kind=kind, protocol=chosen, account=account,
-                          profile_id=kind, instance=account)
+                          profile_id=kind, instance=account, **extra)
 
     async def add_ws(self, ws: WebSocket, connection: Any = None) -> None:
         async with self._lock:
@@ -132,9 +137,21 @@ class EventHub:
         }
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
-        """Write one event to every client, encoded for that client's own protocol."""
+        """Write one event to every client that should receive it, encoded for its own protocol."""
         if not self._websockets and not self._sse:
             return
+        # Route by the event's own account, and honour the profile's `report_self_message`.
+        #
+        # Without the account check a listener configured for account X also received account Y's
+        # events: with two sessions logged in, the 3098 endpoint bound to 3905548034 delivered
+        # 2208948865's group messages, and `self_id` on those frames named the *other* account. A
+        # consumer that keys its bot by X-Self-ID either drops such an event or, worse, acts on it as
+        # if X had received it.
+        #
+        # The `report_self_message` half was honoured only by the reverse-WS path: the switch was in
+        # the UI for every profile kind, saved for every kind, and silently did nothing on the forward
+        # ones. Both decisions now live in `routing`, so the two paths cannot drift apart again --
+        # which is exactly how the forward side ended up without either check.
         frames = self._encode_by_protocol(payload)
         if not frames:
             return
@@ -142,6 +159,8 @@ class EventHub:
         dead: list[WebSocket] = []
 
         async def send_to(ws: WebSocket, connection: Any) -> None:
+            if not routing.delivers_event(connection, payload):
+                return
             texts = frames.get(getattr(connection, "protocol", ""))
             if not texts:
                 return            # this protocol failed to encode; skip its clients only
@@ -169,6 +188,8 @@ class EventHub:
             await self.remove_ws(ws)
 
         for queue, connection in list(self._sse.items()):
+            if not routing.delivers_event(connection, payload):
+                continue
             texts = frames.get(getattr(connection, "protocol", ""))
             if not texts:
                 continue
@@ -390,7 +411,9 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
             return
         await ws.accept()
         # 前缀已经说明这是 OneBot v11；反查配置反而可能查错（同一 kind 有多条配置时只有第一条生效）。
-        connection = hub.connection("ws_server", config.ws_path, protocol=ws_protocol)
+        connection = hub.connection("ws_server", config.ws_path, protocol=ws_protocol,
+                                    account=config.account,
+                                    report_self=config.report_self_message)
         await hub.add_ws(ws, connection)
         ws_log.info("onebot websocket connected", clients=len(hub._websockets),
                     protocol=connection.protocol, client=str(getattr(ws, "client", "") or ""))
@@ -400,7 +423,11 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
                 "meta_event_type": "lifecycle",
                 "sub_type": "connect",
                 "time": runtime.now(),
-                "self_id": runtime.self_id,
+                # The account this connection belongs to, not the runtime's primary one: a consumer
+                # keys its bot by `self_id`, and telling it the wrong account on connect is the same
+                # mistake as delivering another account's events afterwards.
+                "self_id": (int(connection.account) if str(connection.account).isdigit()
+                            else runtime.self_id),
             }
             await ws.send_text(json.dumps(
                 _encode_for(connection.protocol, lifecycle), ensure_ascii=False))
@@ -435,7 +462,9 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
             if not authorized(request):
                 return JSONResponse(models.fail("unauthorized", models.UNAUTHORIZED), status_code=401)
 
-            queue = hub.add_sse(hub.connection("sse", config.sse_path, protocol=http_protocol))
+            queue = hub.add_sse(hub.connection("sse", config.sse_path, protocol=http_protocol,
+                                               account=config.account,
+                                               report_self=config.report_self_message))
 
             async def stream() -> Any:
                 try:
@@ -468,6 +497,10 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
                       if milky_http and config.enable_http else None),
             sse_path=(config.sse_path if milky_http and config.enable_sse else None),
             ws_path=(config.ws_path if milky_ws and config.enable_ws else None),
+            # 与 v11 的注册点同一个来源：这条监听器的连接要带上它服务的账号，否则
+            # `EventHub.broadcast` 无从按账号分流，Milky 客户端会收到别的号和的事件。
+            account=config.account,
+            report_self=config.report_self_message,
         )
 
     return app

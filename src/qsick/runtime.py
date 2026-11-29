@@ -2282,16 +2282,30 @@ class Runtime:
         try:
             while not self._stopping.is_set():
                 await asyncio.sleep(15)
-                await self._publish(
-                    {
-                        "post_type": "meta_event",
-                        "meta_event_type": "heartbeat",
-                        "time": self.now(),
-                        "self_id": self.self_id,
-                        "status": {"online": self.login.logged_in, "good": self.login.logged_in},
-                        "interval": 15000,
-                    }
-                )
+                # One heartbeat per logged-in account, not one for the runtime.
+                #
+                # `broadcast` routes by `self_id`, so a single heartbeat carrying the primary account
+                # would reach only the listeners bound to that account -- a client configured for any
+                # other account would see no heartbeat at all and conclude the bot was dead. Emitting
+                # one per account gives each connection the `self_id` it was configured for.
+                accounts = self._active_accounts()
+                if not accounts:
+                    accounts = [str(self.self_id)]
+                for account in accounts:
+                    # Logged-in state is per account: one session may be offline while another serves.
+                    state = next((item for item in self._logins.values()
+                                  if str(item.uin) == account), None)
+                    online = bool(state is not None and state.logged_in)
+                    await self._publish(
+                        {
+                            "post_type": "meta_event",
+                            "meta_event_type": "heartbeat",
+                            "time": self.now(),
+                            "self_id": int(account) if str(account).isdigit() else self.self_id,
+                            "status": {"online": online, "good": online},
+                            "interval": 15000,
+                        }
+                    )
         except asyncio.CancelledError:
             raise
 
@@ -2605,6 +2619,14 @@ class Runtime:
             "transport_mode": self.config.transport.mode,
             "uin": login.uin,
             "nickname": login.nickname,
+            # Every account this runtime is serving, not just the primary one.
+            #
+            # `uin` above is a single value by design ("主实例"), which is fine for a top bar but was
+            # also the only account field in this payload -- so a two-account runtime reported one of
+            # them and looked like it was serving the other. A reader that needs to know the truth
+            # uses this list; `uin` stays for the existing single-account consumers.
+            "accounts": self._active_accounts(),
+            "primary_account": self.primary_account,
             "logged_in": login.logged_in,
             "online": login.online and login.logged_in,
             "kicked": kicked,
