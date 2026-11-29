@@ -183,10 +183,17 @@ def test_lifecycle_uses_the_connection_account():
 # ------------------------------------------------------------------ /api/status
 
 def test_status_lists_every_account():
-    """`uin` 是"主实例"单值视图；两账号时它只报其中一个，看起来像在服务另一个号。"""
+    """`uin` 是"主实例"单值视图；两账号时它只报其中一个，看起来像在服务另一个号。
+
+    这里扫源码而不是构造一个双账号运行时：要断言的是"`info()` 里有这一项"，
+    而方法头现在带一段说明和几步前置计算，窗口要够宽才能覆盖到字典本体。
+    """
     text = (ROOT / "src" / "qsick" / "runtime.py").read_text(encoding="utf-8")
     start = text.index("def info(self)")
-    body = text[start:start + 1200]
+    # 下一个同类缩进的方法（`\n    def `）就是 `info()` 的结尾；方法体里还有 8 空格缩进的嵌套函数，
+    # 用 "def " 直接找会停在那上面。
+    end = text.find("\n    def ", start + 20)
+    body = text[start:end if end > 0 else len(text)]
     assert '"accounts": self._active_accounts()' in body
     assert '"primary_account": self.primary_account' in body
     # 原字段保留：已有消费者读它。

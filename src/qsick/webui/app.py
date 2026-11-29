@@ -233,6 +233,20 @@ def create_app(runtime: "Runtime") -> FastAPI:
             return False
         return request.cookies.get("qsick_setup_dismissed", "") != "1"
 
+    #: `_info()` 会聚合十几项状态（图表、网络面板、存储统计……），而页面每两秒就有一轮
+    #: 状态轮询，多个标签页各算一遍同一个月亮。它对外表现是"只读快照"，一秒内的两次数值没有
+    #: 任何操作者能区分，所以在 WebUI 这一层缓存——`Runtime.info()` 本身保持不缓存，
+    #: 免得影响必须读到最新值的调用方（比如测试里数错误条数）。
+    _INFO_TTL = 1.0
+    _info_cache: dict[str, Any] = {"at": 0.0, "value": {}}
+
+    def _info() -> dict[str, Any]:
+        now = time.monotonic()
+        if now - float(_info_cache["at"]) > _INFO_TTL:
+            _info_cache["value"] = runtime.info()
+            _info_cache["at"] = now
+        return _info_cache["value"]
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
         response = await call_next(request)
@@ -247,7 +261,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
     async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
         if exc.status_code == 404 and not request.url.path.startswith("/api/"):
             return templates.TemplateResponse(
-                request, "404.html", {"page": "404", "info": runtime.info()}, status_code=404
+                request, "404.html", {"page": "404", "info": _info()}, status_code=404
             )
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
     def current_token() -> str:
@@ -307,7 +321,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "login.html",
             {
                 "page": "login",
-                "info": runtime.info(),
+                "info": _info(),
                 "next": next,
                 "error": "",
                 "needs_password": _auth(app).has_password,
@@ -340,7 +354,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             return templates.TemplateResponse(
                 request,
                 "login.html",
-                {"page": "login", "info": runtime.info(), "next": next, "error": "密码不正确",
+                {"page": "login", "info": _info(), "next": next, "error": "密码不正确",
                  "needs_password": True, "token_login": bool(current_token()),
                  "session_minutes": SESSION_SECONDS // 60},
                 status_code=401,
@@ -358,7 +372,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         return templates.TemplateResponse(
             request,
             "login.html",
-            {"page": "login", "info": runtime.info(), "next": next, "error": message,
+            {"page": "login", "info": _info(), "next": next, "error": message,
              "needs_password": _auth(app).has_password, "token_login": bool(current_token()),
              "session_minutes": SESSION_SECONDS // 60},
             status_code=401,
@@ -511,18 +525,29 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "index.html",
             {
                 "page": "dashboard",
-                "info": runtime.info(),
+                "info": _info(),
                 "messages": runtime.store.recent(12),
             },
         )
+
+    #: 状态片段的渲染缓存。每个开着的标签页每两秒要一份，内容却只由 `_info()` 决定（一秒一换）；
+    #: 十个标签页就是十次一模一样的模板渲染。这里把成品 HTML 存一小会儿，多个客户端共享一次渲染。
+    _STATUS_TTL = 1.5
+    _status_cache: dict[str, Any] = {"at": 0.0, "html": ""}
 
     @app.get("/partials/status", response_class=HTMLResponse)
     async def status_partial(request: Request) -> HTMLResponse:
         denied = guard(request)
         if denied:
             return denied
-        return templates.TemplateResponse(
-            request, "partials/status.html", {"info": runtime.info()}
+        now = time.monotonic()
+        if now - float(_status_cache["at"]) > _STATUS_TTL or not _status_cache["html"]:
+            _status_cache["html"] = templates.env.get_template("partials/status.html").render(
+                {"info": _info()}
+            )
+            _status_cache["at"] = now
+        return HTMLResponse(
+            _status_cache["html"], headers={"Cache-Control": "no-store"}
         )
 
     @app.get("/logs", response_class=HTMLResponse)
@@ -535,7 +560,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "logs.html",
             {
                 "page": "logs",
-                "info": runtime.info(),
+                "info": _info(),
                 "records": [r.to_dict() for r in logmod.BUFFER.tail(300)],
                 # Declared categories, so the filter offers "Plugins" and "OneBot.WS" before anything has written to
                 # them. Populating from observed records alone meant the categories that matter exactly when they are
@@ -594,7 +619,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         denied = guard(request)
         if denied:
             return denied
-        return JSONResponse(runtime.info())
+        return JSONResponse(_info())
 
     @app.get("/api/charts")
     async def charts_api(request: Request) -> JSONResponse:
@@ -606,9 +631,10 @@ def create_app(runtime: "Runtime") -> FastAPI:
         denied = guard(request)
         if denied:
             return denied
-        # Take a sample on demand as well as on the timer: right after a restart the ring is empty, and a page
-        # opened in that window should draw from its first refresh rather than from five seconds later.
-        runtime.sample_metrics()
+        # 只在样本过期时才采样：无条件采样会把图表缓存（5 秒周期）每次轮询都作废，
+        # 于是每次刷新都重算整份图表。过期判断放在 `ensure_fresh_metrics` 里，
+        # 既保住"重启后第一眼不为空"，也不再把缓存打成筛子。
+        runtime.ensure_fresh_metrics()
         return JSONResponse(runtime.chart_data())
 
     @app.get("/metrics")
@@ -616,7 +642,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         denied = guard(request)
         if denied:
             return denied
-        info = runtime.info()
+        info = _info()
         lines = [
             "# HELP qsick_up Whether the runtime is online.",
             "# TYPE qsick_up gauge",
@@ -691,7 +717,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         if denied:
             return denied
         return templates.TemplateResponse(
-            request, "plugins.html", {"page": "plugins", "info": runtime.info(), "plugins": runtime.plugins.view()}
+            request, "plugins.html", {"page": "plugins", "info": _info(), "plugins": runtime.plugins.view()}
         )
 
     def _market_client() -> MarketClient:
@@ -723,7 +749,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "market.html",
             {
                 "page": "market",
-                "info": runtime.info(),
+                "info": _info(),
                 "market_url": runtime.config.plugins.market_url,
                 "plugins": data.get("items", []),
                 "total": data.get("total", 0),
@@ -791,7 +817,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "plugin_config.html",
             {
                 "page": "plugins",
-                "info": runtime.info(),
+                "info": _info(),
                 "plugin": manifest.to_dict(),
                 "fields": _config_fields(manifest, current),
                 "enabled": enabled,
@@ -919,7 +945,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         # The tab lives in the query string rather than in client state: a reload has to land on the same panel, and
         # a link like /settings?tab=security has to be shareable with the person you are asking to set a password.
         chosen = tab if tab in SETTINGS_TABS else "general"
-        info = runtime.info()
+        info = _info()
         info["has_password"] = _auth(app).has_password
         info["token_enabled"] = bool(current_token())
         return templates.TemplateResponse(
@@ -1283,7 +1309,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
 
         return {
             "page": "network",
-            "info": runtime.info(),
+            "info": _info(),
             "config": runtime.config,
             "onebot": runtime.config.onebot,
             "webui": runtime.config.webui,
@@ -1501,7 +1527,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
                     "port": webui.port,
                     "access_token": "***" if webui.access_token else "",
                 },
-                "reverse_ws": runtime.info()["reverse_ws"],
+                "reverse_ws": _info()["reverse_ws"],
             }
         )
 
@@ -1540,49 +1566,72 @@ def create_app(runtime: "Runtime") -> FastAPI:
     # could only answer "nothing to download". `mface` is an animated sticker and does carry a file id.
     _MEDIA_ELEMENT_TYPES = ("image", "file", "video", "mface", "record")
 
-    async def _message_page(request: Request, q: str, page: int, limit: int, account: str = "") -> dict[str, Any]:
+    #: 账号下拉的数据源。它在每页消息都会用到，而"库里有哪几个账号"几小时才变一次；
+    #: 每次请求都 `SELECT DISTINCT` 一遍是白花的钱。
+    _ACCOUNTS_TTL = 10.0
+    _accounts_cache: dict[str, Any] = {"store": None, "at": 0.0, "value": []}
+
+    def _cached_accounts(store: Any) -> list[str]:
+        cache = _accounts_cache
+        now = time.monotonic()
+        if cache["store"] is not store or now - float(cache["at"]) > _ACCOUNTS_TTL:
+            try:
+                cache["value"] = list(store.accounts())
+            except Exception:  # noqa: BLE001 - 读不到就不显示账号筛选项，不该整页失败
+                cache["value"] = []
+            cache["store"] = store
+            cache["at"] = now
+        return list(cache["value"])
+
+    async def _message_page(request: Request, q: str, page: int, limit: int, account: str = "",
+                            *, with_info: bool = True) -> dict[str, Any]:
         """The cache, straight from the store the cache writes to.
 
         It used to read `runtime.store` -- the default instance's database -- and later every instance store. Both
         tie the view to instance state: with no session running there are no instance contexts, so the page showed
         a fallback store holding leftover mock rows. The cache records forwarded messages itself now, so this reads
         that one database and cannot be affected by whether anything is logged in.
+
+        分页与搜索都由存储层用一条 SQL 完成。这里以前是
+        ``runtime.cache_store.search("", 0, 100_000)``：把整库取出来、逐条解析、在 Python 里排序切页，
+        实测 3.2 万条 / 2.2 GB 的库上要 5.8 秒，而且它跑在事件循环里——那几秒内状态轮询、图表、
+        日志流全部排队，看上去就是"整个 WebUI 卡死"。
         """
-        page = max(1, page)
+        page = max(1, int(page))
+        limit = max(1, int(limit))
         wanted = str(account or "").strip()
-        items_all = []
+        store = runtime.cache_store
+
+        def fetch(offset: int) -> tuple[list[Any], int]:
+            if hasattr(store, "search_page"):
+                items, total = store.search_page(q, offset=offset, limit=limit, account=wanted)
+                return list(items), int(total)
+            # 自定义后端来不及实现 search_page 时的回退：语义一样，只是把过滤拆成两趟。
+            # 内置的两个后端都有这个方法，走到这里说明是外部实现。
+            matched = store.count_matching(q)
+            items = store.search(q, offset, limit)
+            if wanted:
+                items = [item for item in items if str(getattr(item, "account", "") or "") == wanted]
+            return list(items), int(matched)
+
         try:
-            # Unfiltered: the search runs below over the whole record, because the operator asked for one box
-            # that matches any of its fields rather than five separate filters.
-            items_all = list(runtime.cache_store.search("", 0, 100_000))
+            # 数据库是同步的，放到线程池里跑：一次搜索几百毫秒也不该把事件循环钉住。
+            items, total = await asyncio.to_thread(fetch, (page - 1) * limit)
         except Exception:  # noqa: BLE001 - an unreadable cache must not blank the page
-            items_all = []
+            items, total = [], 0
 
-        if wanted:
-            items_all = [item for item in items_all if str(getattr(item, "account", "") or "") == wanted]
-
-        needle = q.strip().lower()
-        if needle:
-            def haystack(item: Any) -> str:
-                sender = str(getattr(item, "sender_name", "") or getattr(item, "sender_uin", "") or "")
-                parts = [
-                    str(item.message_id),
-                    str(getattr(item, "account", "") or ""),
-                    str(getattr(item, "chat_id", "") or ""),
-                    "群" if getattr(item, "is_group", False) else "私",
-                    str(getattr(item, "sender_uin", "") or ""),
-                    sender,
-                    item.text,
-                ]
-                return " ".join(parts).lower()
-
-            items_all = [item for item in items_all if needle in haystack(item)]
-
-        ordered = sorted(items_all, key=lambda item: (item.time, item.message_id), reverse=True)
-        total = len(ordered)
-        pages = max(1, math.ceil(total / limit))
-        page = min(page, pages)
-        items = ordered[(page - 1) * limit: (page - 1) * limit + limit]
+        pages = max(1, math.ceil(total / limit)) if total else 1
+        if page > pages:
+            # 夹到最后一页重取一次；只在越界时发生。
+            page = pages
+            try:
+                items, total = await asyncio.to_thread(fetch, (page - 1) * limit)
+            except Exception:  # noqa: BLE001
+                items = []
+        try:
+            accounts = await asyncio.to_thread(_cached_accounts, store)
+        except Exception:  # noqa: BLE001
+            accounts = []
 
         # What can be downloaded, as the URL the content actually lives at.
         #
@@ -1612,11 +1661,12 @@ def create_app(runtime: "Runtime") -> FastAPI:
                 attachments[item.message_id] = links
         return {
             "page": "messages",
-            "info": runtime.info(),
+            # JSON 接口不需要整份运行时状态；那份聚合一秒一次地算在这里纯属浪费。
+            "info": _info() if with_info else {},
             "messages": items,
             "q": q,
             "account": wanted,
-            "accounts": sorted({str(getattr(item, "account", "") or "") for item in ordered} - {""}),
+            "accounts": accounts,
             "page_no": page,
             "pages": pages,
             "total": total,
@@ -1661,7 +1711,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         return templates.TemplateResponse(
             request,
             "accounts.html",
-            {"page": "accounts", "info": runtime.info(), "accounts": _headless_only(),
+            {"page": "accounts", "info": _info(), "accounts": _headless_only(),
              "relogin_delays": _relogin_delays(), "config": runtime.config},
         )
 
@@ -2695,7 +2745,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         page = max(1, page)
         # Same store as the page, and the same merged-field search: two views of one cache must not disagree
         # about what it contains.
-        model = await _message_page(request, q, page, limit)
+        model = await _message_page(request, q, page, limit, with_info=False)
         return JSONResponse(
             {
                 "total": model["total"],

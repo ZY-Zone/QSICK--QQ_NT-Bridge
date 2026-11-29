@@ -58,7 +58,51 @@ class MessageStore(Protocol):
     def clear(self) -> int: ...
     def close(self) -> None: ...
 
+    def search_page(self, query: str = "", *, offset: int = 0, limit: int = 50,
+                    account: str = "") -> tuple[list[Message], int]:
+        """一页搜索结果与命中总数。
+
+        和 ``search`` 的区别只在于**取多少**：``search`` 返回调用方要的那一段，
+        但它要求调用方先知道总数；而页面既要知道总数、又只要一页。分开做等于把同一份
+        过滤跑两遍，``search("", 0, 100_000)`` 那种写法还会把整库读进内存。
+        """
+        ...
+
     def __len__(self) -> int: ...
+
+
+#: 消息页那个"合并搜索框"覆盖的字段：正文、发送者、消息号、会话号。
+#: `account` 在 raw 载荷里，用 json_extract 单独比，避免正文里的号码误命中。
+_MERGED_SEARCH = (
+    "lower(COALESCE(raw, '')) LIKE ? OR CAST(message_id AS TEXT) LIKE ?"
+    " OR CAST(chat_id AS TEXT) LIKE ? OR lower(COALESCE(sender_name, '')) LIKE ?"
+)
+
+
+def _search_clause(query: str, account: str = "") -> tuple[str | None, list[Any]]:
+    """把消息页的搜索条件编译成 ``WHERE`` 子句与参数。
+
+    参数化：``needle`` 来自 HTTP 查询参数，拼进 SQL 就是注入。
+    返回 ``(None, [])`` 表示没有条件——调用方据此走索引直取，不必扫描。
+    """
+    needle = str(query or "").strip().lower()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if needle:
+        pattern = f"%{needle}%"
+        kind = {"群": "group", "私": "private"}.get(needle)
+        if kind:
+            clauses.append(f"({_MERGED_SEARCH} OR chat_type = ?)")
+            params.extend([pattern] * 4 + [kind])
+        else:
+            clauses.append(f"({_MERGED_SEARCH})")
+            params.extend([pattern] * 4)
+    if account:
+        clauses.append("json_extract(raw, '$.account') = ?")
+        params.append(str(account))
+    if not clauses:
+        return None, []
+    return " WHERE " + " AND ".join(clauses), params
 
 
 class MemoryStore:
@@ -96,6 +140,31 @@ class MemoryStore:
             1 for message in self._messages.values()
             if needle in (message.text or "").lower() or needle in str(message.chat_id)
         )
+
+    def search_page(self, query: str = "", *, offset: int = 0, limit: int = 50,
+                    account: str = "") -> tuple[list[Message], int]:
+        """一页搜索结果 + 命中总数，语义与 :meth:`SqliteStore.search_page` 一致。"""
+        needle = str(query or "").strip().lower()
+        rows = list(self._messages.values())
+        if account:
+            rows = [message for message in rows if str(message.account) == str(account)]
+        if needle:
+            kind = {"群": "group", "私": "private"}.get(needle)
+
+            def hit(message: Message) -> bool:
+                fields = (str(message.message_id), str(message.account), str(message.chat_id),
+                          message.sender_name, message.sender_label, message.text or "")
+                if any(needle in str(field).lower() for field in fields):
+                    return True
+                return bool(kind) and message.chat_type == kind
+
+            rows = [message for message in rows if hit(message)]
+        rows.sort(key=lambda message: (message.time, message.message_id), reverse=True)
+        start = max(0, int(offset))
+        return rows[start: start + max(1, int(limit))], len(rows)
+
+    def accounts(self) -> list[str]:
+        return sorted({str(message.account) for message in self._messages.values() if str(message.account)})
 
     def counts_by_bucket(self, start: int, end: int, bucket_seconds: int) -> dict[int, int]:
         """See :meth:`SqliteStore.counts_by_bucket`; the in-memory store answers the same question."""
@@ -296,6 +365,60 @@ class SqliteStore:
                 (needle, needle, needle),
             ).fetchone()
         return int(row["total"]) if row else 0
+
+    def search_page(self, query: str = "", *, offset: int = 0, limit: int = 50,
+                    account: str = "") -> tuple[list[Message], int]:
+        """一页搜索结果 + 命中总数，由 **一条** SQL 完成。
+
+        调用方以前是 ``search("", 0, 100_000)``：把整库取出来、逐条 ``_message_from_raw``
+        解析、再在 Python 里排序切页。库大之后这条路径每次要几秒，而它跑在事件循环上，
+        期间状态轮询、图表、日志流全部排队——看上去就是整个 WebUI 卡死。
+
+        这里把过滤、排序、分页交给 SQLite，``COUNT(*) OVER ()`` 顺带带回总数，省掉第二趟扫描。
+        ``limit`` 是页大小。
+        """
+        limit = max(1, int(limit))
+        offset = max(0, int(offset))
+        where, params = _search_clause(query, account)
+        if where is None:
+            # 没有过滤条件时不要用 `COUNT(*) OVER ()`：窗口函数会为了数总数把每一行都读出来
+            # （`raw` 平均几 KB，三万多行就是几百 MB）。没有 WHERE 时总数就是表行数，单独 COUNT 即可。
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT raw FROM messages ORDER BY stored_at DESC, message_id DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
+                ).fetchall()
+                counted = self._db.execute("SELECT COUNT(*) AS total FROM messages").fetchone()
+            total = int(counted["total"]) if counted else 0
+            return [message for message in (_message_from_raw(row["raw"]) for row in rows) if message], total
+
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT raw, COUNT(*) OVER () AS total FROM messages" + where
+                + " ORDER BY stored_at DESC, message_id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+            total = int(rows[0]["total"]) if rows else 0
+            if not rows:
+                # 空页（offset 越界）拿不到窗口值，只能补一次 COUNT——总页数仍要准确。
+                counted = self._db.execute(
+                    "SELECT COUNT(*) AS total FROM messages" + where, tuple(params)).fetchone()
+                total = int(counted["total"]) if counted else 0
+        return [message for message in (_message_from_raw(row["raw"]) for row in rows) if message], total
+
+    def accounts(self) -> list[str]:
+        """库里出现过的账号，供消息页的账号下拉。
+
+        `account` 没有独立列，它在 raw 载荷里——`SqliteStore.put` 把它写在 `to_dict()` 的
+        `account` 字段上。用 `json_extract` 而不是 `LIKE`：后者会把正文里恰好出现的号码也算进去。
+        """
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT DISTINCT json_extract(raw, '$.account') AS account FROM messages"
+                " WHERE json_extract(raw, '$.account') IS NOT NULL"
+                " AND json_extract(raw, '$.account') <> ''"
+            ).fetchall()
+        return sorted(str(row["account"]) for row in rows if row["account"])
 
     def count(self) -> int:
         with self._lock:

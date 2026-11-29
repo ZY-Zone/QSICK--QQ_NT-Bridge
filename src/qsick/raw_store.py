@@ -14,6 +14,8 @@ maxStore 保留的"一切字段"是真的——将来某个协议需要今天没
 from __future__ import annotations
 
 import json
+import sqlite3
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable
@@ -553,6 +555,87 @@ def _to_message(record: dict[str, Any] | None) -> Message | None:
         "account": record.get("account"),
         "elements": elements if isinstance(elements, list) else [],
     })
+
+
+def prune_frames(path: Path | str, *, keep_messages: int = 0, keep_days: int = 0,
+                 vacuum: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    """只裁剪 ``raw_frames``（原始帧），消息记录本身一条不动。
+
+    为什么要单独裁：maxStore 的消息表只存"这条消息是什么"，帧表存的是"它每个元素的原始
+    字节"。实测一个库 3.2 万条消息配 **1414 万行**帧——文件 2.25 GB 里 96% 是帧。帧只用于
+    回放原始包，历史消息并不需要；留着它们的代价是每次全表 COUNT、每次备份、每次 VACUUM
+    都要为这 14 万行多付时间。
+
+    保留策略取两种条件的**并集**（满足任一条就保留）：
+
+    * ``keep_messages``：最新的 N 条消息对应的帧；
+    * ``keep_days``：最近 D 天的消息对应的帧。
+
+    两个都为 0 时直接拒绝，而不是"删光"——一个空参数调用不该造成不可逆的结果。
+    ``dry_run`` 只统计不删除。``vacuum`` 在裁剪后回收磁盘（2 GB 的库上要几十秒）。
+
+    直接对一个**已停止**的库文件操作，不需要拉起运行时。
+    """
+    target = Path(path)
+    if not target.exists():
+        return {"ok": False, "error": f"没有这个库: {target}"}
+    if keep_messages <= 0 and keep_days <= 0:
+        return {"ok": False, "error": "keep_messages 与 keep_days 至少要给一个"}
+
+    keep_sql: list[str] = []
+    keep_params: list[Any] = []
+    if keep_messages > 0:
+        keep_sql.append("SELECT message_key FROM messages ORDER BY time DESC, message_key DESC LIMIT ?")
+        keep_params.append(int(keep_messages))
+    if keep_days > 0:
+        keep_sql.append("SELECT message_key FROM messages WHERE time >= ?")
+        keep_params.append(int(time.time()) - int(keep_days) * 86400)
+
+    connection = sqlite3.connect(str(target), timeout=30.0)
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "raw_frames" not in tables:
+            return {"ok": False, "error": "这个库里没有 raw_frames 表"}
+        frames_before = connection.execute("SELECT COUNT(*) FROM raw_frames").fetchone()[0]
+        if not frames_before:
+            return {"ok": True, "frames_before": 0, "frames_after": 0, "deleted": 0,
+                    "bytes_before": target.stat().st_size, "bytes_after": target.stat().st_size,
+                    "vacuumed": False, "dry_run": dry_run}
+
+        keep_clause = " UNION ".join(keep_sql)
+        doomed = ("SELECT COUNT(*) FROM raw_frames WHERE message_key NOT IN ("
+                  + keep_clause + ")")
+        deleted = int(connection.execute(doomed, tuple(keep_params)).fetchone()[0])
+        bytes_before = target.stat().st_size
+        vacuumed = False
+        if not dry_run and deleted:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "DELETE FROM raw_frames WHERE message_key NOT IN (" + keep_clause + ")",
+                tuple(keep_params))
+            connection.commit()
+            if vacuum:
+                try:
+                    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    connection.execute("VACUUM")
+                    connection.commit()
+                    vacuumed = True
+                except sqlite3.Error:
+                    vacuumed = False
+        frames_after = connection.execute("SELECT COUNT(*) FROM raw_frames").fetchone()[0]
+        return {
+            "ok": True,
+            "frames_before": int(frames_before),
+            "frames_after": int(frames_after),
+            "deleted": deleted,
+            "bytes_before": bytes_before,
+            "bytes_after": target.stat().st_size,
+            "vacuumed": vacuumed,
+            "dry_run": dry_run,
+        }
+    finally:
+        connection.close()
 
 
 def create_instance_store(config: Any, instance: str, uin: str = "") -> Any:

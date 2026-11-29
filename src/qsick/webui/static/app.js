@@ -908,6 +908,80 @@
    * 只拦纯左键、没有修饰键的点击：Ctrl+点击、中键新开标签页这些是用户明确要"再来一份"，
    * 拦下来反而破坏了浏览器的常规行为。
    */
+  // ------------------------------------------------------------------ 预取
+  //
+  // 为什么需要：每个页面渲染都要拿一份 `info()`，而它里面装着图表数据（七天分桶的 SQL +
+  // 拟合），真实库上冷一次约 700 ms。点导航时距上一次刷新通常已超过缓存窗口，于是每次点击
+  // 都要付这笔钱——表现就是"固定要等一下"。
+  //
+  // 这里的做法是把这笔钱挪到用户还没点之前：鼠标移到导航项、或键盘聚焦到它上面时就先请求一遍。
+  // 人从"移过去"到"点下去"一般有 200 毫秒以上，而预取会把服务端那几层缓存（`info()` 一秒、
+  // 图表按采样周期、模板已编译、SQLite 页已热）全部填好，真正点击时只剩一次便宜的重渲染。
+  //
+  // 页面本身是动态的、不该被浏览器缓存，所以预取不用 `rel=prefetch`，而是一次普通 `fetch`：
+  // 目的不是存下 HTML，而是让服务端把答案先算出来。
+  function initPrefetch() {
+    if (!window.fetch || !window.Promise) return;
+    // 省流量模式下不预取：用户明确表示过不希望有额外流量。
+    var connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (connection && connection.saveData) return;
+
+    var seen = Object.create(null);
+
+    function targets() {
+      var found = document.querySelectorAll(".nav a[href], .subnav a[href]");
+      return Array.prototype.slice.call(found);
+    }
+
+    function prefetch(href) {
+      if (!href || seen[href]) return;
+      // 只预取站内相对路径；外链、锚点、mailto 之类一律放过。
+      if (href.charAt(0) !== "/") return;
+      if (href === location.pathname + location.search) return;
+      seen[href] = true;
+      try {
+        fetch(href, {
+          credentials: "same-origin",
+          // 每一次都要新的：这是"让服务端先算一遍"，不是"取一份缓存"。
+          cache: "no-store",
+          headers: { "X-QSICK-Prefetch": "1" }
+        }).then(function (response) {
+          // 读掉响应体，连接才能被复用；内容本身没用。
+          return response.text();
+        }).catch(function () { /* 预取失败无所谓，点击时再取一次 */ });
+      } catch (error) {
+        /* 老浏览器不接受这些选项时安静地放弃 */
+      }
+    }
+
+    targets().forEach(function (link) {
+      ["mouseenter", "focus", "touchstart"].forEach(function (name) {
+        link.addEventListener(name, function () {
+          prefetch(link.getAttribute("href"));
+        }, { passive: true });
+      });
+    });
+
+    // 页面完全空闲后，把导航里的目标都预热一遍：进站后的第一次点击也就没有等待了。
+    // 逐个错开是因为每次页面渲染都要占一下服务端；串起来做比并发一轮更不影响正在看的这一页。
+    function warmAll() {
+      var queue = targets().map(function (link) { return link.getAttribute("href"); })
+        .filter(function (href) { return href && href.charAt(0) === "/"; });
+      var index = 0;
+      (function next() {
+        if (index >= queue.length) return;
+        prefetch(queue[index++]);
+        setTimeout(next, 250);
+      })();
+    }
+
+    if (window.requestIdleCallback) {
+      window.requestIdleCallback(warmAll, { timeout: 3000 });
+    } else {
+      setTimeout(warmAll, 1500);
+    }
+  }
+
   function initNavNoop() {
     document.addEventListener("click", function (event) {
       if (event.defaultPrevented) return;
@@ -1083,6 +1157,7 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     initNavNoop();
+    initPrefetch();
     initLogs();
     initActions();
     initStatusFallback();

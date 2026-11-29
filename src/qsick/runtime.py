@@ -281,6 +281,9 @@ class Runtime:
         self._account_restrictions: dict[str, str] = {}
         #: CPU/memory samples for the dashboard, trimmed by age (see metrics.History).
         self.metrics = metricsmod.History()
+        #: `(monotonic 时刻, chart_data 结果)`。图表的输入每 5 秒才变一次，而它是每个页面都要拿的
+        #: `info()` 里最贵的一块（见 `chart_data`）。`sample_metrics` 会把它清掉。
+        self._chart_cache: tuple[float, dict[str, Any]] | None = None
         #: First sample is free -- `cpu_percent` needs a baseline delta, so an immediate one would read 0 anyway.
         self._metrics_task: asyncio.Task[None] | None = None
         #: One sentence, chosen once per launch. Re-picking it per render would make the dashboard shuffle its own
@@ -2485,6 +2488,19 @@ class Runtime:
             self.metrics.record(self._qq_uins())
         except Exception as exc:  # noqa: BLE001 - a broken syscall must not stop the runtime
             log.warn("metrics sample failed", error=f"{type(exc).__name__}: {exc}")
+        # 新采样落地，图表缓存立刻作废：下一次读到的必须是刚采的这一点。
+        self._chart_cache = None
+
+    def ensure_fresh_metrics(self) -> None:
+        """采样——但只在现有样本已经过期时。
+
+        `/api/charts` 以前每收到一次请求都无条件采一个样，于是每 5 秒一次的前端轮询会把这个
+        5 秒周期的缓存反复作废，等于每次都重算整份图表（真实库上 130–700 ms，且跑在事件循环上）。
+        采样循环本来就在按 `METRICS_INTERVAL` 采样，这里只需要保证"重启后第一眼不是空的"。
+        """
+        latest = self.metrics.latest()
+        if latest is None or time.time() - latest.ts >= self.METRICS_INTERVAL:
+            self.sample_metrics()
 
     async def _metrics_loop(self) -> None:
         while not self._stopping.is_set():
@@ -2539,12 +2555,24 @@ class Runtime:
 
         The fit is done here rather than in the browser: the same least-squares result is then reusable by anything
         else that reads `/api/status`, and the page stays a renderer.
+
+        结果按采样周期记忆化。它是 `info()` 的一部分，而 `info()` 是每个页面渲染都要拿的东西；慢的部分是
+        `message_history()`（七天内每 12 小时分桶 + `json_extract` 取账号），实测 3.6 万条的消息库上
+        约 130 ms，整份 `info()` 在真实实例上要 700 ms。输入却几乎不变：CPU 序列每 `METRICS_INTERVAL`
+        （5 秒）才多一个点，消息分桶按 12 小时算。于是每次页面点击都重算一遍这件事，是"点导航固定要等
+        一下"的直接原因——命中缓存时页面 13 ms，冷的时候 700 ms。
+
+        `sample_metrics()` 会作废这份缓存，所以新采样落地后下一次读取仍是新的。
         """
+        cached = self._chart_cache
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < self.METRICS_INTERVAL:
+            return cached[1]
         latest = self.metrics.latest()
         points = self.metrics.cpu_points()
         values = [point[1] for point in points]
         memory = latest.memory_breakdown() if latest else {}
-        return {
+        payload = {
             "available": metricsmod.available() and bool(latest),
             "interval": self.METRICS_INTERVAL,
             "cpu": {
@@ -2557,6 +2585,8 @@ class Runtime:
             "memory": memory,
             "messages": self.message_history(),
         }
+        self._chart_cache = (now, payload)
+        return payload
 
     # How far back the message-count chart looks, and how wide each bar is: seven days in half-day buckets.
     MESSAGE_WINDOW_SECONDS = 7 * 24 * 3600
@@ -2608,11 +2638,33 @@ class Runtime:
         }
 
     def info(self) -> dict[str, Any]:
+        """Everything the WebUI's chrome needs, in one dict.
+
+        慢的时候自己会说话：整条路径超过 100 ms 就记一条 WARN，带上每段耗时。页面点击"固定要等
+        一下"这类问题靠猜没意义，而它必然经过这里——`/api/status`、每个页面的渲染、两秒一次的
+        状态片段都会调它。
+        """
+        started = time.monotonic()
+        timeline: list[tuple[str, float]] = []
+
+        def mark(name: str) -> float:
+            now = time.monotonic()
+            timeline.append((name, (now - started) * 1000))
+            return now
+
         login = self.login
         # 被踢不能只看成"未登录"：顶栏以前只显示"未登录"，用户看不到自己是被
         # QQ 踢下来的、更看不到原因。这里把状态一路透到模板。
         kicked = bool(getattr(login, "kicked", False))
-        return {
+        # 这三段是唯一有 IO 的，先算并计时。
+        cards = self.network_cards()
+        mark("network_cards")
+        stored = len(self.cache_store)
+        storage = store_info(self.cache_store)
+        mark("cache_store")
+        charts = self.chart_data()
+        mark("charts")
+        payload = {
             "version": __version__,
             "transport": self.transport.name,
             "transport_info": self.transport.info() if hasattr(self.transport, "info") else {},
@@ -2643,12 +2695,12 @@ class Runtime:
             # that subsystem: nothing on the loop can reply while the loop is stalled.
             "loop_lag_ms": dict(self.loop_lag),
             "last_error": self._last_error(),
-            "network_cards": self.network_cards(),
+            "network_cards": cards,
             # The message cache's own store, not the primary instance's database. The overview used to report
             # `self.store` while the 消息缓存 page reads `cache_store`, so the two screens disagreed about how many
             # messages the cache holds -- and the overview was the wrong one.
-            "messages_stored": len(self.cache_store),
-            "storage": store_info(self.cache_store),
+            "messages_stored": stored,
+            "storage": storage,
             "actions": len(self.registry._actions),
             "action_categories": self.registry.categories(),
             "plugins": len(self.plugins._loaded),
@@ -2665,9 +2717,15 @@ class Runtime:
             "reverse_ws": self.reverse.status(),
             # 分流状态：哪些协议被加载过、默认是哪个、哪个协议最近编码失败过。
             "pipelines": self.pipelines.status(),
-            "charts": self.chart_data(),
+            "charts": charts,
             # Counted since startup, not read off the log ring: the buffer trims, and "how many errors this run"
             # has to include the ones that have already scrolled out of view.
             "error_counts": logmod.counts(),
             "quote": {"text": self.quote[0], "source": self.quote[1]} if self.quote else None,
         }
+        total = (time.monotonic() - started) * 1000
+        if total > 100:
+            # 只在真的慢的时候说话，避免把正常状态刷成噪音。分段耗时按顺序列出来，一看就知道该修哪段。
+            log.warn("info() slow", total_ms=round(total, 1),
+                     sections=", ".join(f"{name}={value:.0f}" for name, value in timeline))
+        return payload
