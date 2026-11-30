@@ -22,6 +22,9 @@ from typing import Any, Iterable
 
 from .protocol.message import Message
 from .protocol_bridge import ensure_importable
+# 元素匹配规则与 storage 那边共用一份：两套库（maxStore / SqliteStore）对"这段媒体属于哪条消息"
+# 必须给出一致的答案，否则同一条语音在缓存里查得到、在实例库里查不到。
+from .storage import _MEDIA_ID_FIELDS, _element_matching  # noqa: F401
 
 
 class RawMessageStore:
@@ -209,6 +212,40 @@ class RawMessageStore:
     def recent(self, limit: int = 50) -> list[Message]:
         records = self._records(limit=max(1, limit))
         return [message for message in (_to_message(record) for record in reversed(records)) if message]
+
+    def find_media_owner(self, identifier: str, *, limit: int = 50) -> dict[str, Any] | None:
+        """按媒体标识反查它所属的那条消息（实例库版，语义同 ``storage.SqliteStore``）。
+
+        语音的地址只能通过 NTV2 富媒体取，而那个请求必须知道消息在哪个群/哪个私聊；
+        调用方（例如 snowluma-adapter）调 ``get_record`` 时只带 file/file_id，会话要靠这里反查。
+        """
+        needle = str(identifier or "").strip()
+        if not needle:
+            return None
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        store = self._store
+        with store._lock:  # noqa: SLF001 - 同包内的受控访问，避免再开一份连接
+            store._require_open()
+            rows = store._db.execute(
+                "SELECT message_id, time, chat_type, chat_id, elements_json FROM messages"
+                " WHERE elements_json LIKE ? ESCAPE '\\'"
+                " ORDER BY time DESC, message_id DESC LIMIT ?",
+                (pattern, max(1, int(limit))),
+            ).fetchall()
+        for row in rows:
+            element = _element_matching(row["elements_json"], needle)
+            if element is None:
+                continue
+            return {
+                "message_id": int(row["message_id"] or 0),
+                "time": int(row["time"] or 0),
+                "chat_type": str(row["chat_type"] or ""),
+                "chat_id": int(row["chat_id"] or 0),
+                "element_id": str(element.get("element_id") or ""),
+                "element_type": str(element.get("type") or ""),
+            }
+        return None
 
     def search(self, query: str = "", offset: int = 0, limit: int = 50) -> list[Message]:
         needle = query.strip().lower()

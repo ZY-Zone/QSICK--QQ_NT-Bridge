@@ -111,6 +111,124 @@ async def test_resolve_media_survives_a_broken_resolver():
     assert "url" not in element.data
 
 
+# ------------------------------------------------ 图片的 rkey 必须重铸
+
+STALE_IMAGE_URL = "https://gchat.qpic.cn/download?appid=1407&fileid=EhQw87Mm&rkey=OLDRKEY"
+
+
+def test_image_identity_reads_appid_and_fileid_from_the_url():
+    assert E.image_identity(STALE_IMAGE_URL) == ("1407", "EhQw87Mm")
+    assert E.image_identity("https://gchat.qpic.cn/download?appid=1406&fileid=X&rkey=K") == ("1406", "X")
+    # 语音走的是 appid=1403，不能被当成图片去重铸
+    assert E.image_identity("https://multimedia.nt.qq.com.cn/download?appid=1403&fileid=X&rkey=K") is None
+    assert E.image_identity("/gchatpic_new/0/0-0-X") is None
+    assert E.image_identity("") is None
+
+
+async def test_an_image_url_is_rebuilt_because_its_embedded_rkey_is_stale():
+    """实测：载荷塞进来的 `originImageUrl` 那枚 rkey 对下载方一律 400。
+
+    `_fetchable_url` 只检查"有没有 rkey"，会把这种死链判成可用并跳过重建——
+    所以判定必须按元素类型分开，图片的 NTV2 地址一律重铸。
+    """
+    element = E.normalize({"type": "image", "data": {"file_id": "X", "url": STALE_IMAGE_URL}})
+
+    async def resolver(_: E.Element) -> str:
+        return "https://gchat.qpic.cn/download?appid=1407&fileid=EhQw87Mm&rkey=NEWRKEY"
+
+    await E.resolve_media([element], resolver)
+    assert element.data["url"].endswith("rkey=NEWRKEY")
+    assert "OLDRKEY" not in element.data["url"]
+
+
+async def test_a_stale_image_url_is_kept_when_the_rkey_cannot_be_had():
+    """取不到新签名时保留旧地址：它可能已经 400，但比空 url 更接近可用。"""
+    element = E.normalize({"type": "image", "data": {"file_id": "X", "url": STALE_IMAGE_URL}})
+
+    async def resolver(_: E.Element) -> None:
+        return None
+
+    await E.resolve_media([element], resolver)
+    assert element.data["url"] == STALE_IMAGE_URL
+
+
+async def test_a_voice_url_with_a_token_is_left_alone():
+    """语音地址是 media.url 现铸的，不能按图片的规则重铸。"""
+    voice_url = "https://multimedia.nt.qq.com.cn/download?appid=1403&fileid=X&rkey=FRESH"
+    element = E.normalize({"type": "record", "data": {"file_id": "X", "url": voice_url}})
+
+    async def resolver(_: E.Element) -> str:
+        raise AssertionError("语音地址是现铸的，不该再问一次")
+
+    await E.resolve_media([element], resolver)
+    assert element.data["url"] == voice_url
+
+
+# -------------------------------------------- 商城表情（mface）发成 image 段
+
+MFACE = E.normalize({
+    "type": "mface",
+    "data": {"emoji_id": "68e61e0ad5c5eef223eb31ae5e1ed020", "emoji_package_id": 239344,
+             "key": "1d182b964a61af48", "summary": "[委屈]"},
+})
+
+
+def test_a_market_face_is_published_as_an_image_segment():
+    """NapCat 的转换器不输出 `mface`：它把表情包变成一张有公网地址的 GIF，type 写 image。
+
+    照抄这个形状是因为下游必须认得出来：实测 snowluma-adapter 的分派里没有 `mface`
+    分支也没有兜底，纯元数据的 mface 段会被整段丢掉，连占位文本都没有。
+    """
+    segment = E.to_onebot(MFACE)
+    assert segment["type"] == "image"
+    data = segment["data"]
+    assert data["url"] == ("https://gxh.vip.qq.com/club/item/parcel/item/68/"
+                           "68e61e0ad5c5eef223eb31ae5e1ed020/raw300.gif")
+    assert data["file"] == "68-68e61e0ad5c5eef223eb31ae5e1ed020.gif"
+
+
+def test_a_market_face_keeps_every_identity_field():
+    """type 变了，但"这是哪个表情包"必须还在：下游靠 summary 认出它是表情而不是图片。"""
+    data = E.to_onebot(MFACE)["data"]
+    assert data["summary"] == "[委屈]"
+    assert data["emoji_id"] == "68e61e0ad5c5eef223eb31ae5e1ed020"
+    assert data["emoji_package_id"] == 239344
+    assert data["key"] == "1d182b964a61af48"
+
+
+def test_an_animated_sticker_keeps_its_label_in_the_text_form():
+    """`raw_message` / 预览里的可读标签；结构化形态仍是 image 段。"""
+    assert E.to_cq_string([MFACE]) == "[动画表情:委屈]"
+    assert E.preview([MFACE]) == "[动画表情:委屈]"
+
+
+def test_a_market_face_without_an_id_does_not_invent_a_url():
+    """没有 emoji_id 就没有地址可拼——不编造，免得把一条死链交给下游。"""
+    bare = E.normalize({"type": "mface", "data": {"summary": ""}})
+    data = E.to_onebot(bare)["data"]
+    assert "url" not in data and "file" not in data
+    assert data["summary"] == ""
+    assert E.to_cq_string([bare]) == "[动画表情]"
+
+
+def test_a_market_face_survives_a_forward_node():
+    """合并转发的节点内容走同一个 to_onebot，所以里面同样是 image 段 + 表情字段。"""
+    from qsick.onebot.actions.base import forward_node_json
+
+    for elements in ([MFACE], [MFACE.to_dict()]):
+        node = forward_node_json({"sender": {"uin": 10001, "nickname": "t"}, "time": 1,
+                                  "elements": elements})
+        [segment] = node["message"]
+        assert segment["type"] == "image"
+        assert segment["data"]["summary"] == "[委屈]"
+        assert segment["data"]["emoji_id"] == "68e61e0ad5c5eef223eb31ae5e1ed020"
+
+
+def test_normalize_passes_an_element_through_unchanged():
+    """节点内容既可能是载荷的 dict，也可能是缓存里的 Element；后者不能退化成 unknown。"""
+    assert E.normalize(MFACE) is MFACE
+
+
 def test_cq_parser_handles_multiple_segments():
     elements = message_to_elements("hi [CQ:at,qq=10001] there")
     assert [item["type"] for item in elements] == ["text", "at", "text"]

@@ -143,3 +143,50 @@ class TestFanOutCopy:
                                    "self_id": ACCOUNT, "user_id": 1, "group_id": GROUP,
                                    "message_id": 0, "message": []})
         assert runtime.cache_store.recent(limit=5) == []
+
+    async def test_the_copy_keeps_fields_the_event_never_carries(self, runtime):
+        """缓存要存**内部**元素，不是事件里那份段。
+
+        实测同一条私聊文件：实例库里的元素有 7 个键（含 `file_id`、`file_10m_md5`），全局缓存
+        只剩段上那 6 个、两者都没有。后果不是"少一点信息"，而是**取不出文件地址**——私聊取地址
+        要的就是 fileUuid（`file_id`）和 `file_10m_md5`，两个都不在段上。
+        """
+        runtime.config.message_cache.enabled = True
+        from qsick.protocol.message import Message
+
+        internal = Message.from_payload(payload(elements=[{
+            "type": "file",
+            "data": {"file_id": "uuid-1", "file_name": "a.png", "file_size": "1324800",
+                     "file_10m_md5": "e3f2b02ce06e79ac6d4c02530aebed6b", "element_id": "77"},
+        }]))
+        event = {"post_type": "message", "message_type": "group", "self_id": ACCOUNT,
+                 "user_id": 2208948865, "group_id": GROUP, "message_id": 44,
+                 # 事件里是裁剪过的段：没有 file_id、没有 file_10m_md5
+                 "message": [{"type": "file", "data": {"file": "a.png", "file_name": "a.png",
+                                                       "file_size": "1324800", "name": "a.png"}}],
+                 "sender": {"uin": 2208948865}}
+        await runtime._cache_pipeline(event, internal)
+        [stored] = runtime.cache_store.recent(limit=5)
+        data = stored.elements[0].data
+        assert data.get("file_id") == "uuid-1"
+        assert data.get("file_10m_md5") == "e3f2b02ce06e79ac6d4c02530aebed6b"
+
+    async def test_without_an_internal_message_it_still_falls_back_to_the_event(self, runtime):
+        """没有内部消息时退回段回填：这条路径会丢字段，但不能因此不存。"""
+        runtime.config.message_cache.enabled = True
+        await runtime._cache_pipeline({"post_type": "message", "message_type": "group",
+                                       "self_id": ACCOUNT, "user_id": 1, "group_id": GROUP,
+                                       "message_id": 45, "message_seq": 1, "time": 1795340000,
+                                       "message": [{"type": "file", "data": {"file": "a.png"}}],
+                                       "sender": {"uin": 1}})
+        [stored] = runtime.cache_store.recent(limit=5)
+        assert stored.message_id == 45
+        assert stored.elements[0].data.get("file") == "a.png"
+
+
+def test_the_message_path_hands_the_internal_message_to_the_cache():
+    """`_publish` 必须把内部消息传下去——否则缓存又退回"从段回填"。"""
+    source = (REPO / "src" / "qsick" / "runtime.py").read_text(encoding="utf-8")
+    assert "await self._publish(ob_event, message=message)" in source
+    assert "async def _publish(self, event: dict[str, Any], *, message:" in source
+    assert "async def _cache_pipeline(self, event: dict[str, Any]," in source

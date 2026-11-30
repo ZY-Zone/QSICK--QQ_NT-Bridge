@@ -27,7 +27,9 @@ from typing import Any
 from qsick import tempdir
 from qsick.onebot import audio
 from qsick.onebot.actions.base import Action, ActionError, call, media_info
-from qsick.onebot.media_fetch import MediaFetchError, download_to_temp, read_base64
+from qsick.onebot import media_lookup
+from qsick.onebot.media_fetch import (MediaFetchError, download_target,
+                                     download_to_temp, read_base64)
 
 WHERE = "get record"
 KIND = "record"
@@ -90,20 +92,17 @@ async def _apply_out_format(result: dict[str, Any], binary: bytes, out_format: s
 
 
 async def _owner_of(ctx: Any, identifier: str) -> dict[str, Any] | None:
-    """从消息缓存里查这段媒体属于哪个会话。
+    """查这段媒体属于哪个会话。
 
-    查不到不是错误：调用方也可能自己带了会话（走的是第一条路径），或者这段媒体从未经过
-    本实例。返回 ``None`` 时 `media.url` 会按老样子只带 file_id，载荷那边会给出它自己的
-    错误——那时错误信息比我们编一句更准确。
+    查的是**所有**相关库，不只是 `ctx.store`：多账号运行时语音落在各自的实例库或全局消息
+    缓存里，而 `ctx.store` 是"默认实例"的库——实测它只有一条消息，一条语音都没有，于是
+    `media.url` 缺会话、报 `group_id must be a positive canonical decimal ID`。
+    具体的候选顺序见 `media_lookup.candidate_stores`。
+
+    查不到不算错误：`media.url` 会按老样子只带 file_id，载荷会给出它自己的错误，那比我们
+    编一个会话更准确。
     """
-    store = getattr(ctx, "store", None)
-    finder = getattr(store, "find_media_owner", None)
-    if finder is None:
-        return None
-    try:
-        return await asyncio.to_thread(finder, identifier)
-    except Exception:  # noqa: BLE001 - 反查失败不该让整条请求失败
-        return None
+    return await media_lookup.find_owner(ctx, identifier)
 
 
 async def _handle(
@@ -132,7 +131,9 @@ async def _handle(
                 "message_id": str(message_id),
                 "element_id": element_id,
                 "chat": {"type": chat_type, "id": str(chat_id)},
-                "file_path": "",
+                # 注入端的 `media.download` 要求非空路径（`text(p.file_path, 'file_path', false)`），
+                # 传空串会被拒：`file_path must be a non-empty string without NUL`。
+                "file_path": download_target("record-", ".amr"),
             },
             WHERE,
         )

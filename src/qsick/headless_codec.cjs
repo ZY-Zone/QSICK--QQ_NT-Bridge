@@ -267,6 +267,16 @@ function mediaData(body, raw, kind) {
   };
   if (body.filePath) data.path = text(body.filePath);
   if (hash) data.md5 = text(hash);
+  // `file10MMd5` 是私聊文件下载要的那个哈希，**不等于** `fileMd5`/`md5HexStr`。
+  //
+  // NapCat 的私聊取地址调用是 `getFileUrl(chatType, peerUid, fileUuid, element.file10MMd5)`
+  // （`napcat-onebot/api/msg.ts:184`），而它下面走的是 `GetPrivateFileUrl(peer, fileUUID,
+  // file10MMd5)` → OIDB 0xE37_1200 的 `body.fileHash`。以前这里只认 md5HexStr/videoMd5/
+  // fileMd5，于是每个收到的私聊文件都不带 hash，请求发出去也没法成立——实测缓存里 6 条私聊
+  // 文件元素无一例外都没有任何 hash 字段。单独成键，不和 `md5` 混用：两者是不同来源，
+  // 混用会让"这个值到底能不能拿去取地址"变得不可判断。
+  const file10MMd5 = text(body.file10MMd5);
+  if (file10MMd5) data.file_10m_md5 = file10MMd5;
   if (body.fileSubId !== undefined) data.file_sub_id = text(body.fileSubId);
   // The URL a received file already carries.
   //

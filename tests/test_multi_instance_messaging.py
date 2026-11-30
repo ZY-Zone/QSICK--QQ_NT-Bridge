@@ -63,9 +63,10 @@ async def test_each_message_carries_its_own_self_id(runtime: Runtime):
     published: list[dict] = []
     original = runtime._publish
 
-    async def capture(payload):
+    async def capture(payload, **kwargs):
         published.append(payload)
-        await original(payload)
+        # `message=` 是缓存管道要的内部消息，这个测试不关心，但要原样透传下去。
+        await original(payload, **kwargs)
 
     runtime._publish = capture
     await runtime._handle(_message("C0", "111111", 7001))

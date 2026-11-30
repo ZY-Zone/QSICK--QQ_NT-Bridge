@@ -15,6 +15,7 @@ import base64
 import json
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable
+from urllib.parse import parse_qs, urlsplit
 
 from ..log import get_logger
 
@@ -53,7 +54,7 @@ ONE_BOT_TYPES = {
     "unknown",
 }
 
-MEDIA_TYPES = {"image", "record", "video", "file", "flashtransfer", "flash_file", "onlinefile"}
+MEDIA_TYPES = {"image", "record", "video", "file", "mface", "flashtransfer", "flash_file", "onlinefile"}
 
 #: Spellings that mean the same segment but that this project used to emit under its own name.
 #:
@@ -86,6 +87,13 @@ class Element:
 
 def normalize(item: dict[str, Any]) -> Element:
     """Payload element -> :class:`Element`, preserving anything we do not know."""
+    # 已经是 Element 就原样返回。
+    #
+    # 调用方经常两者混着用（合并转发的节点内容既可能是载荷给的 dict，也可能是已经从缓存读出
+    # 来的 Element）。以前把 Element 当 dict 处理会退化成 `unknown`，等于把一段能解释的消息
+    # 变成"不认识"——这类退化最难查，因为不报错。
+    if isinstance(item, Element):
+        return item
     if not isinstance(item, dict):
         return Element("unknown", {"value": repr(item)})
     etype = str(item.get("type") or "unknown")
@@ -115,6 +123,31 @@ async def resolve_media(elements: list[Element], resolver: UrlResolver | None) -
         if element.type not in MEDIA_TYPES:
             continue
         stored = str(element.data.get("url") or "")
+        # 图片的作废 rkey。
+        #
+        # 载荷把 QQ 元素自带的 `originImageUrl` 原样放进 `url`，那串地址里的 `rkey` 是**收到消息
+        # 那一刻**嵌进去的。实测它对下载方一律返回 400（换 UA 无效），也就是说它看着像"完整的
+        # 绝对地址"，实际上已经不能用了 —— `_fetchable_url` 只检查"有没有 rkey"，会把这种死链
+        # 判成可用并跳过重建，于是图片整条不可用。
+        #
+        # NapCat 从不在收到时用那枚 rkey：它解析出 appid/fileid 再拿新 rkey 重铸（见
+        # `napcat-core/apis/file.ts:getImageUrl`）。这里照做。
+        if _image_needs_fresh_rkey(element, stored):
+            rebuilt = None
+            if resolver is not None:
+                try:
+                    rebuilt = await resolver(element)
+                except Exception as exc:  # noqa: BLE001 - 取不到新签名不是丢消息的理由
+                    log.debug("image rkey rebuild raised", kind=element.type,
+                              error=f"{type(exc).__name__}: {exc}")
+            if rebuilt:
+                element.data["url"] = rebuilt
+            else:
+                # 留旧地址：它现在可能已经 400，但比一个空的 url 更接近可用，
+                # 而且调用方还能看出"这里原本有地址"。
+                log.debug("image kept a stale rkey url", kind=element.type,
+                          file_id=str(element.data.get("file_id") or "")[:48])
+            continue
         if _fetchable_url(stored):
             continue
         # QQ hands an image a host-relative path. `/gchatpic_new/...` is complete once given a host;
@@ -146,8 +179,55 @@ async def resolve_media(elements: list[Element], resolver: UrlResolver | None) -
     return elements
 
 
+#: `appid` values QQ uses for NTV2 rich-media images: private chat and group.
+IMAGE_APPIDS = ("1406", "1407")
+
+
+def image_identity(url: str) -> tuple[str, str] | None:
+    """``(appid, fileid)`` of an NTV2 image URL, or ``None`` when it is not one.
+
+    Both parameters are read back out of the stored URL rather than guessed from the chat scope:
+    QQ issues the picture under a specific appid, and re-signing against the other one yields a URL
+    the host refuses. NapCat parses the same two parameters for the same reason.
+    """
+    if not url.startswith(("http://", "https://")):
+        return None
+    try:
+        query = parse_qs(urlsplit(url).query)
+    except ValueError:
+        return None
+    appid = str((query.get("appid") or [""])[0]).strip()
+    fileid = str((query.get("fileid") or [""])[0]).strip()
+    if appid in IMAGE_APPIDS and fileid:
+        return appid, fileid
+    return None
+
+
+def _image_needs_fresh_rkey(element: Element, url: str) -> bool:
+    """An image whose address still carries the rkey minted when the message arrived."""
+    if element.type != "image":
+        return False
+    return image_identity(url) is not None
+
+
 #: Host for the host-relative image paths QQ reports.
 IMAGE_HOST = "https://gchat.qpic.cn"
+
+#: 商城表情（mface）的 GIF 来源。`<前两位>/<emojiId>/raw300.gif` 是 NapCat 用的同一路径，
+#: 实测公开可下载（200 / image/gif / `GIF89a`），不需要 rkey。
+_MFACE_CDN = "https://gxh.vip.qq.com/club/item/parcel/item"
+
+
+def mface_url(emoji_id: str) -> str:
+    """商城表情的公网 GIF 地址；没有 ``emoji_id`` 时返回空串。
+
+    地址由 ``emoji_id`` 的唯一前缀规则算出来，不依赖任何会话或签名，所以事件路径与 WebUI
+    可以各自调用而不会得到两个不同的地址。
+    """
+    ident = str(emoji_id or "").strip()
+    if not ident:
+        return ""
+    return f"{_MFACE_CDN}/{ident[:2]}/{ident}/raw300.gif"
 
 
 def _fetchable_url(url: str) -> bool:
@@ -230,15 +310,27 @@ def to_onebot(element: Element) -> dict[str, Any]:
             },
         }
     if t == "mface":
-        return {
-            "type": "mface",
-            "data": {
-                "emoji_id": str(d.get("emoji_id", "")),
-                "emoji_package_id": d.get("emoji_package_id", 0),
-                "key": str(d.get("key", "")),
-                "summary": str(d.get("summary", "")),
-            },
-        }
+        # 商城表情按 NapCat 的形状发成 `image` 段。
+        #
+        # NapCat 的转换器（`api/msg.ts:marketFaceElement`）根本不输出 `mface`：它把表情包变成
+        # 一张有公网地址的 GIF，`type` 写 `image`，同时保留 key / emoji_id / emoji_package_id。
+        # 只写纯元数据的 `mface` 段会整段被下游丢掉——实测 snowluma-adapter 的分派里没有
+        # `mface` 分支，也没有兜底，连占位文本都不会出现。
+        #
+        # 身份靠 `summary` 保留：适配器只要看到非空且不等于 `[图片]` 的 summary 就判成表情
+        # （`codecs/inbound/message_codec.py`），NapCat 的 `faceName`（如 `[委屈]`）正好是它。
+        emoji_id = str(d.get("emoji_id", "")).strip()
+        # 字段顺序与 NapCat 一致（summary, file, url, key, emoji_id, emoji_package_id），
+        # 这样按段序比较 CQ 串/JSON 的调用方看到的是同一个形状。
+        data: dict[str, Any] = {"summary": str(d.get("summary", ""))}
+        if emoji_id:
+            # 与 NapCat 相同的路径与文件名。
+            data["file"] = f"{emoji_id[:2]}-{emoji_id}.gif"
+            data["url"] = mface_url(emoji_id)
+        data["key"] = str(d.get("key", ""))
+        data["emoji_id"] = emoji_id
+        data["emoji_package_id"] = d.get("emoji_package_id", 0)
+        return {"type": "image", "data": data}
     if t == "poke":
         return {"type": "poke", "data": {"type": str(d.get("type", 0)), "id": str(d.get("id", 0))}}
     if t == "json":
@@ -575,6 +667,19 @@ def to_cq_string(elements: Iterable[Element]) -> str:
             parts.append(f"[CQ:at,qq={qq}]")
         elif element.type == "face":
             parts.append(f"[CQ:face,id={element.data.get('id', 0)}]")
+        elif element.type == "mface":
+            # 商城表情的**结构化**形态是 `image` 段（见 `to_onebot`），这里只负责可读文本。
+            #
+            # `raw_message` / WebUI 预览都走这条路径，写成 `[CQ:image,file=68-68e6...gif,
+            # url=https://gxh.vip.qq.com/...]` 会变成一长串没人读的地址；而 NapCat 那个
+            # `faceName`（`[委屈]`）恰好就是表情的名字，正好用来标出"这是一张动画表情"。
+            # 客户端要的是 `message` 数组里的字段，不受这里影响。
+            face_name = str(element.data.get("summary") or "").strip()
+            # QQ 的表情名自带方括号（`[委屈]`）；再套一层会变成 `[动画表情:[委屈]]`，
+            # 方括号嵌套容易让按括号扫描的调用方读错，所以剥掉外层那一对。
+            if len(face_name) > 1 and face_name.startswith("[") and face_name.endswith("]"):
+                face_name = face_name[1:-1].strip()
+            parts.append(f"[动画表情:{_escape(face_name)}]" if face_name else "[动画表情]")
         elif element.type in ("image", "record", "video", "file"):
             # Render the segment, not the raw element.
             #

@@ -2083,7 +2083,8 @@ class Runtime:
         ob_event = await self.plugins.dispatch_event(ob_event)
         if ob_event is None:
             return
-        await self._publish(ob_event)
+        # 把内部消息一起交下去：缓存要的是裁剪之前的元素，不是事件里那份段。
+        await self._publish(ob_event, message=message)
 
     async def feed_packet(self, data: bytes, *, instance: str = "", account: str = "") -> int:
         """一帧 OLPush -> 事件 -> 三条流水线。返回产出的事件数。
@@ -2222,7 +2223,7 @@ class Runtime:
             if updated:
                 log.debug("deferred media path attached", message_id=message_id, element_id=element_id)
 
-    async def _publish(self, event: dict[str, Any]) -> None:
+    async def _publish(self, event: dict[str, Any], *, message: "Any | None" = None) -> None:
         """Fan one event out along every pipeline that wants it.
 
         The order is the design, not an accident:
@@ -2235,8 +2236,11 @@ class Runtime:
 
         `maxStore` has no connection and therefore no entry in the fan-out loops: it is a sink. That is why it can be
         a protocol without being selectable as a chat protocol.
+
+        ``message`` 是这条事件对应的内部消息。给了它，缓存就拿得到裁剪之前的元素（第 1 条说的
+        正是这件事，只是以前实现拿到的是已经裁剪过的段）。
         """
-        await self._cache_pipeline(event)
+        await self._cache_pipeline(event, message)
         # The `#QS` responder runs as its own task, after the cache copy and before the fan-out only
         # in ordering terms -- it does not hold either up. A reply that fails, or a send that blocks
         # on a slow account, must not delay the clients waiting for this event; and a client must
@@ -2247,11 +2251,19 @@ class Runtime:
         await self.hub.broadcast(event)
         await self.reverse.broadcast(event)
 
-    async def _cache_pipeline(self, event: dict[str, Any]) -> None:
+    async def _cache_pipeline(self, event: dict[str, Any],
+                             message: "Any | None" = None) -> None:
         """The `maxStore` pipeline: keep a copy of this message in the cache.
 
         Event-only by construction — there is no action side, because nothing calls a storage protocol. It never
         raises and never blocks the fan-out below it: a cache that is down is a missing copy, not a lost event.
+
+        ``message`` 是**内部消息**。给了它就用它，不给才从事件回填。
+
+        这不是优化，是正确性：事件里的 ``message`` 是 ``to_onebot`` 裁剪之后的段，只带协议能表达
+        的字段。用它回填，缓存里就没有 ``file_id`` / ``file_10m_md5`` / ``path`` 这些段上不存在的
+        东西——实测同一条私聊文件，实例库里元素有 7 个键（含 ``file_id``、``file_10m_md5``），
+        全局缓存只剩 6 个且两者都没有，于是任何"从缓存重建元素再取文件地址"的路径都缺参数。
         """
         if not self.config.message_cache.enabled:
             return
@@ -2261,23 +2273,27 @@ class Runtime:
         try:
             from .protocol.message import Message
 
-            chat_id = event.get("group_id") if event.get("message_type") == "group" else event.get("target_id")
-            message = Message.from_payload({
-                "message_id": event.get("message_id"),
-                "seq": event.get("message_seq", 0),
-                "time": event.get("time", 0),
-                "chat": {"type": event.get("message_type"), "id": chat_id},
-                # The event's own `message` segments are the normalized element shape already.
-                "elements": event.get("message"),
-                "sender": event.get("sender") or {"uin": event.get("user_id", 0)},
-                "account": event.get("self_id"),
-            })
-            if not message.message_id:
+            if message is not None and getattr(message, "elements", None):
+                copy = message
+            else:
+                chat_id = (event.get("group_id") if event.get("message_type") == "group"
+                           else event.get("target_id"))
+                copy = Message.from_payload({
+                    "message_id": event.get("message_id"),
+                    "seq": event.get("message_seq", 0),
+                    "time": event.get("time", 0),
+                    "chat": {"type": event.get("message_type"), "id": chat_id},
+                    # 回填路径：段里有多少就是多少，缺的字段这里补不出来。
+                    "elements": event.get("message"),
+                    "sender": event.get("sender") or {"uin": event.get("user_id", 0)},
+                    "account": event.get("self_id"),
+                })
+            if not copy.message_id:
                 return
             # Written straight into the cache's own store. It used to be POSTed to the port, which made the
             # record depend on a listener: no listener, no record. The port remains as an ingress for producers
             # outside this process; QSICK's own events do not need to go through it.
-            await asyncio.to_thread(self.cache_store.put, message)
+            await asyncio.to_thread(self.cache_store.put, copy)
         except Exception as exc:  # noqa: BLE001 - the copy is best effort by definition
             log.debug("message cache copy failed", error=str(exc))
 

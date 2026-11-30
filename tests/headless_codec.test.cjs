@@ -238,6 +238,23 @@ test('media fallback identifiers remain strings and non-text-only messages survi
   assert.equal(value.elements[0].type, 'video');
 });
 
+test('a private file keeps its 10MB md5, which is not fileMd5', () => {
+  // 私聊取下载地址要的就是这个字段：NapCat `getFileUrl(chatType, peerUid, fileUuid,
+  // element.file10MMd5)` → OIDB 0xE37_1200 的 body.fileHash。以前只认 md5HexStr/videoMd5/
+  // fileMd5，于是每个收到的私聊文件都不带 hash，取地址无从谈起。
+  const value = normalizeElement({
+    elementType: 3,
+    elementId: SNOWFLAKE,
+    fileElement: { fileUuid: 'uuid-1', fileName: 'a.png', fileSize: SNOWFLAKE,
+                   fileMd5: 'node-md5', file10MMd5: 'node-10m-md5' },
+  });
+  assert.equal(value.data.file_10m_md5, 'node-10m-md5');
+  assert.equal(value.data.md5, 'node-md5', '两者是不同来源，不能互相顶替');
+  // 没有 10M md5 时不凭空造一个
+  const plain = normalizeElement({ elementType: 3, elementId: '9', fileElement: { fileUuid: 'u' } });
+  assert.equal(plain.data.file_10m_md5, undefined);
+});
+
 test('reply uses replayMsgId/replayMsgSeq (native spelling), source ID fallback, and metadata', () => {
   const value = normalizeElement({ elementType: 7, replyElement: { replayMsgId: SNOWFLAKE, replayMsgSeq: '999', senderUin: '321', senderUidStr: 'u_reply', replyMsgTime: '111', replyMsgClientSeq: '222' } });
   assert.deepEqual(value.data, { message_id: SNOWFLAKE, seq: '999', sender_uin: '321', sender_uid: 'u_reply', time: '111', client_seq: '222' });

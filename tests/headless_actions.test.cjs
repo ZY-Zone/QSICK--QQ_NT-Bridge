@@ -130,6 +130,55 @@ test('member list never accepts incomplete, missing, or failed results as empty 
   ]) await rejects(fixture({ Group: { getAllMemberList: () => response } }).execute('group.members', { group_id: 456 }), code);
 });
 
+test('a user missing from the sync UID cache is resolved through the async profile lookup', async () => {
+  // `getUidByUin` 只读本地缓存：对方没在会话里露过面就没有记录，以前一律
+  // `No verified cached UID mapping`。`getUserDetailInfoByUin` 是会真的问服务器的异步接口，
+  // `friend.info` 用的就是它——这条兜底让"第一次见到的人"也能解析出 uid。
+  const calls = [];
+  const d = fixture({
+    Profile: {
+      getUidByUin() { return new Map(); },
+      async getUserDetailInfoByUin(uin) {
+        calls.push(uin);
+        return { result: 0, detail: { uin: '777', uid: 'u_freshbie' } };
+      },
+    },
+  });
+  assert.equal(await d.resolveUid(777), 'u_freshbie');
+  // `id()` 规范化后是十进制字符串，所以传下去的是 '777'
+  assert.deepEqual(calls, ['777']);
+  // 命中缓存之后不再问服务器：兜底只付一次
+  assert.equal(await d.resolveUid(777), 'u_freshbie');
+  assert.deepEqual(calls, ['777']);
+});
+
+test('a refused async lookup reports the reason instead of a bare cache miss', async () => {
+  const d = fixture({
+    Profile: {
+      getUidByUin() { return new Map(); },
+      async getUserDetailInfoByUin() { return { result: 5, detail: null }; },
+    },
+  });
+  await assert.rejects(d.resolveUid(888), (error) => {
+    assert.ok(error instanceof ActionError);
+    assert.equal(error.code, 'UNSUPPORTED');
+    assert.match(error.message, /result=5/);
+    return true;
+  });
+});
+
+test('the sync cache still wins when it has the fact', async () => {
+  let asked = 0;
+  const d = fixture({
+    Profile: {
+      getUidByUin() { return new Map([['999', 'u_cached']]); },
+      async getUserDetailInfoByUin() { asked += 1; return { result: 0, detail: { uid: 'u_async' } }; },
+    },
+  });
+  assert.equal(await d.resolveUid(999), 'u_cached');
+  assert.equal(asked, 0, '缓存命中不该多付一次网络请求');
+});
+
 test('friend list uses cached categories, deduplicates UIDs, and returns profile facts', async () => {
   const d = fixture({
     Buddy: { hasBuddyList: () => true, getBuddyListFromCache(type) { assert.equal(type, 0); return [{ buddyUids: [U] }, { buddyUids: [U] }]; } },

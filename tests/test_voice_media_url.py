@@ -248,3 +248,191 @@ def test_both_callers_supply_the_peer():
     app = (ROOT / "src" / "qsick" / "webui" / "app.py").read_text(encoding="utf-8")
     assert "peer=message.chat_id" in events
     assert 'peer=getattr(target, "chat_id", None)' in app
+
+
+# ------------------------------------------------- 图片与表情不问载荷
+
+class _NoPayload:
+    """图片 / 表情的地址本地就能拼，问载荷只会换来一次注定失败的往返。"""
+
+    async def send(self, op, params):
+        raise AssertionError(f"不该问载荷：{op}")
+
+
+class _RecordingRKey:
+    def __init__(self, token: str | None = "FRESH") -> None:
+        self.token = token
+        self.scopes: list[str] = []
+
+    async def get(self, scope, account=""):
+        self.scopes.append(scope)
+        return self.token
+
+
+def test_an_image_is_signed_locally_instead_of_asking_the_payload():
+    """日志里那行 `media.url rejected kind=image` 是白问：载荷的 media.url 只实现语音。"""
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    rkey = _RecordingRKey()
+    resolver = MediaResolver(_NoPayload(), rkey)
+    element = Element(type="image", data={
+        "file_id": "FID",
+        "url": "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=OLD"})
+    url = asyncio.run(resolver.url_for(element, scope="group", account="3905548034"))
+    assert url == "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=FRESH"
+    assert rkey.scopes == ["group"]
+
+
+def test_a_private_image_signs_with_the_private_key_even_inside_a_group():
+    """一张从私聊转发进群的图片仍写着 appid=1406，拿群 rkey 去签服务器会拒。"""
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    rkey = _RecordingRKey()
+    resolver = MediaResolver(_NoPayload(), rkey)
+    element = Element(type="image", data={
+        "file_id": "FID",
+        "url": "https://gchat.qpic.cn/download?appid=1406&fileid=FID&rkey=OLD"})
+    url = asyncio.run(resolver.url_for(element, scope="group", account="3905548034"))
+    assert "appid=1406" in url
+    assert rkey.scopes == ["private"], "该按地址里的 appid 选 rkey，不是按消息所在会话"
+
+
+def test_a_market_face_uses_the_public_cdn_and_no_token():
+    import asyncio
+
+    from qsick.protocol.elements import Element, mface_url
+    from qsick.protocol.media import MediaResolver
+
+    rkey = _RecordingRKey()
+    resolver = MediaResolver(_NoPayload(), rkey)
+    element = Element(type="mface", data={"emoji_id": "68e61e0ad5c5eef223eb31ae5e1ed020"})
+    url = asyncio.run(resolver.url_for(element, scope="group"))
+    assert url == mface_url("68e61e0ad5c5eef223eb31ae5e1ed020")
+    assert rkey.scopes == [], "表情包的 GIF 不需要签名"
+
+
+def test_a_market_face_without_an_id_has_no_url():
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    resolver = MediaResolver(_NoPayload(), _RecordingRKey())
+    assert asyncio.run(resolver.url_for(Element(type="mface", data={}), scope="group")) is None
+
+
+# --------------------------------------------------- 文件：群有、私聊没有
+
+class _FileTransport:
+    """`group.file.download` 的替身：记下参数，按需成功或拒绝。"""
+
+    def __init__(self, url: str = "https://gzc-download.ftn.qq.com/x/?fname=a.zip",
+                 ok: bool = True) -> None:
+        self.url = url
+        self.ok = ok
+        self.calls: list[tuple[str, dict]] = []
+
+    async def send(self, op, params):
+        self.calls.append((op, dict(params)))
+        transport = self
+
+        class Result:
+            ok = transport.ok
+            data = {"url": transport.url}
+            message = "" if transport.ok else "NO_BUFFER"
+
+        return Result()
+
+
+def test_a_group_file_gets_its_download_url():
+    """NapCat 在事件路径上就地取（`api/msg.ts:fileElement` → OIDB），这里照做。
+
+    下游确实拿事件里的 `url` 渲染链接：没有它，文件段只剩 `[文件] 名字，大小: N`。
+    """
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    transport = _FileTransport()
+    resolver = MediaResolver(transport, _RecordingRKey())
+    element = Element(type="file", data={"file_id": "/62bf9517-e946", "file_size": 2738187,
+                                         "file_name": "filament-web.zip"})
+    url = asyncio.run(resolver.url_for(element, scope="group", peer=1057604000,
+                                       account="3905548034"))
+    assert url == "https://gzc-download.ftn.qq.com/x/?fname=a.zip"
+    [(op, params)] = transport.calls
+    assert op == "group.file.download"
+    assert params == {"group_id": 1057604000, "file_id": "/62bf9517-e946",
+                      "file_name": "filament-web.zip", "account": "3905548034"}
+
+
+def test_a_private_file_asks_the_private_command_with_its_10m_md5():
+    """私聊文件走 OIDB 0xE37_1200（NapCat `DownloadPrivateFile`），不是群那条。
+
+    `fileHash` 要的是元素的 `file10MMd5`，不是 `fileMd5`/`md5HexStr`——NapCat 传给
+    `GetPrivateFileUrl` 的就是 `element.file10MMd5`（`napcat-onebot/api/msg.ts:184`）。
+    旧实现以为这条命令没有布局，实测是子命令用错了（800 从不回答下载地址）。
+    """
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    transport = _FileTransport(url="http://1.2.3.4:8080/ftn_handler/x?fname=a.png&isthumb=0")
+    resolver = MediaResolver(transport, _RecordingRKey())
+    element = Element(type="file", data={
+        "file_id": "81e2a983f95b09df_x", "file_size": 2315046, "file_name": "a.png",
+        "file_10m_md5": "fd04ad4f415f1d0a33745eee238f83ad"})
+    url = asyncio.run(resolver.url_for(element, scope="private", peer=2208948865,
+                                       account="3905548034"))
+    assert url.startswith("http://1.2.3.4:8080/ftn_handler/")
+    [(op, params)] = transport.calls
+    assert op == "private.file.download_url"
+    assert params == {"user_id": 2208948865, "file_id": "81e2a983f95b09df_x",
+                      "file_hash": "fd04ad4f415f1d0a33745eee238f83ad",
+                      "account": "3905548034"}
+
+
+def test_a_private_file_falls_back_to_plain_md5_when_that_is_all_there_is():
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    transport = _FileTransport()
+    resolver = MediaResolver(transport, _RecordingRKey())
+    element = Element(type="file", data={"file_id": "X", "md5": "fallback"})
+    asyncio.run(resolver.url_for(element, scope="private", peer=1))
+    assert transport.calls[0][1]["file_hash"] == "fallback"
+
+
+def test_a_refused_group_file_url_leaves_the_segment_without_one():
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    resolver = MediaResolver(_FileTransport(ok=False), _RecordingRKey())
+    element = Element(type="file", data={"file_id": "/x"})
+    assert asyncio.run(resolver.url_for(element, scope="group", peer=1)) is None
+
+
+def test_a_file_that_already_carries_a_download_url_costs_nothing():
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    transport = _FileTransport()
+    resolver = MediaResolver(transport, _RecordingRKey())
+    element = Element(type="file", data={"file_id": "/x",
+                                         "download_url": "https://known/a.zip"})
+    assert asyncio.run(resolver.url_for(element, scope="group", peer=1)) == "https://known/a.zip"
+    assert transport.calls == []

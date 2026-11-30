@@ -111,6 +111,12 @@ def _encode_with_pyav(wav_bytes: bytes, codec: str, container: str) -> bytes:
     try:
         in_stream = source.streams.audio[0]
         out_stream = target.add_stream(codec, rate=_sample_rate_of(in_stream))
+        # 显式指定单声道：不指定时 pcm_s16le 会按默认布局升成双声道，
+        # 一段 1.5 秒的语音凭空翻倍（73 KB → 146 KB），对语音没有意义。
+        try:
+            out_stream.layout = "mono"
+        except Exception:  # noqa: BLE001 - 个别编码器不接受显式布局，交给它自己决定
+            pass
         for frame in source.decode(audio=0):
             for packet in out_stream.encode(frame):
                 target.mux(packet)
@@ -206,7 +212,17 @@ def available_formats() -> list[str]:
 def transcode(data: bytes, out_format: str, *, sample_rate: int = PCM_SAMPLE_RATE) -> bytes:
     """把一段语音转成 ``out_format``。
 
-    ``data`` 是 SILK 时先解码；已经是 PCM/WAV 之类则按 WAV 处理。返回目标格式的字节，
+    **输入不限于 SILK**。QQ 的语音通常是 SILK，但实测有整段就是 AMR 的（URL 里写着
+    ``format=amr``，内容也真的是 ``#!AMR``）。以前这里只接受 SILK/WAV，遇到 AMR 直接抛错，
+    动作层于是回退成"原样返回"，下游（MaiBot）既认不出 AMR 也放不出来——那正是"没有降级
+    但无法播放"的成因。
+
+    现在的分工：
+
+    * SILK → ``silk-python`` 解成 PCM（FFmpeg 没有 SILK 解码器，只能靠它）；
+    * WAV → 直接进编码器（PyAV 快路径，编不了再交 ffmpeg）；
+    * 其它（AMR/MP3/OGG…）→ 原样交给 ffmpeg，由它按容器自动识别。
+
     失败抛 :class:`AudioTranscodeError`。
     """
     fmt = str(out_format or "").strip().lower()
@@ -214,15 +230,25 @@ def transcode(data: bytes, out_format: str, *, sample_rate: int = PCM_SAMPLE_RAT
         raise AudioTranscodeError(f"不支持的 out_format：{out_format!r}")
     if not data:
         raise AudioTranscodeError("没有可转码的音频数据")
+    if format_of(data) == fmt:
+        # 已经是目标格式（例如调用方要 `silk`，或者本来就要 amr），不必过一遍编码器。
+        return data
 
     if is_silk(data):
         pcm = silk_to_pcm(data, sample_rate=sample_rate)
-    elif data[:4] == b"RIFF":
-        pcm = None  # 已经是 WAV，直接进编码器
-    else:
-        raise AudioTranscodeError("输入既不是 SILK 也不是 WAV，无法转码")
+        return _encode_wav(pcm_to_wav(pcm, sample_rate=sample_rate), fmt)
 
-    wav_bytes = data if pcm is None else pcm_to_wav(pcm, sample_rate=sample_rate)
+    if data[:4] == b"RIFF":
+        try:
+            return _encode_wav(data, fmt)
+        except AudioTranscodeError:
+            # PyAV 编不了这个目标格式（amr/wma/spx）——交给 ffmpeg。
+            pass
+    return _encode_with_ffmpeg(data, fmt)
+
+
+def _encode_wav(wav_bytes: bytes, fmt: str) -> bytes:
+    """WAV 输入 → 目标格式。先 PyAV，编不了再 ffmpeg。"""
     codec, container = _PYAV_TARGETS[fmt]
     if codec is not None:
         try:
@@ -230,7 +256,8 @@ def transcode(data: bytes, out_format: str, *, sample_rate: int = PCM_SAMPLE_RAT
         except AudioTranscodeError:
             raise
         except Exception as exc:  # noqa: BLE001 - PyAV 的异常类型很多且随版本变
-            raise AudioTranscodeError(f"PyAV 编码 {fmt} 失败：{type(exc).__name__}: {exc}") from exc
+            raise AudioTranscodeError(
+                f"PyAV 编码 {fmt} 失败：{type(exc).__name__}: {exc}") from exc
     return _encode_with_ffmpeg(wav_bytes, fmt)
 
 

@@ -998,8 +998,8 @@ PIPE_JS_MODULES = (
     "headless_media.cjs",
     # Group file download builds OIDB packets; without this the op reports the module as unavailable.
     "headless_groupfile.cjs",
-    # Private-file download URL probes OIDB 0xE37_800. Same failure mode if it is left out: the op
-    # answers "private file module unavailable" instead of probing.
+    # Private-file download URL, OIDB 0xE37_1200. Same failure mode if it is left out: the op
+    # answers "private file module unavailable" instead of asking the server.
     "headless_privatefile.cjs",
 )
 

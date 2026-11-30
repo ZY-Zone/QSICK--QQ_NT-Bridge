@@ -2,23 +2,28 @@
 
 Order of preference:
 
-1. the payload's own URL builder (it knows the current appid/route),
-2. an rkey-signed image URL (the one case the core can build on its own),
+1. an image URL re-signed with a fresh rkey, or a market face's public GIF (both built locally),
+2. the payload's own URL builder (it knows the current appid/route — voice is its only kind),
 3. nothing — the segment still carries ``file_id`` so a later call can retry.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from ..log import get_logger
 from ..transport.base import Transport
-from .elements import Element
+from .elements import Element, image_identity, mface_url
 from .rkey import RKeyManager
 
 log = get_logger("Protocol.Media")
 
 IMAGE_HOST = "https://gchat.qpic.cn"
+#: 事件路径上取文件地址的预算（秒）。与 NapCat 的 `getFileUrl(..., 1500)` 同量级：
+#: 这是一条消息的派发路径，不能为了一张文件的链接把后面所有消息堵住。
+FILE_URL_EVENT_BUDGET = 1.5
+
 APPID_PRIVATE = "1406"
 APPID_GROUP = "1407"
 
@@ -37,14 +42,21 @@ class MediaResolver:
         the case that forced it: its address comes from NTV2 rich media (`media.url` ->
         OIDB 0x126E_200 / 0x126D_200), which cannot be asked without knowing where the message is.
         """
-        # 1. payload-side builder
-        payload_url = await self._payload_url(element, scope, peer, account)
-        if payload_url:
-            return payload_url
-        # 2. image URL from rkey
+        # 图片和商城表情不走载荷。
+        #
+        # 载荷那侧的 `media.url` 只为语音实现：传别的种类一律回 UNSUPPORTED（
+        # `headless_actions.cjs` 里 `if (kind !== 'record')`）。所以对图片问它必输，代价是每条
+        # 图片消息多一次注定失败的 IPC 往返 —— 日志里那行 `media.url rejected kind=image`
+        # 就是这么来的。这两类的地址本地就能拼，直接拼。
         if element.type == "image":
             return await self._image_url(element, scope, account)
-        return None
+        if element.type == "mface":
+            # 表情包的 GIF 是公开 CDN，与 `to_onebot` 用同一个构造函数，不会给出两个地址。
+            return mface_url(str(element.data.get("emoji_id") or "")) or None
+        if element.type == "file":
+            return await self._file_url(element, scope, peer, account)
+        payload_url = await self._payload_url(element, scope, peer, account)
+        return payload_url or None
 
     async def _payload_url(self, element: Element, scope: str, peer: Any = None,
                            account: str = "") -> str | None:
@@ -82,12 +94,98 @@ class MediaResolver:
         return str(url) if url else None
 
     async def _image_url(self, element: Element, scope: str, account: str = "") -> str | None:
-        file_id = element.data.get("file_id") or element.data.get("file")
+        appid, file_id = self._image_target(element, scope)
         if not file_id:
             return None
-        appid = str(element.data.get("appid") or (APPID_GROUP if scope == "group" else APPID_PRIVATE))
-        rkey = await self._rkey.get("group" if scope == "group" else "private", account)
+        # 用哪个 rkey 由 appid 决定，不由当前消息落在哪个会话决定：一张从私聊转发进群的图片，
+        # 地址仍写着 1406，拿群 rkey 去签它服务器会拒。
+        key_scope = "group" if appid == APPID_GROUP else "private"
+        rkey = await self._rkey.get(key_scope, account)
         if not rkey:
-            log.debug("image has no rkey yet; leaving file_id", file_id=str(file_id)[:16])
+            log.debug("image has no rkey yet; keeping the stored url", file_id=str(file_id)[:16])
             return None
         return f"{IMAGE_HOST}/download?appid={appid}&fileid={file_id}&rkey={rkey}"
+
+    @staticmethod
+    def _image_target(element: Element, scope: str) -> tuple[str, str]:
+        """重铸时该用的 appid 与 fileid。
+
+        元素自带的地址是权威来源：它是服务器当初签发这张图片时给的 appid（1406 私聊 /
+        1407 群），而 `fileid` 就是下载接口要的那个标识。实测两者与元素上的 `file_id`
+        完全一致，所以先取地址里的值，再退回元素字段与 scope 默认值。
+        """
+        stored = str(element.data.get("url") or "")
+        identity = image_identity(stored)
+        if identity is not None:
+            return identity
+        appid = str(element.data.get("appid") or
+                    (APPID_GROUP if scope == "group" else APPID_PRIVATE))
+        file_id = str(element.data.get("file_id") or element.data.get("file") or "")
+        return appid, file_id
+
+    async def _file_url(self, element: Element, scope: str, peer: Any = None,
+                        account: str = "") -> str | None:
+        """文件的下载地址。
+
+        NapCat 在事件路径上就地取它（`api/msg.ts:fileElement` → `FileApi.getFileUrl` →
+        OIDB 的 `GetGroupFileUrl` / `GetPrivateFileUrl`），失败就少一个 `url` 字段。照做，
+        因为下游确实是拿事件里的 `url` 渲染链接的（snowluma-adapter 的
+        `_build_file_text_segment` 只拼文本，从不下载字节；没有 url 就没有"链接:"那一段）。
+
+        **群走 OIDB 0x6D6_2，私聊走 OIDB 0xE37_1200**。两条都在事件路径上就地取，与 NapCat
+        `api/msg.ts:fileElement` 一致（它在事件里 await `FileApi.getFileUrl`，取不到就少一个
+        url 字段）。私聊那条要的是元素的 `file10MMd5` 作为 `fileHash`——不是 `fileMd5`。
+
+        成本：一次 OIDB 往返。实测群文件 536 ms（`/62bf9517-…` → `gzc-download.ftn.qq.com`
+        直链，HTTP 200 / `application/zip` / 2738187 字节，与元素里的 `file_size` 一致）。
+        文件消息远少于图片，这个延迟换一个能点的链接是划算的。
+        """
+        # 元素自带地址时先用它：免费且精确，只是实测这个字段从来没被填过。
+        known = str(element.data.get("download_url") or "").strip()
+        if known:
+            return known
+        file_id = str(element.data.get("file_id") or element.data.get("file") or "").strip()
+        if not file_id:
+            return None
+        if peer in (None, "", 0, "0"):
+            # 两条路线都要命名会话：群要 group_id，私聊要 user_id 才能解析出对方的 uid。
+            return None
+        file_name = str(element.data.get("file_name") or element.data.get("name") or "").strip()
+        if scope == "group":
+            op = "group.file.download"
+            params: dict[str, Any] = {"group_id": peer, "file_id": file_id}
+            if file_name:
+                # 落盘时的文件名：带上它，下载下来的就是消息里显示的那个名字。
+                params["file_name"] = file_name
+        elif scope == "private":
+            op = "private.file.download_url"
+            # `fileHash` 要的是 `file10MMd5`，不是 `fileMd5`/`md5HexStr`。NapCat 传给
+            # `GetPrivateFileUrl` 的就是元素上的 `file10MMd5`（`api/msg.ts:184`），少了它服务端
+            # 无法完成请求。元素没带时才退回 `md5`，聊胜于无。
+            file_hash = str(element.data.get("file_10m_md5")
+                            or element.data.get("md5") or "").strip()
+            params = {"user_id": peer, "file_id": file_id}
+            if file_hash:
+                params["file_hash"] = file_hash
+        else:
+            return None
+        if str(account or "").strip():
+            params["account"] = str(account).strip()
+        try:
+            # 事件路径只给这么点预算：这是一条消息的派发路径，卡住的查询会把后面所有消息一起
+            # 堵住。NapCat 对同一个调用给的也是 1500 ms（`getFileUrl(..., 1500)`），取不到就
+            # 少一个 url 字段——与它一致。真正想等的时候走动作 `get_private_file_url`，那条
+            # 路径的预算由动作自己决定。
+            result = await asyncio.wait_for(self._transport.send(op, params),
+                                            timeout=FILE_URL_EVENT_BUDGET)
+        except asyncio.TimeoutError:
+            log.debug("file url gave up on the event path", kind=op)
+            return None
+        except Exception as exc:  # noqa: BLE001 - 取不到链接不是丢消息的理由
+            log.trace("file url failed", kind=op, error=str(exc))
+            return None
+        if not result.ok:
+            log.debug("file url rejected", kind=op, reason=result.message)
+            return None
+        url = result.data.get("url") if isinstance(result.data, dict) else None
+        return str(url) if url else None

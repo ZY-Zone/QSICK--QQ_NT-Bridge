@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from qsick.onebot.actions.base import Action, ActionError, call, media_info
+from qsick.onebot.media_fetch import download_target
 
 WHERE = "get image"
 KIND = "image"
@@ -36,7 +37,8 @@ async def _handle(
                     "message_id": str(message_id),
                     "element_id": element_id,
                     "chat": {"type": chat_type, "id": str(chat_id)},
-                    "file_path": "",
+                    # 同 get_record：注入端要求非空路径，空串会被拒绝。
+                    "file_path": download_target("image-"),
                 },
                 WHERE,
             )

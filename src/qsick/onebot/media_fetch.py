@@ -15,6 +15,7 @@ import base64
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -41,6 +42,16 @@ def ensure_http(url: str) -> str:
     if parts.username is not None or parts.password is not None:
         raise MediaFetchError("media URL credentials are not supported")
     return text
+
+
+def download_target(prefix: str, suffix: str = "", *, category: str = "downloads") -> str:
+    """给宿主一个"请下载到这里"的路径。
+
+    只生成路径，**不创建文件**：`media.download` 的 `file_path` 必须是非空字符串（注入端
+    用 `text(..., false)` 校验，空串会被拒），但先建一个空文件会让下载器以为目标已存在。
+    """
+    directory = tempdir.subdir(category)
+    return str(directory / f"{prefix}{uuid.uuid4().hex}{suffix}")
 
 
 def download_to_temp(url: str, *, prefix: str = "media-", suffix: str = "",

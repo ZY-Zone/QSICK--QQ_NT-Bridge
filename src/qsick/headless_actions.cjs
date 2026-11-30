@@ -443,6 +443,16 @@ function createActionDispatcher(options = {}) {
     throw new TypeError('getSession and getIdentity functions are required');
   }
   const timeoutMs = options.timeoutMs === undefined ? 5000 : integer(options.timeoutMs, 'timeoutMs', 1, 120000);
+  // 有些 op 要让服务器真去取东西，5 秒不够。
+  //
+  // 预算按 op 给，而不是把全局默认值调大：全局值也是"每条动作最多挂多久"的上限，调大之后任何
+  // 一个卡住的 op 都会把调用方一起拖住。这里列的三个都是"发一个查询等服务器回话"的类型。
+  // 12 s 小于管道客户端默认的 15 s，免得两边先超时的那一个随机化。
+  const OP_DEADLINE_MS = {
+    'oidb.call': 12000,
+    'private.file.download_url': 12000,
+    'group.notices': 12000,
+  };
   const uidByUin = new Map();
   let cachedSession;
   // Session identity changes invalidate all facts: never reuse mappings across accounts.
@@ -476,12 +486,13 @@ function createActionDispatcher(options = {}) {
     if (uidByUin.has(key) && uidByUin.get(key) !== fact) badResult('Conflicting cached UID facts');
     uidByUin.set(key, fact);
   }
-  async function bounded(fn, op) {
+  async function bounded(fn, op, deadlineMs) {
+    const budget = deadlineMs === undefined ? timeoutMs : deadlineMs;
     let timer;
     try {
       return await Promise.race([
         Promise.resolve().then(fn),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new ActionError('TIMEOUT', `${op} timed out; completion is unknown and must not be blindly retried`, { op, timeoutMs })), timeoutMs); }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new ActionError('TIMEOUT', `${op} timed out; completion is unknown and must not be blindly retried`, { op, timeoutMs: budget })), budget); }),
       ]);
     } finally { clearTimeout(timer); }
   }
@@ -498,9 +509,40 @@ function createActionDispatcher(options = {}) {
     const profile = service(s, 'Profile', ['getUidByUin']);
     const facts = profile.getUidByUin('qsick', [uin]); // synchronous cache-map contract
     if (!(facts instanceof Map)) badResult('getUidByUin must return a Map');
-    if (!facts.has(uin) || !facts.get(uin)) fail('UNSUPPORTED', 'No verified cached UID mapping for user', { user_id: uin });
-    remember(uin, facts.get(uin));
-    return uidByUin.get(uin);
+    if (facts.has(uin) && facts.get(uin)) {
+      remember(uin, facts.get(uin));
+      return uidByUin.get(uin);
+    }
+    // 同步缓存里没有，就试**异步**的资料接口。
+    //
+    // `getUidByUin` 只读本地缓存：对方最近没在会话里露过面就没有记录，于是以前一律
+    // `No verified cached UID mapping`——"第一次见到的人"解析不出 uid，牵连所有需要 uid 的
+    // 动作（私聊反应、私聊文件地址、私聊语音）。
+    //
+    // `getUserDetailInfoByUin` 是异步的、会真的去问服务器，`friend.info` 已经在用它，返回的
+    // `detail.uid` 就是我们要的值。这条兜底只加在一次缓存未命中之后：缓存命中时行为和以前完全
+    // 相同，不会为每条消息多付一次网络请求。
+    if (typeof profile.getUserDetailInfoByUin === 'function') {
+      let reason = '';
+      try {
+        const answer = await profile.getUserDetailInfoByUin(uin);
+        const code = object(answer) && answer.result !== undefined ? Number(answer.result) : 0;
+        const detail = object(answer) && object(answer.detail) ? answer.detail : null;
+        const found = detail && typeof detail.uid === 'string' ? detail.uid : '';
+        if (code === 0 && found) {
+          remember(uin, found);
+          if (session() !== s) fail('NOT_READY', 'QQNT session changed during UID resolution');
+          if (uidByUin.has(uin)) return uidByUin.get(uin);
+        }
+        reason = code === 0 ? 'profile carried no uid' : `result=${code}`;
+      } catch (error) {
+        reason = String((error && error.message) || error);
+      }
+      fail('UNSUPPORTED',
+        `No verified UID for this user: the cached map has none and the async profile lookup did not answer (${reason.slice(0, 160)})`,
+        { user_id: uin });
+    }
+    fail('UNSUPPORTED', 'No verified cached UID mapping for user', { user_id: uin });
   }
   /**
    * Send one OIDB request, preferring the hook-backed binary path.
@@ -1985,7 +2027,11 @@ function createActionDispatcher(options = {}) {
       if (chatType === 1 && (typeof peerUid !== 'string' || !/^u_[A-Za-z0-9_-]+$/.test(peerUid))) {
         fail('UNSUPPORTED', 'No verified private-peer UID mapping for this media download');
       }
-      const filePath = text(p.file_path, 'file_path', false);
+      // 路径可以留空：NapCat 自己的 downloadMedia(..., '') 就是"用默认位置"。
+      // 之前按非空校验，所有传空串的调用方（get_image / get_record）都被挡在这里。
+      const filePath = p.file_path === undefined || p.file_path === null
+        ? ''
+        : text(p.file_path, 'file_path');
       const msg = service(s, 'Msg', ['downloadRichMedia', 'addKernelMsgListener', 'removeKernelMsgListener']);
       // Completion is correlated by msgId + elementId; it is not request-scoped,
       // so the listener is removed as soon as the matching record arrives.
@@ -2643,18 +2689,87 @@ function createActionDispatcher(options = {}) {
       } catch (error) {
         fail('UNSUPPORTED', `private file module unavailable: ${String((error && error.message) || error).slice(0, 160)}`);
       }
-      const probe = await privatefile.probePrivateFileUrl(() => s.getMsgService(), {
-        peerUin: Number(userId),
+
+      // 真正取地址：OIDB 0xE37_1200，也就是 NapCat `DownloadPrivateFile` 用的子命令。
+      //
+      // 以前这里直接调探针（子命令 800）然后无条件 fail —— 800 根本不回答下载地址。1200 的
+      // 请求/响应字段号在 NapCat 的 proto 里是写全的；`fileHash` 要的是元素的 `file10MMd5`。
+      //
+      // 发送必须走 `sendOidbRaw`（它装 napi2native 钩子）。实测直接 `sendSsoCmdReqByContend`
+      // 会被客户端把 Buffer 参数弄坏，服务端回 `invalid pkg and decode req failed` —— 与
+      // `sendOidbThrough` 那段注释记录的是同一件事，只是这里需要拿到回复正文，不能复用它
+      // （它把 buffer 丢掉了，只回 errorCode 0）。
+      // `receiverUid` 要填**自己**，不是对方。
+      //
+      // NapCat 的调用处传的是 `msg.peerUid`（`api/msg.ts:184`），但它的三处命名都指向"自己"：
+      // proto 字段 `receiverUid`、build 参数 `selfUid`、operation 参数 `self_id`。实测也确认了：
+      // 用对方 uid 一律 `result=24 请求超时`（5 s 以上仍不回），用自己的 uid 390–440 ms 就回
+      // `state=ok`，并带一个能直接下载的地址（HTTP 200、1324800 字节，与元素的 file_size 一致）。
+      // 所以这里按实测来，并在注释里留下这条与 NapCat 调用处的差异，免得下一个人照它改回去。
+      const who = await options.getIdentity();
+      if (!object(who) || !who.uin) fail('NOT_READY', 'Login identity is not available for the private file request');
+      // 优先用登录身份里带的 uid；它偶尔是空的（登录早期），所以退回按自己的 uin 解析。
+      const selfUid = /^u_[A-Za-z0-9_-]+$/.test(String(who.uid || ''))
+        ? String(who.uid)
+        : await resolveUid(who.uin);
+      const sendEnvelope = async (cmd, subCmd, packetBody, reserved) => {
+        let binary = null;
+        try {
+          binary = typeof options.loadModule === 'function'
+            ? options.loadModule('headless_groupfile.cjs')
+            : require('./headless_groupfile.cjs');
+        } catch (error) { binary = null; }
+        const oidb = typeof options.loadModule === 'function'
+          ? options.loadModule('headless_oidb.cjs')
+          : require('./headless_oidb.cjs');
+        if (binary && typeof binary.sendOidbRaw === 'function') {
+          const raw = await binary.sendOidbRaw(() => s.getMsgService(), cmd, subCmd, packetBody, {
+            require: typeof require === 'function' ? require
+              : (options.loadModule && options.loadModule.require),
+            reserved,
+          });
+          const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw || []);
+          // `rspbuffer` 已经是**业务包**：客户端把 OIDB 信封剥掉了。
+          //
+          // 再套一次 `decodeOidb` 会去找 field 4（信封里的 body），而这里没有信封，于是得到
+          // 空 body、上层的说法变成"reply had no business body"——看起来像服务端没回内容，
+          // 实际是我们多解了一层。字符串那条路径（`sendOidb`）返回的 `decoded.body` 同样是
+          // 业务包，所以两条路在这里汇合。
+          return { errorCode: 0, errorMsg: '', body: buffer };
+        }
+        return oidb.sendOidb(() => s.getMsgService(), cmd, subCmd, packetBody, 8000, 'trpc', reserved);
+      };
+      const download = await privatefile.getPrivateFileUrl(sendEnvelope, {
+        receiverUid: selfUid,
         fileUuid: fileId,
         fileHash,
-        isSelfSend: p.is_self_send === true || p.is_self_send === 'true',
       });
-      // `routed` is the only success-shaped outcome, and even then the URL is not being returned:
-      // the layout is unmapped, so the caller gets the evidence instead of a guess.
+      if (download.ok && download.url) {
+        return {
+          user_id: Number(userId),
+          file_id: fileId,
+          url: download.url,
+          via: 'oidb-0xE37_1200',
+          server: download.server,
+          port: download.port,
+          raw_url: download.raw_url,
+        };
+      }
+
       fail('UNSUPPORTED',
-        `private file URL (OIDB 0x${privatefile.CMD_NUMBER.toString(16)}_${privatefile.SUB_COMMAND}): `
-        + `${probe.note}${probe.routed ? ` raw=${probe.raw_hex}` : ''}`.slice(0, 480),
-        { command: probe.command, routed: probe.routed, fields: probe.fields, attempts: probe.attempts });
+        `private file URL (OIDB 0x${privatefile.DOWNLOAD_SUB_COMMAND}): ${download.note || 'no url'}`
+        + (download.error_code ? ` errorCode=${download.error_code}` : '')
+        + (download.error_msg ? ` ${download.error_msg}` : '')
+        + (download.state ? ` state=${download.state}` : '')
+        + (selfUid ? '' : ' (no self uid)')
+        + (download.server ? ` server=${download.server}:${download.port}` : '')
+        + (download.raw_url ? ` path=${String(download.raw_url).slice(0, 120)}` : ''),
+        {
+          sub_command: privatefile.DOWNLOAD_SUB_COMMAND,
+          has_hash: Boolean(fileHash),
+          has_self_uid: Boolean(selfUid),
+          hex: download.hex,
+        });
     }
     if (op === 'group.notices') {
       // The pending group notifications: join requests, invitations, admin changes.
@@ -3446,7 +3561,8 @@ function createActionDispatcher(options = {}) {
       // Event operations own their deadline/cleanup; do not race their cleanup.
       return canonical === 'group.list' || canonical === 'group.info' || canonical === 'group.shut_list' || canonical === 'message.send'
         ? await executeInner(canonical, params)
-        : await bounded(() => executeInner(canonical, params, deadline), canonical);
+        : await bounded(() => executeInner(canonical, params, deadline), canonical,
+            own(OP_DEADLINE_MS, canonical) ? OP_DEADLINE_MS[canonical] : undefined);
     } catch (e) {
       if (e instanceof ActionError) throw e;
       throw new ActionError('SERVICE_ERROR', e instanceof Error ? e.message : String(e), { op: canonical });

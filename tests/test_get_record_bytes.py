@@ -414,3 +414,151 @@ def test_find_media_owner_prefers_the_newest_message():
     assert owner is not None
     assert owner["chat_id"] == 222
     assert owner["message_id"] == 20
+
+
+# ------------------------------------------------ 跨库反查（多账号 / 全局缓存）
+
+def _hub(*contexts):
+    """最小的实例登记表替身：names()/get()。"""
+    class Hub:
+        def __init__(self, items):
+            self._items = {item[0]: item[1] for item in items}
+
+        def names(self):
+            return list(self._items)
+
+        def get(self, name):
+            return self._items.get(name)
+
+    return Hub(contexts)
+
+
+def _ctx_with(call, *, store=None, cache=None, hub=None, account="", main=None):
+    runtime = SimpleNamespace(cache_store=cache, instances=hub, store=main)
+    return SimpleNamespace(call=call, store=store, runtime=runtime, account=account)
+
+
+async def test_the_conversation_is_found_in_the_global_cache_when_ctx_store_is_empty():
+    """实测失败点：ctx.store 是默认实例库，一条语音都没有；语音在全局缓存里。"""
+    seen: dict = {}
+
+    async def fake_call(op, params, *, timeout=None):
+        seen[op] = dict(params)
+        return ok({"url": "https://example.invalid/voice.amr"})
+
+    from qsick.storage import MemoryStore
+
+    ctx = _ctx_with(fake_call, store=MemoryStore(),
+                    cache=_store_with(_record_message(9001, chat_type="group", chat_id=30001)))
+    await record_handle(ctx, file_id="UUID-ABC")
+    assert seen["media.url"]["group_id"] == 30001
+
+
+async def test_the_request_accounts_own_instance_store_wins():
+    """同一条语音被两个号看到时，优先请求账号自己那份。"""
+    seen: dict = {}
+
+    async def fake_call(op, params, *, timeout=None):
+        seen[op] = dict(params)
+        return ok({"url": "https://example.invalid/voice.amr"})
+
+    own = SimpleNamespace(account="3905548034",
+                          store=_store_with(_record_message(1, chat_type="group", chat_id=1111)))
+    other = SimpleNamespace(account="2208948865",
+                            store=_store_with(_record_message(2, chat_type="group", chat_id=2222)))
+    from qsick.storage import MemoryStore
+
+    ctx = _ctx_with(fake_call, store=MemoryStore(), hub=_hub(("a", own), ("b", other)),
+                    account="3905548034")
+    await record_handle(ctx, file_id="UUID-ABC")
+    assert seen["media.url"]["group_id"] == 1111
+
+
+async def test_the_instance_maxstore_can_answer_too(tmp_path):
+    """实例库是 maxStore 结构（elements_json），也得能反查到归属。"""
+    from qsick.raw_store import RawMessageStore
+
+    store = RawMessageStore(tmp_path / "inst.db")
+    try:
+        store.put(_record_message(9001, chat_type="group", chat_id=30001))
+        owner = store.find_media_owner("UUID-ABC")
+        assert owner is not None
+        assert owner["chat_type"] == "group" and owner["chat_id"] == 30001
+        assert store.find_media_owner("abc.amr") is not None
+        assert store.find_media_owner("not-there") is None
+    finally:
+        store.close()
+
+
+# ------------------------------------------------ media.download 的 file_path
+
+async def test_media_download_gets_a_non_empty_path(sample_silk):
+    """注入端要求 file_path 非空；传空串会让整条下载失败。"""
+    seen: dict = {}
+
+    async def fake_call(op, params, *, timeout=None):
+        seen[op] = dict(params)
+        return ok({"file_path": str(sample_silk), "file_size": sample_silk.stat().st_size})
+
+    ctx = _ctx_with(fake_call, store=MemoryStoreForTests())
+    await record_handle(ctx, message_id=7, element_id="e", chat_type="group", chat_id=1)
+    path = seen["media.download"]["file_path"]
+    assert isinstance(path, str) and path.strip(), "file_path 不能是空串"
+    assert "\x00" not in path
+
+
+def MemoryStoreForTests():
+    from qsick.storage import MemoryStore
+
+    return MemoryStore()
+
+
+def test_download_target_is_a_path_but_not_a_file():
+    from qsick.onebot.media_fetch import download_target
+
+    target = Path(download_target("record-", ".amr"))
+    assert target.suffix == ".amr"
+    assert not target.exists(), "只给路径，不预先建空文件"
+    assert "downloads" in str(target).replace("\\", "/")
+
+
+# ------------------------------------------------ 输入不止 SILK（实测有 AMR）
+
+def test_an_amr_input_is_transcoded_not_passed_through(sample_silk):
+    """实测：有整段语音就是 AMR（URL 写着 format=amr，内容也真是 #!AMR）。
+
+    以前只接受 SILK/WAV，遇到 AMR 抛错 → 动作层原样返回 → 下游认不出 AMR，放不出来。
+    """
+    amr = audio.transcode(sample_silk.read_bytes(), "amr")
+    assert audio.format_of(amr) == "amr"
+    assert audio.format_of(audio.transcode(amr, "wav")) == "wav"
+    assert audio.format_of(audio.transcode(amr, "mp3")) == "mp3"
+
+
+def test_asking_for_the_native_format_returns_it_untouched(sample_silk):
+    amr = audio.transcode(sample_silk.read_bytes(), "amr")
+    assert audio.transcode(amr, "amr") == amr
+
+
+def test_wav_output_is_mono(sample_silk):
+    """单声道：不指定布局时 pcm_s16le 会升成双声道，语音大小凭空翻倍。"""
+    import wave
+
+    wav = audio.transcode(sample_silk.read_bytes(), "wav")
+    with wave.open(io.BytesIO(wav), "rb") as handle:
+        assert handle.getnchannels() == 1
+
+
+async def test_get_record_turns_amr_into_the_requested_format(sample_silk, monkeypatch):
+    """端到端：get_record 拿到的字节是 AMR，也要按 out_format 交出 WAV。"""
+    amr_path = Path(sample_silk).with_name("voice.amr.bin")
+    amr_path.write_bytes(audio.transcode(sample_silk.read_bytes(), "amr"))
+
+    async def download(op, params, *, timeout=None):
+        return ok({"file_path": str(amr_path), "file_size": amr_path.stat().st_size})
+
+    result = await record_handle(SimpleNamespace(call=download), message_id=7, element_id="e",
+                                 chat_type="group", chat_id=1, out_format="wav")
+    assert result["format"] == "wav"
+    converted = base64.b64decode(result["base64"])
+    assert converted[:4] == b"RIFF"
