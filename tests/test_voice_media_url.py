@@ -40,14 +40,29 @@ def _record(**overrides):
 
 # ------------------------------------------------------------------ 段形状
 
-def test_record_file_stays_the_identity_and_the_url_goes_to_url():
-    """NapCat 的 `file` 是 fileCode，地址在 `url`——两者的位置不能互换。"""
+def test_record_file_is_the_file_name_like_napcats():
+    """NapCat 的 `file` 是文件名——实测一条真实消息：
+
+    ``[CQ:record,file=a97889b7...amr,path=D:\\...\\a97889b7...amr,url=https://...&amp;...,file_size=2686]``
+
+    它调的是 ``FileNapCatOneBotUUID.encode(peer, msgId, elementId, '', element.fileName)``，
+    而那个 ``encode(data, endString = '', customUUID?)`` 把第五个参数原样返回——所以传进去的
+    `fileName` 就是 `file`，文件名为空时才回落到随机 UUID。
+    """
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record(url=URL))["data"]
-    assert data["file"] == FILE_UUID
+    assert data["file"] == "x.amr"
     assert data["url"] == URL
-    assert "file_id" not in data, "NapCat 没有这个键；`file` 本身就是身份"
+    # fileUuid 不能丢：NapCat 只把它放在 24 小时的内存缓存里，QSICK 的缓存要跨重启可用。
+    assert data["file_id"] == FILE_UUID
+
+
+def test_the_napcat_fields_come_first_in_napcat_order():
+    from qsick.protocol.elements import to_onebot
+
+    data = to_onebot(_record(url=URL, path="D:/x/a.amr"))["data"]
+    assert list(data)[:4] == ["file", "path", "url", "file_size"]
 
 
 def test_without_a_url_the_url_falls_back_to_the_local_path():
@@ -55,16 +70,55 @@ def test_without_a_url_the_url_falls_back_to_the_local_path():
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record(path="D:/x/a.amr"))["data"]
-    assert data["file"] == FILE_UUID
+    assert data["file"] == "x.amr"
     assert data["url"] == "D:/x/a.amr"
+
+
+def test_a_record_without_a_name_falls_back_to_the_file_uuid():
+    """名字缺失时 NapCat 回落随机 UUID；QSICK 用载荷给的 fileUuid，比随机值有用。"""
+    from qsick.protocol.elements import Element, to_onebot
+
+    data = to_onebot(Element(type="record", data={"file": FILE_UUID}))["data"]
+    assert data["file"] == FILE_UUID
 
 
 def test_without_url_or_path_there_is_no_url_key():
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record())["data"]
-    assert data["file"] == FILE_UUID
+    assert data["file"] == "x.amr"
     assert "url" not in data
+
+
+def test_the_segment_carries_every_field_napcat_carries():
+    """NapCat 的 `pttElement` 输出这四个键；少任何一个都是消费者要额外兜底的分支。"""
+    from qsick.protocol.elements import to_onebot
+
+    data = to_onebot(_record(url=URL, path="D:/x/a.amr"))["data"]
+    for key in ("file", "path", "url", "file_size"):
+        assert key in data, f"缺 NapCat 会有的 {key}"
+    # `file` 排在最前面：CQ 串按字段顺序渲染，先把身份写出来读起来才顺。
+    assert next(iter(data)) == "file"
+
+
+def test_file_size_is_a_number_like_napcats():
+    """载荷把 `fileSize` 传成字符串（实测 `"2336"`），而 NapCat 透传的是数字。
+
+    差一个类型不会报错，但 `size > limit` 会变成字符串比较、JSON Schema 校验会判失败。
+    """
+    from qsick.protocol.elements import to_onebot
+
+    data = to_onebot(_record(file_size="25902"))["data"]
+    assert data["file_size"] == 25902
+    assert isinstance(data["file_size"], int)
+
+
+def test_a_size_that_is_not_a_number_is_left_alone():
+    """编一个数字出来比留着原值更糟：认不出来就原样带过。"""
+    from qsick.protocol.elements import to_onebot
+
+    assert to_onebot(_record(file_size="12 KB"))["data"]["file_size"] == "12 KB"
+    assert to_onebot(_record(file_size=0))["data"]["file_size"] == 0
 
 
 def test_the_segment_round_trips_back_to_the_file_uuid():

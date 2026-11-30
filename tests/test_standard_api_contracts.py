@@ -63,7 +63,7 @@ async def test_forward_action_returns_standard_node_array():
     assert result["messages"][0]["sender"]["user_id"] == 9
 
 
-async def test_get_image_prefers_downloaded_path_and_refuses_transcode_silently():
+async def test_get_image_prefers_downloaded_path_and_never_fakes_a_transcode():
     async def download(op, params, *, timeout=None):
         assert op == "media.download"
         assert params["message_id"] == "7" and params["element_id"] == "e"
@@ -75,8 +75,10 @@ async def test_get_image_prefers_downloaded_path_and_refuses_transcode_silently(
 
     ctx2 = SimpleNamespace(call=download)
     record = await record_handle(ctx2, message_id=7, element_id="e", chat_type="group", chat_id=1, out_format="mp3")
+    # 路径照给，但本地文件根本不存在——不能假装转码成功，note 里要说明。
     assert record["file_path"] == "/tmp/a.png"
-    assert "not implemented" in record["note"]
+    assert "无法转码" in record["note"]
+    assert "base64" not in record
 
     with pytest.raises(ActionError):
         await record_handle(ctx2, message_id=7, element_id="e", chat_type="group", chat_id=1, out_format="exe")

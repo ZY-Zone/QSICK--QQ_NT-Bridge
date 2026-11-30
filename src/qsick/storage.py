@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS messages (
     role         TEXT    NOT NULL DEFAULT 'member',
     elements     TEXT    NOT NULL DEFAULT '[]',
     raw          TEXT    NOT NULL DEFAULT '{}',
-    stored_at    INTEGER NOT NULL DEFAULT 0
+    stored_at    INTEGER NOT NULL DEFAULT 0,
+    account      TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_type, chat_id, time);
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(time);
@@ -68,11 +69,20 @@ class MessageStore(Protocol):
         """
         ...
 
+    def find_media_owner(self, identifier: str, *, limit: int = 50) -> dict[str, Any] | None:
+        """按媒体标识（fileUuid / 文件名 / md5 / 路径）找到它所属的那条消息。
+
+        返回 ``{message_id, time, chat_type, chat_id, element_id, element_type}``，找不到返回
+        ``None``。``chat_type``/``chat_id`` 是重点：语音地址只能通过 NTV2 富媒体取，而那个请求
+        必须知道消息在哪个群/哪个私聊。
+        """
+        ...
+
     def __len__(self) -> int: ...
 
 
 #: 消息页那个"合并搜索框"覆盖的字段：正文、发送者、消息号、会话号。
-#: `account` 在 raw 载荷里，用 json_extract 单独比，避免正文里的号码误命中。
+#: `account` 现在是独立列（老库由 `_migrate_locked` 回填），直接比这一列。
 _MERGED_SEARCH = (
     "lower(COALESCE(raw, '')) LIKE ? OR CAST(message_id AS TEXT) LIKE ?"
     " OR CAST(chat_id AS TEXT) LIKE ? OR lower(COALESCE(sender_name, '')) LIKE ?"
@@ -98,7 +108,7 @@ def _search_clause(query: str, account: str = "") -> tuple[str | None, list[Any]
             clauses.append(f"({_MERGED_SEARCH})")
             params.extend([pattern] * 4)
     if account:
-        clauses.append("json_extract(raw, '$.account') = ?")
+        clauses.append("account = ?")
         params.append(str(account))
     if not clauses:
         return None, []
@@ -202,6 +212,32 @@ class MemoryStore:
     def count(self) -> int:
         return len(self._messages)
 
+    def find_media_owner(self, identifier: str, *, limit: int = 50) -> dict[str, Any] | None:
+        """按媒体标识反查它所属的那条消息（内存版，语义同 :meth:`SqliteStore.find_media_owner`）。"""
+        wanted = str(identifier or "").strip()
+        if not wanted:
+            return None
+        ordered = sorted(self._messages.values(),
+                         key=lambda message: (message.time, message.message_id), reverse=True)
+        for message in ordered[: max(1, int(limit))]:
+            for element in message.elements or []:
+                data = element.data or {}
+                for field in _MEDIA_ID_FIELDS:
+                    value = data.get(field)
+                    if value in (None, ""):
+                        continue
+                    text = str(value)
+                    if text == wanted or text.replace("\\", "/").rsplit("/", 1)[-1] == wanted:
+                        return {
+                            "message_id": int(message.message_id),
+                            "time": int(message.time or 0),
+                            "chat_type": str(message.chat_type or ""),
+                            "chat_id": int(message.chat_id or 0),
+                            "element_id": str(data.get("element_id") or ""),
+                            "element_type": str(element.type or ""),
+                        }
+        return None
+
     def set_media_path(self, message_id: int, element_id: str, path: str) -> bool:
         message = self._messages.get(message_id)
         if message is None:
@@ -252,7 +288,31 @@ class SqliteStore:
             self._db.executescript(SCHEMA)
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA synchronous=NORMAL")
+            self._migrate_locked()
             self._db.commit()
+
+    def _migrate_locked(self) -> None:
+        """保证 `account` 列与它的索引存在，老库顺带回填。
+
+        为什么值得一次迁移：账号原来只存在 `raw` 载荷里，于是"按账号分桶"的图表查询要对窗口内
+        每一行做 `json_extract`——实测 3.6 万行 7 天窗口 126 ms，而同样的分桶只读 `time` 列是
+        4.4 ms，差 28 倍。这一下就是 `/api/charts` 和每次页面渲染里最贵的一段。
+
+        索引建在这里而不是 `SCHEMA` 里：老库先跑 `executescript(SCHEMA)`，那时 `account` 列还
+        不存在，`CREATE INDEX ... (account, time)` 会直接报 "no such column"。
+        """
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(messages)")}
+        if "account" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN account TEXT NOT NULL DEFAULT ''")
+            self._db.execute(
+                "UPDATE messages SET account = COALESCE(json_extract(raw, '$.account'), '')"
+            )
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_messages_account ON messages(account, time)")
+        # 按时间窗口 + 账号分桶的查询要两列都从索引里拿到，才不用回表取行。
+        # `(account, time)` 那个索引的前导列是账号，`WHERE time >= ?` 用不上它。
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_time_account ON messages(time, account)"
+        )
 
     def put(self, message: Message) -> None:
         payload = message.to_dict()
@@ -261,14 +321,14 @@ class SqliteStore:
                 """
                 INSERT INTO messages (
                     message_id, seq, time, chat_type, chat_id, sender_uin, sender_uid,
-                    sender_name, card, role, elements, raw, stored_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    sender_name, card, role, elements, raw, stored_at, account
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(message_id) DO UPDATE SET
                     seq=excluded.seq, time=excluded.time, chat_type=excluded.chat_type,
                     chat_id=excluded.chat_id, sender_uin=excluded.sender_uin,
                     sender_uid=excluded.sender_uid, sender_name=excluded.sender_name,
                     card=excluded.card, role=excluded.role, elements=excluded.elements,
-                    raw=excluded.raw, stored_at=excluded.stored_at
+                    raw=excluded.raw, stored_at=excluded.stored_at, account=excluded.account
                 """,
                 (
                     _sqlite_message_key(message.message_id),
@@ -284,6 +344,7 @@ class SqliteStore:
                     json.dumps(payload["elements"], ensure_ascii=False),
                     json.dumps(payload, ensure_ascii=False),
                     int(time.time()),
+                    str(message.account or ""),
                 ),
             )
             self._db.commit()
@@ -304,7 +365,7 @@ class SqliteStore:
                    account: str = "") -> list[Message]:
         """取比 ``after_id`` 更新的消息（时间正序），供聊天栏增量轮询。"""
         params: list[Any] = [chat_type, int(chat_id), _sqlite_message_key(int(after_id))]
-        clauses = " AND json_extract(raw, '$.account') = ?" if account else ""
+        clauses = " AND account = ?" if account else ""
         if account:
             params.append(str(account))
         sql = ("SELECT raw FROM messages WHERE chat_type = ? AND chat_id = ? AND message_id > ?"
@@ -326,9 +387,8 @@ class SqliteStore:
         params: list[Any] = [chat_type, int(chat_id)]
         clauses = ""
         if account:
-            # account 不在索引列里（它在 raw JSON 内），用 json_extract 过滤。
-            # 这仍然比"取一页再在 Python 里筛"可靠：窗口不会被别的账号占满。
-            clauses += " AND json_extract(raw, '$.account') = ?"
+            # 账号有独立列（`idx_messages_account`），不必再解析 raw。
+            clauses += " AND account = ?"
             params.append(str(account))
         if before is not None:
             key = _sqlite_message_key(int(before))
@@ -409,16 +469,52 @@ class SqliteStore:
     def accounts(self) -> list[str]:
         """库里出现过的账号，供消息页的账号下拉。
 
-        `account` 没有独立列，它在 raw 载荷里——`SqliteStore.put` 把它写在 `to_dict()` 的
-        `account` 字段上。用 `json_extract` 而不是 `LIKE`：后者会把正文里恰好出现的号码也算进去。
+        读 `account` 列（`idx_messages_account` 覆盖），不再解析每一行的 raw。
         """
         with self._lock:
             rows = self._db.execute(
-                "SELECT DISTINCT json_extract(raw, '$.account') AS account FROM messages"
-                " WHERE json_extract(raw, '$.account') IS NOT NULL"
-                " AND json_extract(raw, '$.account') <> ''"
+                "SELECT DISTINCT account FROM messages WHERE account <> ''"
             ).fetchall()
         return sorted(str(row["account"]) for row in rows if row["account"])
+
+    def find_media_owner(self, identifier: str, *, limit: int = 50) -> dict[str, Any] | None:
+        """按媒体标识（fileUuid、文件名或 md5）找到它所属的那条消息。
+
+        为什么需要：调用方（例如 MaiBot 的 snowluma-adapter）调 ``get_record`` 时只带
+        ``file``/``file_id``，不带会话。而语音地址只能通过 NTV2 富媒体取，那个请求**必须**
+        知道消息在哪个群/哪个私聊——没有会话信息，载荷连请求都发不出去。
+
+        消息缓存里存着整条消息的元素，所以从标识反查会话是可行的。命中多条时取最新的那条：
+        同一段语音被转发多次时，最近一次所在的会话才是调用方大概率关心的。
+
+        匹配是"解析后精确比对"，不是子串命中——``LIKE`` 只用来缩小候选，避免把正文里恰好
+        出现同样字符的消息算进来。
+        """
+        needle = str(identifier or "").strip()
+        if not needle:
+            return None
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT message_id, time, chat_type, chat_id, elements FROM messages"
+                " WHERE elements LIKE ? ESCAPE '\\'"
+                " ORDER BY time DESC, message_id DESC LIMIT ?",
+                (pattern, max(1, int(limit))),
+            ).fetchall()
+        for row in rows:
+            element = _element_matching(row["elements"], needle)
+            if element is None:
+                continue
+            return {
+                "message_id": int(row["message_id"]),
+                "time": int(row["time"] or 0),
+                "chat_type": str(row["chat_type"] or ""),
+                "chat_id": int(row["chat_id"] or 0),
+                "element_id": str(element.get("element_id") or ""),
+                "element_type": str(element.get("type") or ""),
+            }
+        return None
 
     def count(self) -> int:
         with self._lock:
@@ -450,16 +546,16 @@ class SqliteStore:
                                      ) -> dict[int, dict[str, int]]:
         """Same buckets as :meth:`counts_by_bucket`, split one level further by account.
 
-        The account lives in the raw payload's `account` field -- that is where the transport puts the uin the
-        message belongs to, and there is no column for it. `json_extract` is used rather than a LIKE: matching JSON
-        with a substring would also match an account number that merely appeared inside a message body.
+        账号有独立的列（`put` 写入，老库由 `_migrate_locked` 回填）。以前这里对窗口内每一行做
+        `json_extract(raw, '$.account')`：3.6 万行 / 七天窗口实测 126 ms，而只读 `time` 列的同一
+        条分桶是 4.4 ms。`/api/charts` 里最贵的就是这一段，也正是"点导航固定等一下"的那笔钱。
         """
         width = max(1, int(bucket_seconds))
         with self._lock:
             rows = self._db.execute(
                 """
                 SELECT CAST((time - ?) / ? AS INTEGER) AS slot,
-                       COALESCE(json_extract(raw, '$.account'), '') AS account,
+                       account AS account,
                        COUNT(*) AS total
                 FROM messages
                 WHERE time >= ? AND time < ?
@@ -568,6 +664,42 @@ class SqliteStore:
 
     def __len__(self) -> int:
         return self.count()
+
+
+#: 元素里能标识一段媒体的字段。`file` 是 fileUuid 或文件名，`name`/`file_name` 是文件名；
+#: `path` 让"调用方直接把本地路径当 file 传进来"也能查到归属（按 basename 比）。
+_MEDIA_ID_FIELDS = ("file_id", "file", "name", "file_name", "md5", "path")
+
+
+def _element_matching(elements_json: Any, needle: str) -> dict[str, Any] | None:
+    """在一串元素里找到媒体标识等于 ``needle`` 的那个（解析后精确比对）。
+
+    ``LIKE`` 只用来缩小候选行；这里再逐字段精确比一次，避免把正文里恰好出现同样字符的
+    消息算成"这段语音的归属"。比较时也接受 basename：调用方可能传路径或带目录的名字。
+    """
+    try:
+        elements = json.loads(elements_json or "[]")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(elements, list):
+        return None
+    wanted = str(needle or "").strip()
+    if not wanted:
+        return None
+    for element in elements:
+        if not isinstance(element, dict):
+            continue
+        data = element.get("data")
+        if not isinstance(data, dict):
+            continue
+        for field in _MEDIA_ID_FIELDS:
+            value = data.get(field)
+            if value in (None, ""):
+                continue
+            text = str(value)
+            if text == wanted or text.replace("\\", "/").rsplit("/", 1)[-1] == wanted:
+                return {**data, "type": str(element.get("type") or "")}
+    return None
 
 
 def _sqlite_message_key(value: int) -> int:

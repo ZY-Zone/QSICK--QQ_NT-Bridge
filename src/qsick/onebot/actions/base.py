@@ -311,10 +311,23 @@ def member_json(group_id: int, data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def media_info(ctx: ActionContext, kind: str, file_id: str) -> dict[str, Any]:
+async def media_info(ctx: ActionContext, kind: str, file_id: str, *, scope: str = "",
+                     peer: Any = None) -> dict[str, Any]:
+    """问服务端要一段媒体的地址。
+
+    ``scope``/``peer`` 是这段媒体所在会话。语音**必须**给：它的地址来自 NTV2 富媒体
+    （群 OIDB 0x126E_200 / 私聊 0x126D_200），载荷要先知道消息在哪个群/哪个私聊才构造得出
+    请求；只给 fileUuid 的话它会回 ``group_id must be a positive canonical decimal ID``。
+    图片不需要（它有 rkey 下载路由），所以这两个参数是可选的。
+    """
     if not file_id:
         raise ActionError(f"{kind}: file or file_id is required")
-    data = await call(ctx, "media.url", {"kind": kind, "file_id": file_id}, f"{kind} url")
+    params: dict[str, Any] = {"kind": kind, "file_id": file_id}
+    if scope:
+        params["scope"] = scope
+        if peer not in (None, "", 0, "0"):
+            params["group_id" if scope == "group" else "user_id"] = peer
+    data = await call(ctx, "media.url", params, f"{kind} url")
     return {"file": file_id, "url": data.get("url", ""), "expires_in": data.get("expires_in", 0)}
 
 

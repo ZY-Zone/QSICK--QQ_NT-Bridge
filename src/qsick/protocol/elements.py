@@ -318,30 +318,73 @@ def to_onebot(element: Element) -> dict[str, Any]:
     return {"type": "unknown", "data": payload}
 
 
-def _record_data(d: dict[str, Any]) -> dict[str, Any]:
-    """语音段，字段与 NapCat 的 `pttElement` 对齐。
+def _as_number(value: Any) -> Any:
+    """把载荷里以字符串给出的整数值转成整数。
 
-    NapCat 的形状是 `{file, path, url, file_size}`：
+    原生层把 `fileSize` 当字符串传上来（实测 `"2336"`、`"111133"`、`"2522483"`），而 OneBot 的
+    `file_size` 是数字——NapCat 直接透传 `element.fileSize`，是数字。差一个类型不会报错，但会让
+    消费者的 `size > limit` 变成字符串比较、JSON Schema 校验直接判失败。
 
-    * `file` 是**身份标识**（它那边是 `FileNapCatOneBotUUID` 编码），不是地址；
-    * `url` 才是可下载地址，而且解析不出地址时回落到本地 `path`；
-    * `path` 一直带着。
-
-    早先这里把 `url` 同时写进 `file`，理由是"消费者按 `file` 取音频更常见"。那是个错误：
-    `from_onebot` 反向转换时会把段的 `file` 当成 `file_id`（见 `_ELEMENT_FROM_SEGMENT_KEYS`），
-    于是重发时拿到一串 URL 而不是 `fileUuid`，QQ 侧根本认不出来。地址留在 `url` 里，两边都不丢。
+    只有"确实是整数的字符串"才转；别的一律原样返回，编一个数字出来比留着字符串更糟。
     """
-    out = _media_data(d, extra=("duration",))
+    if isinstance(value, bool) or isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+        if text.startswith("-") and text[1:].isdigit():
+            return int(text)
+    return value
+
+
+def _record_data(d: dict[str, Any]) -> dict[str, Any]:
+    """语音段，字段与 NapCat 的 `pttElement` 一致。
+
+    NapCat 的实际输出是（实测一条真实消息）：
+
+        [CQ:record,file=a97889b7...amr,path=D:\\...\\a97889b7...amr,url=https://multimedia...&amp;...,file_size=2686]
+
+    也就是说：
+
+    * **`file` 是文件名**（`xxx.amr`）。它调的是
+      `FileNapCatOneBotUUID.encode(peer, msgId, elementId, '', element.fileName)`，而那个
+      `encode(data, endString = '', customUUID?)` 会把第五个参数**原样当返回值**——
+      所以传进去的 `element.fileName` 就是 `file`，只有文件名为空时才回落到随机 UUID。
+    * `path` 是本地路径，`url` 是可下载地址；取不到地址时 NapCat 把 `path` 放进 `url`。
+    * `file_size` 是数字。
+    * 顺序是 `file`、`path`、`url`、`file_size`。
+
+    这里按同样的顺序重建，再补上 QSICK 自己的扩展字段。`fileUuid` 不能丢：NapCat 只把它放在
+    内存缓存里（24 小时），而 QSICK 的消息缓存要跨重启可用——重发和再查都靠它，所以它作为
+    `file_id` 这个扩展键跟着走。
+    """
+    base = _media_data(d, extra=("duration",))
+    name = str(d.get("name") or d.get("file_name") or "")
+    uuid = str(d.get("file_id") or d.get("file") or "")
+    path = str(d.get("path") or d.get("local_path") or "")
     url = str(d.get("url") or "")
-    if url.startswith(("http://", "https://")):
-        out["url"] = url
-    elif not out.get("url"):
-        # NapCat 在同一位置回落到 `element.filePath`：取不到地址时它不是留空，而是给本地路径。
-        path = str(d.get("path") or d.get("local_path") or "")
-        if path:
-            out["url"] = path
-    # NapCat 没有这个键：`file` 本身就是那个身份。
-    out.pop("file_id", None)
+    size = d.get("file_size", d.get("size"))
+
+    out: dict[str, Any] = {"file": name or uuid}
+    if path:
+        out["path"] = path
+    # NapCat 在同位置回落到 `element.filePath`：取不到地址时它不是留空，而是给本地路径。
+    resolved = url if url.startswith(("http://", "https://")) else path
+    if resolved:
+        out["url"] = resolved
+    if size is not None:
+        out["file_size"] = _as_number(size)
+
+    # QSICK 的扩展：名字与 uuid 在上面已经用过，这里只补它们没有占用的键。
+    if name and name != out["file"]:
+        out["name"] = name
+    if uuid and uuid != out["file"]:
+        out["file_id"] = uuid
+    for key, value in base.items():
+        if key in out or key in ("file", "url", "file_size", "path", "name", "file_id"):
+            continue
+        out[key] = value
     return out
 
 
@@ -353,7 +396,7 @@ def _media_data(d: dict[str, Any], *, summary_key: str | None = None, extra: tup
         out["name"] = str(d.get("file_name", d.get("name")))
     size = d.get("file_size", d.get("size"))
     if size is not None:
-        out["file_size"] = size
+        out["file_size"] = _as_number(size)
     # Identifiers a later download needs, carried through the OneBot segment shape.
     #
     # `media.download` correlates its completion callback by (message_id, element_id), and the

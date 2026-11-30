@@ -14,6 +14,15 @@ dependencies = [
     "python-multipart>=0.0.9",
     "websockets>=12",
     "httpx>=0.27",
+    # 语音转码（get_record 的 out_format）：
+    #   silk-python   —— QQ 的语音是 SILK_V3，FFmpeg 没有 SILK 解码器，只能靠它先解成 PCM；
+    #   av（PyAV）    —— 把 PCM 编成 mp3/aac/opus/flac/wav，wheel 自带 FFmpeg 库，
+    #                    不依赖用户机器上装没装 ffmpeg；
+    #   imageio-ffmpeg —— 打包一份静态 ffmpeg 二进制，补 PyAV 编不了的 amr/wma/spx。
+    #                    它的构建带 libopencore_amrnb，所以 AMR 也不用系统 ffmpeg。
+    "silk-python>=0.2.9",
+    "av>=13",
+    "imageio-ffmpeg>=0.5",
 ]
 
 [project.optional-dependencies]
