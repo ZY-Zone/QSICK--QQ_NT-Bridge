@@ -786,7 +786,7 @@ class PushEventMapper:
             # The frame identifies the applicant by *uid* only, and a stranger applying to join has
             # never appeared in our traffic -- so the uid->uin table cannot answer, and the old code
             # wrote `user_id: 0` there. Measured in the operator's own consumer log:
-            # `[3905548034 <= 2169010946, 0]`, i.e. a request with no applicant. `0` is not a QQ
+            # `[390***8034 <= 216***0946, 0]`, i.e. a request with no applicant. `0` is not a QQ
             # number and reading it as one points at nobody, which is worse than saying nothing.
             "user_id_uid": uid,
             "comment": comment,

@@ -2791,7 +2791,7 @@ function createActionDispatcher(options = {}) {
       // queries `true` **only** (`GetGroupAddRequest.ts:47`). So a join request can live in the
       // `true` bucket while `false` answers an empty list and nothing looks wrong.
       //
-      // That is exactly how a pending request from 1927676487 was reported as `count: 0`: the earlier
+      // That is exactly how a pending request from 192***6487 was reported as `count: 0`: the earlier
       // implementation only ever asked the `false` bucket, and an empty list was then read as "there is
       // nothing pending" rather than "this is the wrong bucket". Querying both removes the guess.
       //
@@ -3339,7 +3339,7 @@ function createActionDispatcher(options = {}) {
     // defaults to true and `isReserved` is 1. That is the opposite of 0x8FC_2 above, which is why
     // the flag cannot be a constant in the envelope encoder.
     //
-    // Verified on a live session: a self-poke in group 2169010946 produced a `notice.notify` with
+    // Verified on a live session: a self-poke in group 216***0946 produced a `notice.notify` with
     // `sub_type: poke`, so the request really reaches the client rather than being acknowledged and
     // dropped.
     const targetId = id(p.user_id, 'user_id');

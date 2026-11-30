@@ -1,5 +1,5 @@
 {
-  "verified_against": "QQ NT 9.9.33-52230, account 3905548034, group 2169010946",
+  "verified_against": "QQ NT 9.9.33-52230, account 390***8034, group 216***0946",
   "request_format_source": "NapCatQQ-4.18.42 packages/napcat-core/packet/transformer/proto/oidb/Oidb.0x6D6.ts and the transformer classes that use it. Sub-service and envelope-field numbers are asserted offline by tools/test_groupfile_full.py.",
   "oidb_table": {
     "command": "OidbSvcTrpcTcp.0x6D6_<sub>",

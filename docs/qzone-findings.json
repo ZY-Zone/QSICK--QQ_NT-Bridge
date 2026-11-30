@@ -9,7 +9,7 @@
   "measurements": {
     "date": "2026-11-23",
     "session": "nt_2",
-    "account": "3905548034",
+    "account": "390***8034",
     "pskey_lengths": {
       "qzone.qq.com": 44,
       "qun.qq.com": 44,
@@ -108,7 +108,7 @@
     "where": "src/qsick/protocol/qzone.py (client) + src/qsick/onebot/actions/qzone/ (31 adapters)",
     "credential_op": "qzone.credentials (injected script) -> {uin, pskey, g_tk, available}; the only part that must come from inside QQ",
     "verified_live": {
-      "get_qzone_profile": "ok for both accounts: own space (nickname 茜特菈莉, no name) and 1927676487 (nickname 。, name 皮卡丘的空间). The selector is `uin`; `vuin` is ignored and silently answers for the logged-in account instead.",
+      "get_qzone_profile": "ok for both accounts: own space (nickname 茜特菈莉, no name) and 192***6487 (nickname 。, name 皮卡丘的空间). The selector is `uin`; `vuin` is ignored and silently answers for the logged-in account instead.",
       "get_qzone_feeds": "ok, 10 feeds, author/time/content/counts/images all populated",
       "get_qzone_msg_list": "ok, own 3 posts",
       "get_qzone_msg_detail": "ok via feed_ref",

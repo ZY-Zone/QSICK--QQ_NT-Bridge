@@ -22,7 +22,7 @@ request, which was once mistaken for "this client is refused". It is the routing
 
 ## What is measured, and what is guessed
 
-Reachable and verified (2026-11-23, account 3905548034):
+Reachable and verified (2026-11-23, account 390***8034):
 
     EntranceCtrl/BatchEntranceWhitelist   0x9741/0     retcode 0
     FeedsReader/GetFriendFeeds            0x97e5/0     retcode 0, feeds present

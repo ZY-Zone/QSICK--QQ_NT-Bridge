@@ -23,7 +23,7 @@ from typing import Any
 from .config import OneBotConfig, RuntimeConfig
 
 FILE_NAME = "network_profiles.json"
-#: 每个账户一个文件，形如 ``network_profiles/3905548034.json``。
+#: 每个账户一个文件，形如 ``network_profiles/390***8034.json``。
 #: SnowLuma 用 ``onebot_<uin>.json``；这里沿用同一思路，按账号分文件，避免一条配置被所有账号共用。
 PROFILE_DIR = "network_profiles"
 KINDS = ("http", "ws_client", "ws_server")

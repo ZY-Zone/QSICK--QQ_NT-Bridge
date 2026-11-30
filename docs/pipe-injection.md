@@ -134,7 +134,7 @@ DLL 在自己的数据段里放出几个可导出的计数器，注入方用 `Re
 DLL 从**自己旁边**的 `qsick_pipe.json` 读配置：
 
 ```json
-{ "owndata": "D:\\QSICK\\headlessClient\\C1\\owndata" }
+{ "owndata": "<项目根>\\headlessClient\\Pipe\\owndata" }
 ```
 
 不用环境变量传递：实测 `CreateProcessW` 只要收到非 NULL 的 `lpEnvironment` 就

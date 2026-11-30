@@ -143,8 +143,8 @@ class EventHub:
         # Route by the event's own account, and honour the profile's `report_self_message`.
         #
         # Without the account check a listener configured for account X also received account Y's
-        # events: with two sessions logged in, the 3098 endpoint bound to 3905548034 delivered
-        # 2208948865's group messages, and `self_id` on those frames named the *other* account. A
+        # events: with two sessions logged in, the 3098 endpoint bound to 390***8034 delivered
+        # 220***8865's group messages, and `self_id` on those frames named the *other* account. A
         # consumer that keys its bot by X-Self-ID either drops such an event or, worse, acts on it as
         # if X had received it.
         #
