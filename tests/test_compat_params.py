@@ -179,19 +179,19 @@ class TestPermissiveness:
     """Rule 3: accept as many types and extra fields as possible."""
 
     def test_ids_from_int(self) -> None:
-        out = compat.normalize("get_group_root_files", {"group_id": 2169010946}, "onebotv11")
-        assert out["group_id"] == 2169010946
+        out = compat.normalize("get_group_root_files", {"group_id": ACCOUNTS.group}, "onebotv11")
+        assert out["group_id"] == ACCOUNTS.group
         assert isinstance(out["group_id"], int)
 
     def test_ids_from_decimal_string(self) -> None:
-        out = compat.normalize("get_group_root_files", {"group_id": "2169010946"}, "onebotv11")
-        assert out["group_id"] == 2169010946
+        out = compat.normalize("get_group_root_files", {"group_id": ACCOUNTS.group_text}, "onebotv11")
+        assert out["group_id"] == ACCOUNTS.group
         assert isinstance(out["group_id"], int)
 
     def test_ids_from_float(self) -> None:
         # JSON parsers produce floats for large numeric literals in some clients.
-        out = compat.normalize("get_group_root_files", {"group_id": 2169010946.0}, "onebotv11")
-        assert out["group_id"] == 2169010946
+        out = compat.normalize("get_group_root_files", {"group_id": float(ACCOUNTS.group)}, "onebotv11")
+        assert out["group_id"] == ACCOUNTS.group
         assert isinstance(out["group_id"], int)
 
     def test_non_numeric_string_is_left_alone(self) -> None:

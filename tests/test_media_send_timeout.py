@@ -3,8 +3,8 @@
 The consumer log's most confusing symptom -- "I sent a command and the bot ignored it" -- was a send that had
 been cut off, not a command that had been missed:
 
-    [12:09:03] 3905548034 <= 2208948865  好友消息：#帮助      <- received, processed, image generated
-    [12:09:03] 3905548034 => 2208948865  发送好友消息         <- send issued
+    [12:09:03] 390***8034 <= 220***8865  好友消息：#帮助      <- received, processed, image generated
+    [12:09:03] 390***8034 => 220***8865  发送好友消息         <- send issued
     [12:09:24] 发送消息错误  send message: headless action failed:      <- killed at 20 s, empty message
     [12:09:24] 完成20秒844
 
@@ -13,6 +13,8 @@ transport with no timeout, so the transport's 20 s default applied -- while the 
 a 60 s media grace for an upload. It was still working when Python gave up.
 """
 from __future__ import annotations
+
+from identities import ACCOUNTS
 
 import sys
 from pathlib import Path
@@ -34,7 +36,7 @@ class _Recorder:
         return SendResult(ok=True, data={"message_id": 1, "message_id_str": "1"})
 
 
-def chat(kind: str = "private", ident: int = 2208948865) -> dict:
+def chat(kind: str = "private", ident: int = int(ACCOUNTS.other)) -> dict:
     return {"type": kind, "id": ident}
 
 

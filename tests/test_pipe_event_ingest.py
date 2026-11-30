@@ -11,6 +11,8 @@ runtime instead of calling `push` in isolation.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 from pathlib import Path
 
@@ -25,8 +27,8 @@ GROUP_MESSAGE = {
     "message_id": 7710274593888217657,
     "seq": 1,
     "time": 1795188134,
-    "chat": {"type": "group", "id": "2169010946"},
-    "sender": {"uin": "2208948865", "nickname": "A"},
+    "chat": {"type": "group", "id": ACCOUNTS.group_text},
+    "sender": {"uin": ACCOUNTS.other, "nickname": "A"},
     "elements": [{"type": "text", "text": "hello"}],
 }
 
@@ -74,7 +76,7 @@ async def test_a_pipe_event_reaches_the_dispatcher(tmp_path: Path):
     runtime._handle = spy  # type: ignore[method-assign]
     await runtime.start(serve=False)
     try:
-        feed(root, {"type": "message", "uin": "3905548034", "protocol": GROUP_MESSAGE})
+        feed(root, {"type": "message", "uin": ACCOUNTS.account, "protocol": GROUP_MESSAGE})
         for _ in range(60):
             await __import__("asyncio").sleep(0.05)
             if handled:
@@ -85,7 +87,7 @@ async def test_a_pipe_event_reaches_the_dispatcher(tmp_path: Path):
     assert handled, "事件没有进入派发"
     event = handled[0]
     assert event.cmd == "message.group"
-    assert event.instance == "3905548034", "归属必须是账号，不是客户端目录"
+    assert event.instance == ACCOUNTS.account, "归属必须是账号，不是客户端目录"
     payload = json.loads(event.body)
     assert payload["message_id"] == GROUP_MESSAGE["message_id"]
 
@@ -102,16 +104,16 @@ async def test_a_notice_line_reaches_the_dispatcher(tmp_path: Path):
     recall = {
         "type": "notice",
         "cmd": "notice.group_recall",
-        "uin": "3905548034",
+        "uin": ACCOUNTS.account,
         "payload": {
             "notice_type": "group_recall",
-            "self_id": 3905548034,
+            "self_id": int(ACCOUNTS.account),
             "time": 1795203726,
             "message_id": 7784558310870480810,
             "msg_seq": "1307",
-            "user_id": 3905548034,
-            "operator_id": 3905548034,
-            "group_id": "2169010946",
+            "user_id": int(ACCOUNTS.account),
+            "operator_id": int(ACCOUNTS.account),
+            "group_id": ACCOUNTS.group_text,
         },
     }
     stream_path(root).write_text("", encoding="utf-8")
@@ -143,9 +145,9 @@ async def test_a_notice_line_reaches_the_dispatcher(tmp_path: Path):
     assert handled, "通知没有进入派发"
     event = handled[0]
     assert event.cmd == "notice.group_recall"
-    assert event.instance == "3905548034"
+    assert event.instance == ACCOUNTS.account
     payload = json.loads(event.body)
-    assert payload["group_id"] == "2169010946"
+    assert payload["group_id"] == ACCOUNTS.group_text
     assert payload["message_id"] == 7784558310870480810
 
 
@@ -175,14 +177,14 @@ async def test_the_pushed_event_matches_napcats_shape(tmp_path: Path):
     from qsick.onebot.events import EventMapper
     from qsick.protocol.message import Message
 
-    mapper = EventMapper(type("C", (), {})(), store=None, media=None, self_id=3905548034)
+    mapper = EventMapper(type("C", (), {})(), store=None, media=None, self_id=int(ACCOUNTS.account))
     message = Message.from_payload({
         "message_id": 7710283723552558614,
         "seq": 245775,
         "time": 1795190322,
-        "chat": {"type": "group", "id": "2169010946"},
-        "sender": {"uin": "2208948865", "nickname": "A", "card": "卡片", "role": "member"},
-        "account": "3905548034",
+        "chat": {"type": "group", "id": ACCOUNTS.group_text},
+        "sender": {"uin": ACCOUNTS.other, "nickname": "A", "card": "卡片", "role": "member"},
+        "account": ACCOUNTS.account,
         "elements": [{"type": "text", "text": "hello"}],
     })
 
@@ -197,9 +199,9 @@ async def test_the_pushed_event_matches_napcats_shape(tmp_path: Path):
 
     assert event["message_format"] == "array"
     assert event["font"] == 14
-    assert event["self_id"] == 3905548034
-    assert event["group_id"] == 2169010946
-    assert event["sender"]["user_id"] == 2208948865
+    assert event["self_id"] == int(ACCOUNTS.account)
+    assert event["group_id"] == ACCOUNTS.group
+    assert event["sender"]["user_id"] == int(ACCOUNTS.other)
     assert isinstance(event["message"], list)
 
 
@@ -226,12 +228,12 @@ async def test_the_account_becomes_self_id_so_the_handshake_can_name_it(tmp_path
         runtime._logins.clear()
         runtime._primary_instance = None
         assert runtime.self_id == 0, "测试前提：此时还不知道账号"
-        feed(root, {"type": "message", "uin": "3905548034", "protocol": GROUP_MESSAGE})
+        feed(root, {"type": "message", "uin": ACCOUNTS.account, "protocol": GROUP_MESSAGE})
         for _ in range(60):
             await __import__("asyncio").sleep(0.05)
             if runtime.self_id:
                 break
-        assert runtime.self_id == 3905548034, "收到消息后仍未学到账号"
+        assert runtime.self_id == int(ACCOUNTS.account), "收到消息后仍未学到账号"
     finally:
         await runtime.stop()
 
@@ -241,12 +243,12 @@ def test_the_handshake_header_uses_the_learned_account():
     from qsick.onebot.reverse import ReverseWebSocketClient
 
     runtime = type("R", (), {
-        "self_id": 3905548034,
+        "self_id": int(ACCOUNTS.account),
         "config": type("C", (), {"onebot": type("O", (), {"access_token": ""})()})(),
     })()
     headers = ReverseWebSocketClient(runtime, ["ws://localhost:2536/OneBotv11"])._headers()
 
-    assert headers["X-Self-ID"] == "3905548034"
+    assert headers["X-Self-ID"] == ACCOUNTS.account
     assert headers["X-Client-Role"] == "Universal"
 
 
@@ -262,7 +264,7 @@ async def test_the_mock_transport_accepts_an_external_message():
         # One iterator: `events()` hands back a fresh stream per call, so taking a new one per read would
         # skip whatever was published between calls.
         stream = transport.events().__aiter__()
-        transport.push({"kind": "message", "instance": "3905548034", "payload": GROUP_MESSAGE})
+        transport.push({"kind": "message", "instance": ACCOUNTS.account, "payload": GROUP_MESSAGE})
         got = None
         for _ in range(10):
             candidate = await asyncio.wait_for(stream.__anext__(), timeout=3)
@@ -274,7 +276,7 @@ async def test_the_mock_transport_accepts_an_external_message():
 
     assert got is not None, "推送的消息没有出现在事件流里"
     assert got.cmd == "message.group"
-    assert got.account == "3905548034"
+    assert got.account == ACCOUNTS.account
 
 
 def test_a_malformed_external_message_is_rejected():

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import asyncio
 import json
 import pathlib
@@ -65,7 +67,7 @@ def test_emoji_like_does_not_blow_up_on_the_set_parameter(ctx_with_recorder):
     from qsick.onebot.actions.interaction.set_msg_emoji_like import _handle
 
     result = asyncio.run(_handle(ctx_with_recorder, message_id="123",
-                                 emoji_id="1", set=True, group_id=2169010946))
+                                 emoji_id="1", set=True, group_id=ACCOUNTS.group))
     assert result["message_id"] == "123"
     op, params = ctx_with_recorder.seen[0]
     assert op == "message.emoji_like"
@@ -77,8 +79,8 @@ def test_emoji_like_defaults_to_the_cache_when_no_chat_is_named(ctx_with_recorde
     from qsick.onebot.actions.interaction.set_msg_emoji_like import _handle
 
     asyncio.run(_handle(ctx_with_recorder, message_id="123", emoji_id="1",
-                        set=True, group_id=2169010946))
-    assert ctx_with_recorder.seen[0][1]["group_id"] == 2169010946
+                        set=True, group_id=ACCOUNTS.group))
+    assert ctx_with_recorder.seen[0][1]["group_id"] == ACCOUNTS.group
 
     # 不给会话：缓存里也没有，于是不该凭空造一个 group_id 出来。
     ctx_with_recorder.seen.clear()
@@ -116,10 +118,10 @@ def test_friend_poke_never_sends_a_group_id():
     original = module.call
     module.call = fake_call
     try:
-        asyncio.run(module._handle(object(), user_id=2208948865, group_id=0))
+        asyncio.run(module._handle(object(), user_id=int(ACCOUNTS.other), group_id=0))
     finally:
         module.call = original
-    assert calls[0][1] == {"user_id": 2208948865}, "好友戳一戳不该带 group_id"
+    assert calls[0][1] == {"user_id": int(ACCOUNTS.other)}, "好友戳一戳不该带 group_id"
 
 
 def test_group_poke_requires_a_group():
@@ -127,7 +129,7 @@ def test_group_poke_requires_a_group():
     from qsick.onebot.actions.base import ActionError
 
     with pytest.raises(ActionError):
-        asyncio.run(module._handle(object(), user_id=2208948865, group_id=0))
+        asyncio.run(module._handle(object(), user_id=int(ACCOUNTS.other), group_id=0))
 
 
 def test_send_poke_omits_the_group_when_there_is_none():
@@ -142,12 +144,12 @@ def test_send_poke_omits_the_group_when_there_is_none():
     original = module.call
     module.call = fake_call
     try:
-        asyncio.run(module._handle(object(), user_id=2208948865, group_id=0))
-        asyncio.run(module._handle(object(), user_id=2208948865, group_id=2169010946))
+        asyncio.run(module._handle(object(), user_id=int(ACCOUNTS.other), group_id=0))
+        asyncio.run(module._handle(object(), user_id=int(ACCOUNTS.other), group_id=ACCOUNTS.group))
     finally:
         module.call = original
-    assert calls[0] == {"user_id": 2208948865}
-    assert calls[1] == {"user_id": 2208948865, "group_id": 2169010946}
+    assert calls[0] == {"user_id": int(ACCOUNTS.other)}
+    assert calls[1] == {"user_id": int(ACCOUNTS.other), "group_id": ACCOUNTS.group}
 
 
 # --------------------------------------------------------- v11 account bind
@@ -155,7 +157,7 @@ def test_send_poke_omits_the_group_when_there_is_none():
 def test_the_listener_carries_the_profile_account(tmp_path):
     """实测：v11 端点不传 account 时拒绝执行，传了之后才按配置的 instance 走。
 
-    网络配置写了 instance=3905548034，但监听器对象上没有这个字段，于是 server 无从解析。
+    网络配置写了 instance=390***8034，但监听器对象上没有这个字段，于是 server 无从解析。
     """
     from qsick import network_profiles
     from qsick.config import RuntimeConfig
@@ -163,13 +165,13 @@ def test_the_listener_carries_the_profile_account(tmp_path):
     config = RuntimeConfig(data_dir=str(tmp_path))
     network_profiles.save(config, [
         {"id": "p1", "kind": "http", "name": "v11", "protocol": "onebotv11",
-         "instance": "3905548034", "enabled": True, "host": "127.0.0.1", "port": 3098,
+         "instance": ACCOUNTS.account, "enabled": True, "host": "127.0.0.1", "port": 3098,
          "path": "/", "token": ""},
     ])
     listeners, _ = network_profiles.derive_listeners(
         config, network_profiles.load(config))
     assert listeners, "应至少派生出一个监听器"
-    assert listeners[0].account == "3905548034"
+    assert listeners[0].account == ACCOUNTS.account
 
 
 def test_the_v11_server_injects_the_bound_account():
@@ -264,7 +266,7 @@ def test_essence_fills_the_group_from_the_send_index():
     from qsick.onebot.actions.extended._essence_params import essence_params
     from qsick.onebot.milky_bridge import remember_sent
 
-    remember_sent("3905548034", "group", 2169010946, 4321, 7787704765996392791)
+    remember_sent(ACCOUNTS.account, "group", ACCOUNTS.group, 4321, 7787704765996392791)
 
     class Store:
         def get(self, _key):
@@ -272,11 +274,11 @@ def test_essence_fills_the_group_from_the_send_index():
 
     class Ctx:
         store = Store()
-        account = "3905548034"
+        account = ACCOUNTS.account
 
     params = essence_params("set_essence_msg", Ctx(), "7787704765996392791",
                             None, None, None)
-    assert params["group_id"] == 2169010946
+    assert params["group_id"] == ACCOUNTS.group
     assert params["msg_seq"] == "4321"
     # 随机数不在这里编：交给载荷用 getMsgsIncludeSelf 查，比在 Python 侧猜可靠。
     assert "msg_random" not in params
@@ -293,7 +295,7 @@ def test_essence_refuses_when_the_group_cannot_be_determined():
 
     class Ctx:
         store = Store()
-        account = "3905548034"
+        account = ACCOUNTS.account
 
     with pytest.raises(ActionError) as caught:
         essence_params("set_essence_msg", Ctx(), "1234567890", None, None, None)
@@ -308,8 +310,8 @@ def test_essence_uses_explicit_values_verbatim():
     class Ctx:
         store = None
 
-    params = essence_params("delete_essence_msg", Ctx(), "5", 2169010946, 1493, 998877)
-    assert params["group_id"] == 2169010946
+    params = essence_params("delete_essence_msg", Ctx(), "5", ACCOUNTS.group, 1493, 998877)
+    assert params["group_id"] == ACCOUNTS.group
     assert params["msg_seq"] == "1493"
     assert params["msg_random"] == "998877"
 
@@ -357,12 +359,12 @@ def test_milky_reaction_resolves_the_sequence_to_a_message_id():
         _logins = {}
 
         def _active_accounts(self):
-            return {"3905548034"}
+            return {ACCOUNTS.account}
 
-    remember_sent("3905548034", "group", 2169010946, 9001, 7787708098679109786)
+    remember_sent(ACCOUNTS.account, "group", ACCOUNTS.group, 9001, 7787708098679109786)
     bridge = MilkyBridge(Runtime())
     name, params = asyncio.run(bridge.prepare("send_group_message_reaction", {
-        "account": "3905548034", "group_id": 2169010946, "message_seq": 9001,
+        "account": ACCOUNTS.account, "group_id": ACCOUNTS.group, "message_seq": 9001,
         "reaction": "1", "is_add": True}))
     assert name == "set_msg_emoji_like"
     assert params["message_id"] == 7787708098679109786
@@ -379,7 +381,7 @@ def test_an_unknown_reaction_sequence_fails_closed():
         _logins = {}
 
         def _active_accounts(self):
-            return {"3905548034"}
+            return {ACCOUNTS.account}
 
         def store_recent(self, *_args, **_kwargs):
             return []
@@ -391,7 +393,7 @@ def test_an_unknown_reaction_sequence_fails_closed():
     bridge = MilkyBridge(Runtime())
     with pytest.raises(BridgeError):
         asyncio.run(bridge.prepare("send_group_message_reaction", {
-            "account": "3905548034", "group_id": 2169010946, "message_seq": 987654,
+            "account": ACCOUNTS.account, "group_id": ACCOUNTS.group, "message_seq": 987654,
             "reaction": "1"}))
 
 
@@ -413,5 +415,5 @@ def test_sending_records_the_sequence_for_both_protocols():
 def test_the_recorded_pair_is_readable_by_the_resolver():
     from qsick.onebot.milky_bridge import recall_sent, remember_sent
 
-    remember_sent("3905548034", "group", 2169010946, 12345, 7787704765996392791)
-    assert recall_sent("3905548034", "group", 2169010946, 12345) == 7787704765996392791
+    remember_sent(ACCOUNTS.account, "group", ACCOUNTS.group, 12345, 7787704765996392791)
+    assert recall_sent(ACCOUNTS.account, "group", ACCOUNTS.group, 12345) == 7787704765996392791

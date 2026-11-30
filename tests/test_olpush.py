@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -105,7 +107,7 @@ class TestFrameIdentity:
 
     def test_the_response_head_carries_the_self_account(self):
         raw = _frame(
-            _response_head(from_uin=3905548034, from_uid=b"u_sender",
+            _response_head(from_uin=int(ACCOUNTS.account), from_uid=b"u_sender",
                            to_uin=1111111111, to_uid=b"u_me"),
             _head(33),
             _field(1, 7),
@@ -113,18 +115,18 @@ class TestFrameIdentity:
         identity = olpush.frame_identity(raw)
         assert identity["self_uin"] == "1111111111"
         assert identity["self_uid"] == "u_me"
-        assert identity["from_uin"] == "3905548034"
+        assert identity["from_uin"] == ACCOUNTS.account
         assert identity["from_uid"] == "u_sender"
 
     def test_a_group_id_in_the_from_field_is_not_a_user_uid(self):
         """群事件里 ResponseHead 的 1/2 号是群号，不能当 uid 记进用户映射表。"""
         raw = _frame(
-            _response_head(from_uin=1135231274, from_uid=b"1135231274", to_uin=3905548034),
+            _response_head(from_uin=1135231274, from_uid=b"1135231274", to_uin=int(ACCOUNTS.account)),
             _head(34),
             _field(1, 1135231274),
         )
         identity = olpush.frame_identity(raw)
-        assert identity["self_uin"] == "3905548034"
+        assert identity["self_uin"] == ACCOUNTS.account
         assert identity["from_uin"] == "1135231274"
         assert identity["from_uid"] == ""
 
@@ -134,14 +136,14 @@ class TestFrameIdentity:
 
 class TestMemberIncrease:
     def test_type_33_becomes_a_group_increase(self):
-        change = (_field(1, 2169010946) + _field(3, b"u_member")
+        change = (_field(1, ACCOUNTS.group) + _field(3, b"u_member")
                   + _field(4, 130) + _field(5, b"u_admin"))
         events = _mapper().map_bytes(_message(_head(33), change))
         assert len(events) == 1
         event = events[0]
         assert event["post_type"] == "notice"
         assert event["notice_type"] == "group_increase"
-        assert event["group_id"] == 2169010946
+        assert event["group_id"] == ACCOUNTS.group
         assert event["user_id"] == 100
         assert event["operator_id"] == 200
         assert event["sub_type"] == "approve"
@@ -464,24 +466,24 @@ class TestFeedPacketIdentity:
         33 才能产出事件、紧随的 87 余波才会被丢弃（否则会被误报成入群邀请）。"""
         self_uid = "u_uYo0gD1XgZ_8UNqhaw3V0g"
         head = _response_head(from_uin=1135231274, from_uid=b"1135231274",
-                              to_uin=3905548034, to_uid=self_uid.encode())
+                              to_uin=int(ACCOUNTS.account), to_uid=self_uid.encode())
         join = (_field(1, 7) + _field(2, 1) + _field(3, self_uid.encode())
                 + _field(4, 131) + _field(5, b"u_admin"))
-        assert await runtime.feed_packet(_frame(head, _head(33), join), account="3905548034") == 1
-        assert runtime._resolve_uid(self_uid) == "3905548034"
-        assert 7 in runtime._olpush_self_joins["3905548034"]
+        assert await runtime.feed_packet(_frame(head, _head(33), join), account=ACCOUNTS.account) == 1
+        assert runtime._resolve_uid(self_uid) == ACCOUNTS.account
+        assert 7 in runtime._olpush_self_joins[ACCOUNTS.account]
 
         invite = _field(1, 7) + _field(2, 1) + _field(3, 4) + _field(4, 0) + _field(5, b"u_admin")
-        assert await runtime.feed_packet(_frame(head, _head(87), invite), account="3905548034") == 0
+        assert await runtime.feed_packet(_frame(head, _head(87), invite), account=ACCOUNTS.account) == 0
 
     async def test_a_joiner_uid_from_a_message_frame_is_learned_too(self, runtime):
         """消息帧（82）不走解码器，但它的 ResponseHead 带发送者 uid/uin —— 顺手学掉，
         后面别人入群/退群的事件才解得出来。"""
         raw = _frame(
             _response_head(from_uin=1111111111, from_uid=b"u_sender",
-                           to_uin=3905548034, to_uid=b"u_me"),
+                           to_uin=int(ACCOUNTS.account), to_uid=b"u_me"),
             _head(olpush.TYPE_GROUP_MESSAGE),
             _field(1, b""),
         )
-        await runtime.feed_packet(raw, account="3905548034")
+        await runtime.feed_packet(raw, account=ACCOUNTS.account)
         assert runtime._resolve_uid("u_sender") == "1111111111"

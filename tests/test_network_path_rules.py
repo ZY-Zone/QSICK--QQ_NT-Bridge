@@ -6,6 +6,8 @@ Only enabled transports are checked, and a different port is an independent list
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -28,13 +30,13 @@ def webui(tmp_path, monkeypatch):
     config = RuntimeConfig(data_dir=str(tmp_path))
     runtime = Runtime(config)
     runtime._serving = True
-    monkeypatch.setattr(runtime, "_active_accounts", lambda: ["3905548034"])
+    monkeypatch.setattr(runtime, "_active_accounts", lambda: [ACCOUNTS.account])
     return TestClient(create_app(runtime)), runtime
 
 
 def save(client, **fields):
     """Saving a server profile actually binds a listener, so the port must be one nobody uses."""
-    payload = {"action": "upsert", "protocol": "onebotv11", "instance": "3905548034",
+    payload = {"action": "upsert", "protocol": "onebotv11", "instance": ACCOUNTS.account,
                "enabled": True, "host": "127.0.0.1", "port": 39217}
     payload.update(fields)
     return client.post("/api/network/profiles", json=payload)

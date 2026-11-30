@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import asyncio
 from pathlib import Path
 
@@ -104,9 +106,9 @@ def _mapped_event(elements):
 
     transport, rkey = _NoPayloadTransport(), _FreshRKey()
     mapper = EventMapper(RuntimeConfig(data_dir=str(ROOT / "temp" / "push-media-test")),
-                         MemoryStore(), MediaResolver(transport, rkey), self_id=3905548034)
+                         MemoryStore(), MediaResolver(transport, rkey), self_id=int(ACCOUNTS.account))
     message = Message.from_payload({
-        "account": "3905548034", "message_id": "7712042647111528014", "seq": "249965",
+        "account": ACCOUNTS.account, "message_id": "7712042647111528014", "seq": "249965",
         "time": "1795599853", "chat": {"type": "group", "id": 1057604000},
         "sender": {"uin": "3889042293", "uid": "u_x", "nickname": "x", "card": "", "role": "member"},
         "elements": elements,

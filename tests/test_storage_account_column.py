@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import sqlite3
 import sys
@@ -93,11 +95,11 @@ def test_an_old_database_gains_the_column_and_keeps_its_accounts(tmp_path):
 def test_put_writes_the_account_column(tmp_path):
     store = SqliteStore(tmp_path / "messages.db")
     try:
-        store.put(_message(1, account="3905548034", when=int(time.time())))
+        store.put(_message(1, account=ACCOUNTS.account, when=int(time.time())))
         with store._lock:  # noqa: SLF001 - 直接看列，避免被查询逻辑掩盖
             row = store._db.execute("SELECT account FROM messages WHERE message_id = 1").fetchone()
-        assert row["account"] == "3905548034"
-        assert store.accounts() == ["3905548034"]
+        assert row["account"] == ACCOUNTS.account
+        assert store.accounts() == [ACCOUNTS.account]
     finally:
         store.close()
 

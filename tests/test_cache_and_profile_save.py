@@ -13,6 +13,8 @@ Two bugs found against a live instance:
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -26,7 +28,7 @@ for entry in (str(ROOT), str(ROOT / "src")):
 from qsick.protocol.message import Message  # noqa: E402
 
 
-def cached_payload(sender, *, account="3905548034", chat_type="private", chat_id=1927676487):
+def cached_payload(sender, *, account=ACCOUNTS.account, chat_type="private", chat_id=ACCOUNTS.peer):
     """The shape `runtime._cache_pipeline` builds from an OneBot event."""
     return {
         "message_id": 7712269338440489810,
@@ -74,11 +76,11 @@ def test_the_card_stands_in_for_a_missing_nickname():
 def test_both_private_directions_are_cacheable():
     """Self-sent and received private messages must both round-trip with a usable sender."""
     received = Message.from_payload(cached_payload({"user_id": 1410675509, "nickname": "某人"}))
-    sent = Message.from_payload(cached_payload({"user_id": 3905548034, "nickname": "自己"}))
+    sent = Message.from_payload(cached_payload({"user_id": int(ACCOUNTS.account), "nickname": "自己"}))
     assert received.sender_uin == 1410675509
-    assert sent.sender_uin == 3905548034
+    assert sent.sender_uin == int(ACCOUNTS.account)
     # chat_id is the peer in both cases, so only the sender distinguishes the direction.
-    assert received.chat_id == sent.chat_id == 1927676487
+    assert received.chat_id == sent.chat_id == ACCOUNTS.peer
 
 
 # ------------------------------------------------------------------ profile saves
@@ -101,13 +103,13 @@ def webui(tmp_path, monkeypatch):
     config = RuntimeConfig(data_dir=str(tmp_path))
     runtime = Runtime(config)
     runtime._serving = True
-    monkeypatch.setattr(runtime, "_active_accounts", lambda: ["3905548034"])
+    monkeypatch.setattr(runtime, "_active_accounts", lambda: [ACCOUNTS.account])
     return TestClient(create_app(runtime)), runtime
 
 
 def posted_profile(port: int, path: str) -> dict:
     return {"action": "upsert", "kind": "http", "protocol": "onebotv11",
-            "instance": "3905548034", "host": "127.0.0.1", "port": port,
+            "instance": ACCOUNTS.account, "host": "127.0.0.1", "port": port,
             "path": path, "enabled": True}
 
 
@@ -122,7 +124,7 @@ def test_a_rejected_save_persists_nothing(webui):
 
     response = client.post("/api/network/profiles", json={
         "action": "upsert", "kind": "ws_server", "protocol": "onebotv11",
-        "instance": "3905548034", "host": "127.0.0.1", "port": 3077,
+        "instance": ACCOUNTS.account, "host": "127.0.0.1", "port": 3077,
         "path": "/bad path", "enabled": True})
 
     assert response.status_code == 400, response.text
@@ -146,7 +148,7 @@ def test_a_rejected_save_leaves_the_running_config_untouched(webui):
 
     response = client.post("/api/network/profiles", json={
         "action": "upsert", "kind": "ws_server", "protocol": "onebotv11",
-        "instance": "3905548034", "host": "0.0.0.0", "port": 3078,
+        "instance": ACCOUNTS.account, "host": "0.0.0.0", "port": 3078,
         "path": "/bad path", "enabled": True})
 
     assert response.status_code == 400, response.text

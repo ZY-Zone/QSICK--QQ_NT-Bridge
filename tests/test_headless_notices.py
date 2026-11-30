@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import shutil
 import subprocess
@@ -45,11 +47,11 @@ console.log(JSON.stringify({{ notices: found, systemOnly: extractor.isSystemOnly
     return json.loads(result.stdout.strip())
 
 
-def message(*elements: dict, group: int | str = 2169010946, sender: str = "300") -> dict:
+def message(*elements: dict, group: int | str = ACCOUNTS.group, sender: str = "300") -> dict:
     """A raw native message carrying the given elements."""
     return {
         "raw": {
-            "chatType": "2", "peerUid": "2169010946", "peerUin": str(group),
+            "chatType": "2", "peerUid": ACCOUNTS.group_text, "peerUin": str(group),
             "senderUid": "u_sender", "senderUin": sender, "msgId": "7001", "msgSeq": "10", "msgTime": "1",
             "elements": list(elements),
         },
@@ -84,7 +86,7 @@ class TestGroupNameChange:
         assert notice["cmd"] == "notice.notify"
         assert notice["payload"]["sub_type"] == "group_name"
         assert notice["payload"]["name_new"] == "新群名"
-        assert notice["payload"]["group_id"] == "2169010946"
+        assert notice["payload"]["group_id"] == ACCOUNTS.group_text
         assert notice["payload"]["user_id"] == "200"
 
     def test_a_tip_without_a_name_reports_nothing(self):
@@ -178,7 +180,7 @@ class TestPoke:
         assert notice["payload"]["sub_type"] == "poke"
         assert notice["payload"]["user_id"] == "100"
         assert notice["payload"]["target_id"] == "200"
-        assert notice["payload"]["group_id"] == "2169010946"
+        assert notice["payload"]["group_id"] == ACCOUNTS.group_text
 
     def test_a_poke_with_three_parties_is_skipped(self):
         """方向不可知时不发：戳一戳是有方向的，方向错了比没有更糟。"""
@@ -236,7 +238,7 @@ class TestFileUpload:
                                       fileUuid="uuid-1", fileBizId="102")))
         notice = out["notices"][0]
         assert notice["cmd"] == "notice.group_upload"
-        assert notice["payload"]["group_id"] == "2169010946"
+        assert notice["payload"]["group_id"] == ACCOUNTS.group_text
         assert notice["payload"]["user_id"] == "300"
         assert notice["payload"]["file"] == {
             "id": "uuid-1", "name": "a.zip", "size": 1234, "busid": 102,
@@ -343,11 +345,11 @@ class TestEssence:
         NapCat 的 `OB11GroupEssenceEvent` 用的也是 `notice_type = 'essence'`。
         """
         out = _run(message(self._tip(
-            "https://x/y?groupCode=2169010946&msgSeq=555")))
+            "https://x/y?groupCode=%s&msgSeq=555" % ACCOUNTS.group_text)))
         notice = out["notices"][0]
         assert notice["cmd"] == "notice.essence"
         assert notice["payload"]["message_seq"] == "555"
-        assert notice["payload"]["group_id"] == "2169010946"
+        assert notice["payload"]["group_id"] == ACCOUNTS.group_text
         # 真实 message_id 不由序号推导：字段存在但为 0，调用方据此区分两者。
         assert notice["payload"]["message_id"] == 0
 
@@ -356,5 +358,5 @@ class TestEssence:
         assert out["notices"] == []
 
     def test_a_url_without_a_sequence_produces_nothing(self):
-        out = _run(message(self._tip("https://x/y?groupCode=2169010946")))
+        out = _run(message(self._tip("https://x/y?groupCode=%s" % ACCOUNTS.group_text)))
         assert out["notices"] == []

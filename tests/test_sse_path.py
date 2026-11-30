@@ -12,6 +12,8 @@ Two consequences worth pinning here:
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -27,7 +29,7 @@ from qsick.network_profiles import apply_to_config  # noqa: E402
 
 
 def profile(kind, path, *, port=39218, enabled=True, **extra):
-    item = {"id": f"{kind}-1", "kind": kind, "protocol": "onebotv11", "instance": "3905548034",
+    item = {"id": f"{kind}-1", "kind": kind, "protocol": "onebotv11", "instance": ACCOUNTS.account,
             "host": "127.0.0.1", "port": port, "path": path, "enabled": enabled, "token": ""}
     item.update(extra)
     return item

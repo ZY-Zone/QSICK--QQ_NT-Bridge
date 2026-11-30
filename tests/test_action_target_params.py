@@ -19,6 +19,8 @@ message at all).
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import shutil
 import subprocess
@@ -79,7 +81,7 @@ def test_private_forward_is_not_blocked_by_the_group_check():
     pre-check demanding `group_id` made the private half unreachable.
     """
     [message] = run_cases([["send_private_forward_msg", {
-        "user_id": 2208948865,
+        "user_id": int(ACCOUNTS.other),
         "messages": [{"message_id": 1, "name": "x"}],
     }]])
     assert message != GROUP_ID_COMPLAINT, message
@@ -87,7 +89,7 @@ def test_private_forward_is_not_blocked_by_the_group_check():
 
 def test_private_history_is_not_blocked_by_the_group_check():
     """`message.history` with only `user_id` previously failed before its own validation ran."""
-    [message] = run_cases([["message.history", {"user_id": 2208948865, "count": 5}]])
+    [message] = run_cases([["message.history", {"user_id": int(ACCOUNTS.other), "count": 5}]])
     assert message != GROUP_ID_COMPLAINT, message
 
 
@@ -97,7 +99,7 @@ def test_group_scoped_actions_still_require_a_group():
     A group action called without `group_id` has to keep failing, or a caller mistake turns into a call
     against an empty id.
     """
-    [message] = run_cases([["group.kick", {"user_id": 2208948865}]])
+    [message] = run_cases([["group.kick", {"user_id": int(ACCOUNTS.other)}]])
     assert message == GROUP_ID_COMPLAINT, message
 
 
@@ -108,5 +110,5 @@ def test_group_history_still_works():
     answer a history read, so the call fails further in. Getting past validation is the point -- a clean
     `None` here would only mean the stub grew a fake database.
     """
-    [message] = run_cases([["message.history", {"group_id": 2169010946, "count": 5}]])
+    [message] = run_cases([["message.history", {"group_id": ACCOUNTS.group, "count": 5}]])
     assert message != GROUP_ID_COMPLAINT, message

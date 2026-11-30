@@ -7,6 +7,8 @@ that passed `1` twice looked like it had failed when it had actually toggled.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import shutil
 import subprocess
@@ -53,7 +55,7 @@ function dispatcher(refs) {
 """
 
 
-def dispatch(body: str, refs: str = "new Map([['1', {peer: {chatType: 2, peerUid: '2169010946'}, msgSeq: '1464'}]])"):
+def dispatch(body: str, refs: str = "new Map([['1', {peer: {chatType: 2, peerUid: '%s'}, msgSeq: '1464'}]])" % ACCOUNTS.group_text):
     # The substitution has to cover the prelude too -- it is where the module path lives.
     script = (PRELUDE + f"""
 (async () => {{
@@ -73,7 +75,7 @@ def test_it_calls_setMsgEmojiLikes_with_the_measured_signature():
                       "{message_id: '1', emoji_id: '128512', set: true})")
     call = result["calls"][0]
     # Exactly the five positional arguments the kernel asserts.
-    assert call["peer"] == {"chatType": 2, "peerUid": "2169010946", "guildId": ""}
+    assert call["peer"] == {"chatType": 2, "peerUid": ACCOUNTS.group_text, "guildId": ""}
     assert call["seq"] == "1464"
     assert call["msgId"] == "1"
     assert call["emojiId"] == "128512"
@@ -128,7 +130,7 @@ def test_a_private_chat_uses_its_own_peer_uid():
 def test_a_server_refusal_is_reported_with_its_code():
     script = (PRELUDE.replace("{result: 0, errMsg: ''}", "{result: 65003, errMsg: '未设置过该表情'}") + f"""
 (async () => {{
-  const d = dispatcher(new Map([['1', {{peer: {{chatType: 2, peerUid: '2169010946'}}, msgSeq: '1464'}}]]));
+  const d = dispatcher(new Map([['1', {{peer: {{chatType: 2, peerUid: '{ACCOUNTS.group_text}'}}, msgSeq: '1464'}}]]));
   try {{
     await d.execute('message.emoji_like', {{message_id: '1', set: false}});
     console.log(JSON.stringify({{threw: false}}));
@@ -158,10 +160,10 @@ def test_an_unindexed_message_can_be_reacted_to_with_explicit_parameters():
     message that just arrived. Without this fallback the op could not do the one thing it is for."""
     result = dispatch(
         "await d.execute('message.emoji_like', "
-        "{message_id: '1', emoji_id: '128512', group_id: '2169010946', message_seq: '1464'})",
+        "{message_id: '1', emoji_id: '128512', group_id: '%s', message_seq: '1464'})" % ACCOUNTS.group_text,
         refs="new Map()")
     call_seen = result["calls"][0]
-    assert call_seen["peer"] == {"chatType": 2, "peerUid": "2169010946", "guildId": ""}
+    assert call_seen["peer"] == {"chatType": 2, "peerUid": ACCOUNTS.group_text, "guildId": ""}
     assert call_seen["seq"] == "1464"
 
 
@@ -170,14 +172,14 @@ def test_explicit_parameters_do_not_override_an_indexed_message():
     result = dispatch(
         "await d.execute('message.emoji_like', {message_id: '1', group_id: '999999', message_seq: '7'})")
     # The indexed peer and seq win: they came from the client itself.
-    assert result["calls"][0]["peer"]["peerUid"] == "2169010946"
+    assert result["calls"][0]["peer"]["peerUid"] == ACCOUNTS.group_text
     assert result["calls"][0]["seq"] == "1464"
 
 
 @requires_node
 def test_a_missing_sequence_is_reported_not_guessed():
     result = dispatch(
-        "await d.execute('message.emoji_like', {message_id: '1', group_id: '2169010946'})",
+        "await d.execute('message.emoji_like', {message_id: '1', group_id: '%s'})" % ACCOUNTS.group_text,
         refs="new Map()")
     assert result["code"] == "INVALID_PARAMS"
     assert "message_seq" in result["message"]

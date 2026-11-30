@@ -8,6 +8,8 @@ pinned here.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import sys
 from pathlib import Path
@@ -33,7 +35,7 @@ def a_feed() -> dict:
                 # Measured: `cell_common.app_id` (the key is not `appid`).
                 "app_id": 311,
             },
-            "cell_user_info": {"user": {"uin": 1927676487, "nick": "。"}},
+            "cell_user_info": {"user": {"uin": ACCOUNTS.peer, "nick": "。"}},
             "cell_summary": {"summary": [
                 {"content": "test", "media_items": []},
                 {"content": "。", "media_items": []},
@@ -59,7 +61,7 @@ class TestShape:
 
     def test_the_author_is_user_id(self):
         feed = qzone.normalize_feed(a_feed())
-        assert feed["user_id"] == "1927676487"
+        assert feed["user_id"] == ACCOUNTS.peer_text
 
     def test_the_time_is_common_time(self):
         assert qzone.normalize_feed(a_feed())["time"] == 1795368979
@@ -172,12 +174,12 @@ class FakeClient(qzone.QzoneClient):
     """A client whose HTTP is replaced by a queue of canned answers, so the request itself can be asserted."""
 
     def __init__(self, answers, **kwargs):
-        super().__init__(self._caller, account="3905548034", **kwargs)
+        super().__init__(self._caller, account=ACCOUNTS.account, **kwargs)
         self.answers = list(answers)
         self.requests: list[tuple[str, str, dict, bytes | None]] = []
 
     async def _caller(self, op, params):
-        return {"uin": "3905548034", "pskey": "P" * 44, "g_tk": zzone_g_tk(), "available": {}}
+        return {"uin": ACCOUNTS.account, "pskey": "P" * 44, "g_tk": zzone_g_tk(), "available": {}}
 
     async def _request(self, method, url, *, headers, body=None):
         self.requests.append((method, url, headers, body))
@@ -199,7 +201,7 @@ class TestRequests:
         # Without this header the gateway answers 4001 for every request -- the original wrong conclusion.
         assert json.loads(headers["x-oidb"]) == {"uint32_command": "0x97e5", "uint32_service_type": "0"}
         assert headers["x-web-qua"] == qzone.WEB_QUA
-        assert headers["Cookie"].startswith("uin=o3905548034; p_uin=o3905548034; p_skey=")
+        assert headers["Cookie"].startswith("uin=o%s; p_uin=o%s; p_skey=" % (ACCOUNTS.account, ACCOUNTS.account))
 
     async def test_the_old_cgi_sends_no_oidb_header(self):
         client = FakeClient([(200, '_Callback({"code":0,"data":{"uin":1}});')])
@@ -271,7 +273,7 @@ class TestRightRewrite:
 
     def a_detail(self, *, pictures=True) -> dict:
         detail = {
-            "code": 0, "tid": "tid-1", "uin": "3905548034", "ugcright_id": "tid-1",
+            "code": 0, "tid": "tid-1", "uin": ACCOUNTS.account, "ugcright_id": "tid-1",
             "content": "test", "conlist": [{"con": "test"}], "t1_subtype": 1, "ugc_right": 1,
         }
         if pictures:
@@ -306,7 +308,7 @@ class TestRightRewrite:
         assert body["con"] == "test"
         assert body["tid"] == "tid-1"
         assert body["ugcright_id"] == "tid-1"
-        assert body["hostuin"] == "3905548034"
+        assert body["hostuin"] == ACCOUNTS.account
         assert body["ugc_right"] == "1"
 
     async def test_the_picture_bo_metadata_is_echoed(self):
@@ -329,7 +331,7 @@ class TestRightRewrite:
 
     async def test_another_accounts_post_is_refused(self):
         detail = self.a_detail()
-        detail["uin"] = "1927676487"
+        detail["uin"] = ACCOUNTS.peer_text
         client = FakeClient([])
         client.own_msg_detail = lambda tid: _resolved(detail)
         with pytest.raises(qzone.QzoneError) as caught:
@@ -378,10 +380,10 @@ class TestProfileRename:
         query = await self._query(name="a")
         assert query["pageindex"] == "3"
         assert query["fupdate"] == "1"
-        assert query["uin"] == "3905548034"
-        assert query["hostuin"] == "3905548034"
-        assert query["qdrefer"] == "https://user.qzone.qq.com/3905548034"
-        assert query["qzreferrer"] == "https://user.qzone.qq.com/3905548034"
+        assert query["uin"] == ACCOUNTS.account
+        assert query["hostuin"] == ACCOUNTS.account
+        assert query["qdrefer"] == "https://user.qzone.qq.com/%s" % ACCOUNTS.account
+        assert query["qzreferrer"] == "https://user.qzone.qq.com/%s" % ACCOUNTS.account
 
     async def test_nothing_to_set_is_refused(self):
         client = FakeClient([])
@@ -400,9 +402,9 @@ class TestGtkFollowsTheCookie:
     async def test_a_jar_derives_g_tk_from_its_own_pskey(self):
         from qsick.protocol import qzone as mod
 
-        payload = {"uin": "3905548034", "pskey": "OIDB_TOKEN", "g_tk": mod.hash33("OIDB_TOKEN"),
+        payload = {"uin": ACCOUNTS.account, "pskey": "OIDB_TOKEN", "g_tk": mod.hash33("OIDB_TOKEN"),
                    "client_key": "CK", "key_index": 19, "available": {}}
-        jar = {"uin": "o3905548034", "p_skey": "JUMP_TOKEN", "skey": "S"}
+        jar = {"uin": "o%s" % ACCOUNTS.account, "p_skey": "JUMP_TOKEN", "skey": "S"}
 
         async def caller(op, params):
             return payload
@@ -413,7 +415,7 @@ class TestGtkFollowsTheCookie:
         original = mod.cookie_jar
         mod.cookie_jar = jar_fetcher
         try:
-            client = mod.QzoneClient(caller, account="3905548034")
+            client = mod.QzoneClient(caller, account=ACCOUNTS.account)
             got = await client.credentials(refresh=True)
         finally:
             mod.cookie_jar = original
@@ -425,7 +427,7 @@ class TestGtkFollowsTheCookie:
     async def test_without_a_jar_the_pskey_triple_survives(self):
         from qsick.protocol import qzone as mod
 
-        payload = {"uin": "3905548034", "pskey": "OIDB_TOKEN", "g_tk": 42,
+        payload = {"uin": ACCOUNTS.account, "pskey": "OIDB_TOKEN", "g_tk": 42,
                    "client_key": "", "key_index": 19, "available": {}}
 
         async def caller(op, params):
@@ -436,11 +438,11 @@ class TestGtkFollowsTheCookie:
             return {}
         mod.cookie_jar = no_jar
         try:
-            client = mod.QzoneClient(caller, account="3905548034")
+            client = mod.QzoneClient(caller, account=ACCOUNTS.account)
             got = await client.credentials(refresh=True)
         finally:
             mod.cookie_jar = original
 
         assert got.g_tk == 42
-        assert got.cookie == "uin=o3905548034; p_uin=o3905548034; p_skey=OIDB_TOKEN"
+        assert got.cookie == "uin=o%s; p_uin=o%s; p_skey=OIDB_TOKEN" % (ACCOUNTS.account, ACCOUNTS.account)
 

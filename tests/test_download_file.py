@@ -17,6 +17,8 @@ Three failures are pinned here, all of them measured rather than imagined:
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +37,7 @@ from qsick.protocol.message import Message  # noqa: E402
 
 
 class Ctx:
-    account = "3905548034"
+    account = ACCOUNTS.account
 
     def __init__(self, cached=None) -> None:
         self.seen: list[tuple[str, dict]] = []
@@ -47,10 +49,10 @@ class Ctx:
         return SimpleNamespace(ok=True, data={"file_path": "C:/tmp/x.txt", "file_size": 264})
 
 
-def cached_message(elements, *, chat_type="private", chat_id=2208948865, message_id=7712464421138059):
+def cached_message(elements, *, chat_type="private", chat_id=int(ACCOUNTS.other), message_id=7712464421138059):
     return Message.from_payload({
         "message_id": message_id, "time": 1, "chat": {"type": chat_type, "id": chat_id},
-        "elements": elements, "sender": {"uin": chat_id, "nickname": "x"}, "account": "3905548034",
+        "elements": elements, "sender": {"uin": chat_id, "nickname": "x"}, "account": ACCOUNTS.account,
     })
 
 
@@ -65,36 +67,36 @@ async def run(ctx, **params):
 async def test_it_calls_media_download_not_a_missing_op():
     ctx = Ctx()
     seen, _ = await run(ctx, message_id="7712464421138059", element_id="7712464421138058",
-                        chat_type="private", chat_id=2208948865)
+                        chat_type="private", chat_id=int(ACCOUNTS.other))
     assert [op for op, _ in seen] == ["media.download"]
     payload = seen[0][1]
     assert payload["message_id"] == "7712464421138059"
     assert payload["element_id"] == "7712464421138058"
-    assert payload["chat"] == {"type": "private", "id": 2208948865}
+    assert payload["chat"] == {"type": "private", "id": int(ACCOUNTS.other)}
 
 
 async def test_a_private_chat_can_be_named_by_user_id():
     ctx = Ctx()
-    seen, _ = await run(ctx, message_id="1", element_id="2", user_id=2208948865)
-    assert seen[0][1]["chat"] == {"type": "private", "id": 2208948865}
+    seen, _ = await run(ctx, message_id="1", element_id="2", user_id=int(ACCOUNTS.other))
+    assert seen[0][1]["chat"] == {"type": "private", "id": int(ACCOUNTS.other)}
 
 
 async def test_a_group_chat_can_be_named_by_group_id():
     ctx = Ctx()
-    seen, _ = await run(ctx, message_id="1", element_id="2", group_id=2169010946)
-    assert seen[0][1]["chat"] == {"type": "group", "id": 2169010946}
+    seen, _ = await run(ctx, message_id="1", element_id="2", group_id=ACCOUNTS.group)
+    assert seen[0][1]["chat"] == {"type": "group", "id": ACCOUNTS.group}
 
 
 async def test_an_explicit_file_path_is_forwarded():
     ctx = Ctx()
-    seen, _ = await run(ctx, message_id="1", element_id="2", user_id=2208948865,
+    seen, _ = await run(ctx, message_id="1", element_id="2", user_id=int(ACCOUNTS.other),
                         file_path="D:/tmp/out.txt")
     assert seen[0][1]["file_path"] == "D:/tmp/out.txt"
 
 
 async def test_no_file_path_means_the_client_chooses():
     ctx = Ctx()
-    seen, _ = await run(ctx, message_id="1", element_id="2", user_id=2208948865)
+    seen, _ = await run(ctx, message_id="1", element_id="2", user_id=int(ACCOUNTS.other))
     assert "file_path" not in seen[0][1]
 
 
@@ -109,15 +111,15 @@ async def test_element_id_and_chat_come_from_the_cache_when_only_a_message_id_is
     ctx = Ctx(cached=message)
     seen, _ = await run(ctx, message_id="7712464421138059")
     assert seen[0][1]["element_id"] == "7712464421138058"
-    assert seen[0][1]["chat"] == {"type": "private", "id": 2208948865}
+    assert seen[0][1]["chat"] == {"type": "private", "id": int(ACCOUNTS.other)}
 
 
 async def test_a_group_message_resolves_the_same_way():
     message = cached_message([{"type": "file", "data": {"file": "f", "element_id": "42"}}],
-                             chat_type="group", chat_id=2169010946)
+                             chat_type="group", chat_id=ACCOUNTS.group)
     ctx = Ctx(cached=message)
     seen, _ = await run(ctx, message_id="7712464421138059")
-    assert seen[0][1]["chat"] == {"type": "group", "id": 2169010946}
+    assert seen[0][1]["chat"] == {"type": "group", "id": ACCOUNTS.group}
     assert seen[0][1]["element_id"] == "42"
 
 
@@ -174,7 +176,7 @@ async def test_index_picks_one_of_several():
 async def test_a_missing_message_id_is_refused():
     ctx = Ctx()
     with pytest.raises(ActionError, match="message_id is required"):
-        await run(ctx, element_id="2", user_id=2208948865)
+        await run(ctx, element_id="2", user_id=int(ACCOUNTS.other))
     assert ctx.seen == []
 
 
@@ -209,8 +211,8 @@ def test_reading_the_segment_back_keeps_it_too():
 
 def test_the_cache_round_trip_keeps_it():
     message = Message.from_payload({
-        "message_id": 1, "time": 1, "chat": {"type": "private", "id": 2208948865},
-        "elements": [WIRE_FILE], "sender": {"uin": 2208948865},
+        "message_id": 1, "time": 1, "chat": {"type": "private", "id": int(ACCOUNTS.other)},
+        "elements": [WIRE_FILE], "sender": {"uin": int(ACCOUNTS.other)},
     })
     stored = message.to_dict()
     assert stored["elements"][0]["data"]["element_id"] == "7712464421138058"

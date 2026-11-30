@@ -10,6 +10,8 @@ verified live: reverse returned `[1311, 1310, 1309]`).
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import pytest
 
 from qsick.onebot.actions.message import get_friend_msg_history, get_group_msg_history
@@ -36,7 +38,7 @@ class Recorder:
 @pytest.mark.asyncio
 async def test_group_history_forwards_reverse_order():
     ctx = Recorder()
-    await get_group_msg_history._handle(ctx, group_id=2169010946, count=3, reverse_order=True)
+    await get_group_msg_history._handle(ctx, group_id=ACCOUNTS.group, count=3, reverse_order=True)
     op, params = ctx.calls[0]
     assert op == "history.group"
     assert params["reverse_order"] is True
@@ -46,14 +48,14 @@ async def test_group_history_forwards_reverse_order():
 async def test_group_history_accepts_the_older_spelling():
     # NapCat takes both `reverse_order` and `reverseOrder`; a client may send either.
     ctx = Recorder()
-    await get_group_msg_history._handle(ctx, group_id=2169010946, count=3, reverseOrder=True)
+    await get_group_msg_history._handle(ctx, group_id=ACCOUNTS.group, count=3, reverseOrder=True)
     assert ctx.calls[0][1]["reverse_order"] is True
 
 
 @pytest.mark.asyncio
 async def test_group_history_defaults_to_forward_order():
     ctx = Recorder()
-    await get_group_msg_history._handle(ctx, group_id=2169010946, count=3)
+    await get_group_msg_history._handle(ctx, group_id=ACCOUNTS.group, count=3)
     assert ctx.calls[0][1]["reverse_order"] is False
 
 

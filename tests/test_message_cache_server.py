@@ -34,7 +34,7 @@ def payload(**overrides) -> dict:
         "seq": 7,
         "time": 1795340000,
         "chat": {"type": "group", "id": GROUP},
-        "sender": {"uin": 2208948865, "nickname": "星辰宿念", "role": "member"},
+        "sender": {"uin": int(ACCOUNTS.other), "nickname": "星辰宿念", "role": "member"},
         "elements": [{"type": "text", "data": {"text": "hello"}}],
         "account": ACCOUNT,
     }
@@ -111,10 +111,10 @@ class TestFanOutCopy:
     async def test_a_message_is_recorded(self, runtime):
         runtime.config.message_cache.enabled = True
         await runtime._cache_pipeline({"post_type": "message", "message_type": "group",
-                                   "self_id": ACCOUNT, "user_id": 2208948865, "group_id": GROUP,
+                                   "self_id": ACCOUNT, "user_id": int(ACCOUNTS.other), "group_id": GROUP,
                                    "message_id": 42, "message_seq": 1, "time": 1795340000,
                                    "message": [{"type": "text", "data": {"text": "hi"}}],
-                                   "sender": {"uin": 2208948865, "nickname": "A"}})
+                                   "sender": {"uin": int(ACCOUNTS.other), "nickname": "A"}})
         stored = runtime.cache_store.recent(limit=5)
         assert [item.message_id for item in stored] == [42], "转发的事件必须自己落到缓存库里"
         assert stored[0].account == ACCOUNT
@@ -123,9 +123,9 @@ class TestFanOutCopy:
     async def test_a_repeat_does_not_duplicate(self, runtime):
         runtime.config.message_cache.enabled = True
         event = {"post_type": "message", "message_type": "group",
-                 "self_id": ACCOUNT, "user_id": 2208948865, "group_id": GROUP,
+                 "self_id": ACCOUNT, "user_id": int(ACCOUNTS.other), "group_id": GROUP,
                  "message_id": 43, "message": [{"type": "text", "data": {"text": "one"}}],
-                 "sender": {"uin": 2208948865}}
+                 "sender": {"uin": int(ACCOUNTS.other)}}
         await runtime._cache_pipeline(event)
         event["message"] = [{"type": "text", "data": {"text": "two"}}]
         await runtime._cache_pipeline(event)
@@ -163,11 +163,11 @@ class TestFanOutCopy:
                      "file_10m_md5": "e3f2b02ce06e79ac6d4c02530aebed6b", "element_id": "77"},
         }]))
         event = {"post_type": "message", "message_type": "group", "self_id": ACCOUNT,
-                 "user_id": 2208948865, "group_id": GROUP, "message_id": 44,
+                 "user_id": int(ACCOUNTS.other), "group_id": GROUP, "message_id": 44,
                  # 事件里是裁剪过的段：没有 file_id、没有 file_10m_md5
                  "message": [{"type": "file", "data": {"file": "a.png", "file_name": "a.png",
                                                        "file_size": "1324800", "name": "a.png"}}],
-                 "sender": {"uin": 2208948865}}
+                 "sender": {"uin": int(ACCOUNTS.other)}}
         await runtime._cache_pipeline(event, internal)
         [stored] = runtime.cache_store.recent(limit=5)
         data = stored.elements[0].data

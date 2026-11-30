@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -20,7 +22,7 @@ from qsick.onebot.reverse import ReverseWebSocketClient  # noqa: E402
 
 
 class FakeRuntime:
-    self_id = 3905548034
+    self_id = int(ACCOUNTS.account)
 
     def __init__(self, token: str = "") -> None:
         self.config = type("C", (), {"onebot": type("O", (), {"access_token": token})()})()

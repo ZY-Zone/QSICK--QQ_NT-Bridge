@@ -36,7 +36,7 @@ def conversations(account: str):
     if account != '10001': return {'conversations':[]}
     now = int(time.time())
     return {'conversations':[
-        dict(id='2169010946',chat_type='group',title='QSICK 交流与测试',preview='这次聊天界面顺手多了 👏',last_time=now,sender='小陈',last_message_id='1004',pinned=True),
+        dict(id='1000000001',chat_type='group',title='QSICK 交流与测试',preview='这次聊天界面顺手多了 👏',last_time=now,sender='小陈',last_message_id='1004',pinned=True),
         dict(id='20001',chat_type='private',title='小林',preview='稍后发你截图',last_time=now-400,sender='小林',last_message_id='2001',pinned=False),
         dict(id='1057604000',chat_type='group',title='开发讨论',preview='收消息后就会出现在会话列表里',last_time=now-1500,sender='Alice',last_message_id='3001',pinned=False)
     ]}

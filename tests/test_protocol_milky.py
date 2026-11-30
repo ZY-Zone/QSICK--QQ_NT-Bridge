@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -220,7 +222,7 @@ class TestEvents:
     def test_a_group_message_becomes_message_receive(self, milky):
         event = milky.encode_event({
             "post_type": "message", "message_type": "group", "time": 1795000000,
-            "self_id": "3905548034", "group_id": 2169010946, "user_id": 100,
+            "self_id": ACCOUNTS.account, "group_id": ACCOUNTS.group, "user_id": 100,
             "message_seq": 7, "message_id": 99,
             "sender": {"user_id": 100, "nickname": "A", "card": "", "role": "member"},
             "message": [{"type": "text", "data": {"text": "hi"}}],

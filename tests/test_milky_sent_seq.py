@@ -10,6 +10,8 @@ The send receipt already carries the seq and the message ID, so the bridge remem
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import asyncio
 import sys
 from pathlib import Path
@@ -29,12 +31,12 @@ def fresh():
 
 def test_a_send_receipt_is_remembered_and_resolves_without_the_store():
     fresh()
-    milky_bridge.remember_sent("3905548034", "group", 2169010946, 1453, 7786337763362271981)
-    assert milky_bridge.recall_sent("3905548034", "group", 2169010946, 1453) == 7786337763362271981
+    milky_bridge.remember_sent(ACCOUNTS.account, "group", ACCOUNTS.group, 1453, 7786337763362271981)
+    assert milky_bridge.recall_sent(ACCOUNTS.account, "group", ACCOUNTS.group, 1453) == 7786337763362271981
     # Different conversation or account must not resolve: sequence numbers are local to a chat.
-    assert milky_bridge.recall_sent("3905548034", "group", 521860577, 1453) is None
-    assert milky_bridge.recall_sent("2208948865", "group", 2169010946, 1453) is None
-    assert milky_bridge.recall_sent("3905548034", "private", 2169010946, 1453) is None
+    assert milky_bridge.recall_sent(ACCOUNTS.account, "group", ACCOUNTS.member_group, 1453) is None
+    assert milky_bridge.recall_sent(ACCOUNTS.other, "group", ACCOUNTS.group, 1453) is None
+    assert milky_bridge.recall_sent(ACCOUNTS.account, "private", ACCOUNTS.group, 1453) is None
 
 
 def test_incomplete_receipts_are_ignored():

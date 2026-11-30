@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import base64
 import io
 import math
@@ -368,10 +370,10 @@ async def test_a_private_voice_uses_user_id():
         return ok({"url": "https://example.invalid/voice.amr"})
 
     ctx = SimpleNamespace(call=fake_call, store=_store_with(
-        _record_message(9002, chat_type="private", chat_id=2208948865)))
+        _record_message(9002, chat_type="private", chat_id=int(ACCOUNTS.other))))
     await record_handle(ctx, file_id="UUID-ABC")
     assert seen["media.url"]["scope"] == "private"
-    assert seen["media.url"]["user_id"] == 2208948865
+    assert seen["media.url"]["user_id"] == int(ACCOUNTS.other)
 
 
 async def test_an_unknown_identifier_still_asks_without_chat():
@@ -462,14 +464,14 @@ async def test_the_request_accounts_own_instance_store_wins():
         seen[op] = dict(params)
         return ok({"url": "https://example.invalid/voice.amr"})
 
-    own = SimpleNamespace(account="3905548034",
+    own = SimpleNamespace(account=ACCOUNTS.account,
                           store=_store_with(_record_message(1, chat_type="group", chat_id=1111)))
-    other = SimpleNamespace(account="2208948865",
+    other = SimpleNamespace(account=ACCOUNTS.other,
                             store=_store_with(_record_message(2, chat_type="group", chat_id=2222)))
     from qsick.storage import MemoryStore
 
     ctx = _ctx_with(fake_call, store=MemoryStore(), hub=_hub(("a", own), ("b", other)),
-                    account="3905548034")
+                    account=ACCOUNTS.account)
     await record_handle(ctx, file_id="UUID-ABC")
     assert seen["media.url"]["group_id"] == 1111
 

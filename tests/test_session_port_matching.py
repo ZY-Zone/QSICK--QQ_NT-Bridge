@@ -1,8 +1,8 @@
 """The session port must be the one that belongs to the account the request names.
 
 Two sessions running is the normal state for this project, and the port resolver used to answer a request with
-no account by taking "the first live session". That is how 2208948865 came to answer a command addressed to
-3905548034: the reply was executed by whichever session happened to be first.
+no account by taking "the first live session". That is how 220***8865 came to answer a command addressed to
+390***8034: the reply was executed by whichever session happened to be first.
 """
 from __future__ import annotations
 

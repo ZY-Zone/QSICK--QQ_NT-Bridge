@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import asyncio
 import json
 import socket
@@ -59,7 +61,7 @@ async def test_reverse_ws_receives_runtime_events_not_only_replies(config: Runti
         received.append(json.loads(await ws.recv()))  # lifecycle
         # Server pushes an event the way OneBot reverse consumers expect.
         await runtime.reverse.broadcast(
-            {"post_type": "message", "message_type": "group", "group_id": 2169010946,
+            {"post_type": "message", "message_type": "group", "group_id": ACCOUNTS.group,
              "message_id": 1001, "self_id": 10001, "raw_message": "reverse push"}
         )
         while True:
@@ -81,7 +83,7 @@ async def test_reverse_ws_receives_runtime_events_not_only_replies(config: Runti
 
     message = next(frame for frame in received if frame.get("post_type") == "message")
     assert message["raw_message"] == "reverse push"
-    assert message["group_id"] == 2169010946
+    assert message["group_id"] == ACCOUNTS.group
 
 
 async def test_reverse_ws_reconnects_after_disconnect(config: RuntimeConfig):

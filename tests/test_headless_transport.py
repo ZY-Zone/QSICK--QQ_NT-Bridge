@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import asyncio
 from pathlib import Path
 
@@ -34,7 +36,7 @@ async def test_headless_ingest_and_message_store(tmp_path: Path, monkeypatch):
         async with httpx.AsyncClient(transport=transport, base_url="http://ui", headers={"Authorization": "Bearer test-secret", "X-QSICK-Instance": "C0"}) as web:
             login = await web.post(
                 "/api/headless/event",
-                json={"kind": "login", "payload": {"logged_in": True, "uin": "3905548034", "nickname": "Headless"}},
+                json={"kind": "login", "payload": {"logged_in": True, "uin": ACCOUNTS.account, "nickname": "Headless"}},
             )
             assert login.status_code == 200
 
@@ -46,10 +48,10 @@ async def test_headless_ingest_and_message_store(tmp_path: Path, monkeypatch):
                         "message_id": 1001,
                         "seq": 1,
                         "time": 1794310000,
-                        "chat": {"type": "group", "id": 2169010946},
+                        "chat": {"type": "group", "id": ACCOUNTS.group},
                         "sender": {"uin": 20001, "nickname": "Alice", "card": "A"},
                         "elements": [{"type": "text", "data": {"text": "hello headless"}}],
-                        "account": "3905548034",
+                        "account": ACCOUNTS.account,
                     },
                 },
             )
@@ -57,14 +59,14 @@ async def test_headless_ingest_and_message_store(tmp_path: Path, monkeypatch):
             await asyncio.sleep(0.2)
 
             status = await web.get("/api/status")
-            assert status.json()["uin"] == "3905548034"
+            assert status.json()["uin"] == ACCOUNTS.account
             assert status.json()["transport"] == "headless"
 
             messages = await web.get("/messages")
             assert "hello headless" in messages.text
 
-            groups = await web.get("/api/chat/groups?account=3905548034")
-            assert groups.json()["groups"][0]["group_id"] == 2169010946
+            groups = await web.get("/api/chat/groups?account=%s" % ACCOUNTS.account)
+            assert groups.json()["groups"][0]["group_id"] == ACCOUNTS.group
     finally:
         await runtime.stop()
 
@@ -94,11 +96,11 @@ async def test_headless_transport_sends_text_to_host():
         transport = HeadlessTransport(server.server_port)
         result = await transport.send(
             "message.send",
-            {"chat": {"type": "group", "id": 2169010946}, "elements": [{"type": "text", "data": {"text": "hi"}}]},
+            {"chat": {"type": "group", "id": ACCOUNTS.group}, "elements": [{"type": "text", "data": {"text": "hi"}}]},
         )
         assert result.ok is True
         assert result.data["message_id"] == 42
-        assert received == {"op": "message.send", "account": "", "params": {"chat": {"type": "group", "id": 2169010946}, "elements": [{"type": "text", "data": {"text": "hi"}}]}}
+        assert received == {"op": "message.send", "account": "", "params": {"chat": {"type": "group", "id": ACCOUNTS.group}, "elements": [{"type": "text", "data": {"text": "hi"}}]}}
     finally:
         server.shutdown()
 

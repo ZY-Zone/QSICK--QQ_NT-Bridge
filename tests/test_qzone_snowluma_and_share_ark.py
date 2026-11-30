@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import sys
 from pathlib import Path
@@ -305,9 +307,9 @@ class TestDeleteOwnComment:
 
     async def _client(self, retcode=0):
         async def caller(op, params):
-            return {"uin": "3905548034", "pskey": "P" * 44, "g_tk": 1, "client_key": "", "available": {}}
+            return {"uin": ACCOUNTS.account, "pskey": "P" * 44, "g_tk": 1, "client_key": "", "available": {}}
 
-        client = qzone.QzoneClient(caller, account="3905548034")
+        client = qzone.QzoneClient(caller, account=ACCOUNTS.account)
         client.sent = []
 
         async def fake_request(method, url, *, headers, body=None):
@@ -325,7 +327,7 @@ class TestDeleteOwnComment:
         assert "InteractionWriter/DeleteComment" in url
         sent = json.loads(body)
         # 传完整 comment 对象时服务端回 retcode 1 服务器错误；只有这个形状能成功。
-        assert sent["comment"] == {"id": "2", "user": {"uin": "3905548034"}}
+        assert sent["comment"] == {"id": "2", "user": {"uin": ACCOUNTS.account}}
         assert sent["union_id"] == {"feed_id": "f"}
         assert sent["cell_feed_transfer"] == "t"
 
@@ -337,8 +339,8 @@ class TestDeleteOwnComment:
         url, body = client.sent[0]
         assert "InteractionWriter/DeleteReply" in url
         sent = json.loads(body)
-        assert sent["comment"] == {"id": "9", "user": {"uin": "3905548034"}}
-        assert sent["reply"] == {"id": "11", "user": {"uin": "3905548034"}}
+        assert sent["comment"] == {"id": "9", "user": {"uin": ACCOUNTS.account}}
+        assert sent["reply"] == {"id": "11", "user": {"uin": ACCOUNTS.account}}
 
 class TestContentWritesUseTheOidbPskey:
     """内容写入（发说说 / 改可见性）要用 OIDB 下发的 p_skey，不是 ptlogin2 jar 里那个。
@@ -349,10 +351,10 @@ class TestContentWritesUseTheOidbPskey:
 
     async def _client(self):
         async def caller(op, params):
-            return {"uin": "3905548034", "pskey": "OIDB-" + "P" * 40, "g_tk": 7,
+            return {"uin": ACCOUNTS.account, "pskey": "OIDB-" + "P" * 40, "g_tk": 7,
                     "client_key": "CK", "key_index": 19, "available": {}}
 
-        client = qzone.QzoneClient(caller, account="3905548034")
+        client = qzone.QzoneClient(caller, account=ACCOUNTS.account)
         client.requests = []
 
         async def fake_request(method, url, *, headers, body=None):
@@ -363,7 +365,7 @@ class TestContentWritesUseTheOidbPskey:
         original = qzone.cookie_jar
 
         async def jar_fetcher(*args, **kwargs):
-            return {"uin": "o3905548034", "p_skey": "JUMP-TOKEN", "skey": "S"}
+            return {"uin": "o%s" % ACCOUNTS.account, "p_skey": "JUMP-TOKEN", "skey": "S"}
 
         qzone.cookie_jar = jar_fetcher
         client._restore = lambda: setattr(qzone, "cookie_jar", original)
@@ -382,7 +384,7 @@ class TestContentWritesUseTheOidbPskey:
 
     async def test_set_msg_right_sends_the_oidb_token_over_post(self):
         client = await self._client()
-        detail = {"tid": "tid-1", "uin": "3905548034", "ugcright_id": "tid-1",
+        detail = {"tid": "tid-1", "uin": ACCOUNTS.account, "ugcright_id": "tid-1",
                   "content": "test", "conlist": [{"con": "test"}], "ugc_right": 1}
         async def fake_detail(tid):
             return detail
@@ -417,12 +419,12 @@ class TestRightGuardFollowsNapcat:
 
     def _client(self):
         async def caller(op, params):
-            return {"uin": "3905548034", "pskey": "P" * 44, "g_tk": 1, "client_key": "", "available": {}}
+            return {"uin": ACCOUNTS.account, "pskey": "P" * 44, "g_tk": 1, "client_key": "", "available": {}}
 
-        return qzone.QzoneClient(caller, account="3905548034")
+        return qzone.QzoneClient(caller, account=ACCOUNTS.account)
 
     def _detail(self, **extra):
-        detail = {"tid": "t1", "uin": "3905548034", "ugcright_id": "t1", "content": "test",
+        detail = {"tid": "t1", "uin": ACCOUNTS.account, "ugcright_id": "t1", "content": "test",
                   "conlist": [{"con": "test"}], "ugc_right": 1,
                   # 普通说说的实测形状
                   "rt_tid": "", "rt_uin": 0, "rt_source": 0,
@@ -485,7 +487,7 @@ class TestRightGuardFollowsNapcat:
 
         async def fake_request(method, url, *, headers, body=None):
             seen.append(url)
-            return 200, '{"code":0,"tid":"t1","uin":"3905548034","conlist":[{"con":"x"}]}'
+            return 200, '{"code":0,"tid":"t1","uin":"%s","conlist":[{"con":"x"}]}' % ACCOUNTS.account
 
         client._request = fake_request  # type: ignore[assignment]
         await client.own_msg_detail("t1")

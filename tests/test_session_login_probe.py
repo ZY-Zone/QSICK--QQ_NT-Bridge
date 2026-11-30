@@ -16,6 +16,8 @@ because a stopped session is normal and a list refresh must not look like a fail
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import socket
 import threading
@@ -82,13 +84,13 @@ def closed_port() -> int:
 
 
 def test_a_logged_in_session_reports_its_own_uin(fake_dll):
-    _FakeDll.reply = {"ok": True, "data": {"uin": "3905548034", "user_id": "3905548034",
+    _FakeDll.reply = {"ok": True, "data": {"uin": ACCOUNTS.account, "user_id": ACCOUNTS.account,
                                            "nickname": "号主"}}
     result = headless_module.probe_session_login(fake_dll)
 
     assert result["running"] is True
     assert result["logged_in"] is True
-    assert result["uin"] == "3905548034"
+    assert result["uin"] == ACCOUNTS.account
     assert result["nickname"] == "号主"
     # The probe has to be a real action call, not a health ping: only `login.info` carries the identity.
     assert _FakeDll.seen and _FakeDll.seen[0].get("op") == "login.info"

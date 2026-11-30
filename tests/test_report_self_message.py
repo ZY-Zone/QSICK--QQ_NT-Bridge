@@ -56,18 +56,18 @@ class TestClassification:
 
     def test_a_group_message_we_sent_is_self_sent(self):
         payload = {"post_type": "message_sent", "message_type": "group",
-                   "self_id": ACCOUNT, "user_id": ACCOUNT, "group_id": 2169010946}
+                   "self_id": ACCOUNT, "user_id": ACCOUNT, "group_id": ACCOUNTS.group}
         assert is_self_sent_to_others(payload) is True
 
     def test_our_own_group_message_arriving_as_incoming_is_self_sent(self):
         # The same message can come back as a normal `message` event; it must be gated too.
         payload = {"post_type": "message", "message_type": "group",
-                   "self_id": ACCOUNT, "user_id": ACCOUNT, "group_id": 2169010946}
+                   "self_id": ACCOUNT, "user_id": ACCOUNT, "group_id": ACCOUNTS.group}
         assert is_self_sent_to_others(payload) is True
 
     def test_somebody_elses_message_is_not(self):
         payload = {"post_type": "message", "message_type": "group",
-                   "self_id": ACCOUNT, "user_id": OTHER, "group_id": 2169010946}
+                   "self_id": ACCOUNT, "user_id": OTHER, "group_id": ACCOUNTS.group}
         assert is_self_sent_to_others(payload) is False
 
     def test_an_incoming_private_message_is_not(self):
@@ -131,7 +131,7 @@ class TestPerProfileDelivery:
         client._report_self = {(URL, "111"): False}
 
         await client.broadcast({"post_type": "message", "message_type": "group",
-                                "self_id": "111", "user_id": OTHER, "group_id": 2169010946})
+                                "self_id": "111", "user_id": OTHER, "group_id": ACCOUNTS.group})
         assert quiet.qsize() == 1, "别人发的消息与这个开关无关"
 
 
@@ -149,7 +149,7 @@ class TestMessageStaysAnArray:
                     {"type": "image", "data": {"file": "a.png"}}]
         await client.broadcast({"post_type": "message", "message_type": "group",
                                 "self_id": "111", "user_id": OTHER,
-                                "group_id": 2169010946, "message_format": "array",
+                                "group_id": ACCOUNTS.group, "message_format": "array",
                                 "message": segments})
 
         delivered = json.loads(queue.get_nowait())

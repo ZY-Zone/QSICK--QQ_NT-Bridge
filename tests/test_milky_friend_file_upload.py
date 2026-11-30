@@ -7,6 +7,8 @@ notice there would put a non-v11 event on every OneBot client.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -18,8 +20,8 @@ for entry in (str(ROOT), str(ROOT / "src")):
 from protocols.milky import events  # noqa: E402
 from protocols.milky.adapter import MilkyProtocol  # noqa: E402
 
-SELF_UIN = 3905548034
-FRIEND = 1927676487
+SELF_UIN = int(ACCOUNTS.account)
+FRIEND = ACCOUNTS.peer
 
 
 def private_message(*segments, post_type="message"):
@@ -53,7 +55,7 @@ def test_message_without_a_file_yields_only_the_message():
 def test_group_file_message_does_not_become_a_friend_upload():
     """A group file belongs to `group_file_upload`; the friend event must not fire for it."""
     event = private_message(FILE)
-    event.update({"message_type": "group", "group_id": 2169010946, "sub_type": "normal"})
+    event.update({"message_type": "group", "group_id": ACCOUNTS.group, "sub_type": "normal"})
     assert events.friend_file_upload(event) is None
 
 

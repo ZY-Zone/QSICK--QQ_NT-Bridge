@@ -6,6 +6,8 @@ meaning what it says.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -78,7 +80,7 @@ class TestPipeAutoStart:
         from qsick import headless as headless_mod
 
         monkeypatch.setattr(headless_mod, "probe_session_login",
-                            lambda port, timeout=2.0: {"running": True, "logged_in": True, "uin": "3905548034"})
+                            lambda port, timeout=2.0: {"running": True, "logged_in": True, "uin": ACCOUNTS.account})
         await runtime._auto_pipe_session()
         assert launched == [], "已经在运行的 session 不该被重启"
 

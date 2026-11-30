@@ -9,6 +9,8 @@ What these tests pin down is the part that used to go wrong: which of those mess
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import sys
 from pathlib import Path
@@ -22,7 +24,7 @@ from qsick.runtime import Runtime  # noqa: E402
 from qsick.transport.session_link import SessionState, SessionLink  # noqa: E402
 
 SESSION = "k3m9"
-ACCOUNT = "3905548034"
+ACCOUNT = ACCOUNTS.account
 
 
 def runtime_for(tmp_path: Path) -> Runtime:

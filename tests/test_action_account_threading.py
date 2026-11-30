@@ -8,8 +8,8 @@ Every handler builds its own payload -- `send_message` assembles `{chat, element
 a session by guesswork. With one session running the guess was right; with two it was not:
 
   * a private image reply was addressed to a port that was not the account's, and failed
-  * a group reply was executed by whichever session came first, so 2208948865 answered a command sent to
-    3905548034
+  * a group reply was executed by whichever session came first, so 220***8865 answered a command sent to
+    390***8034
 
 These tests pin the account at both ends: it is stamped by `call`, and it decides the port.
 """
@@ -44,30 +44,30 @@ class _Ctx:
 class TestEveryPayloadCarriesTheAccount:
     async def test_a_private_send_carries_it(self):
         ctx = _Ctx(ACCOUNT)
-        await base.send_message(ctx, {"type": "private", "id": 2208948865},
+        await base.send_message(ctx, {"type": "private", "id": int(ACCOUNTS.other)},
                                 [{"type": "text", "data": {"text": "hi"}}], False)
         assert ctx.calls[-1][1]["account"] == ACCOUNT
 
     async def test_a_media_send_carries_it(self):
         # This is the one that failed: the picture upload was addressed to a session that was not this account's.
         ctx = _Ctx(ACCOUNT)
-        await base.send_message(ctx, {"type": "private", "id": 2208948865},
+        await base.send_message(ctx, {"type": "private", "id": int(ACCOUNTS.other)},
                                 [{"type": "image", "data": {"file": "base64://x"}}], False)
         assert ctx.calls[-1][1]["account"] == ACCOUNT
 
     async def test_a_group_send_carries_it(self):
         ctx = _Ctx(ACCOUNT)
-        await base.send_message(ctx, {"type": "group", "id": 2169010946},
+        await base.send_message(ctx, {"type": "group", "id": ACCOUNTS.group},
                                 [{"type": "text", "data": {"text": "hi"}}], False)
         assert ctx.calls[-1][1]["account"] == ACCOUNT
 
     async def test_the_chat_target_is_not_overwritten(self):
         # The account says who executes; it must not be confused with the conversation.
         ctx = _Ctx(ACCOUNT)
-        await base.send_message(ctx, {"type": "private", "id": 2208948865},
+        await base.send_message(ctx, {"type": "private", "id": int(ACCOUNTS.other)},
                                 [{"type": "text", "data": {"text": "hi"}}], False)
         payload = ctx.calls[-1][1]
-        assert payload["chat"] == {"type": "private", "id": 2208948865}
+        assert payload["chat"] == {"type": "private", "id": int(ACCOUNTS.other)}
         assert payload["account"] == ACCOUNT
 
     async def test_a_payload_that_already_names_an_account_is_left_alone(self):
@@ -78,7 +78,7 @@ class TestEveryPayloadCarriesTheAccount:
 
     async def test_a_context_without_an_account_adds_nothing(self):
         ctx = _Ctx("")
-        await base.send_message(ctx, {"type": "group", "id": 2169010946},
+        await base.send_message(ctx, {"type": "group", "id": ACCOUNTS.group},
                                 [{"type": "text", "data": {"text": "hi"}}], False)
         assert "account" not in ctx.calls[-1][1]
 

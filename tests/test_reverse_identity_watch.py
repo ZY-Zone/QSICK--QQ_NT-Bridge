@@ -16,6 +16,8 @@ So these pin the two properties that keep it safe:
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import asyncio
 
 import pytest
@@ -44,10 +46,10 @@ def client(self_id: int) -> ReverseWebSocketClient:
 
 async def test_a_known_identity_never_closes_the_socket():
     """The common case: the account was known before the handshake. Nothing to fix, nothing to drop."""
-    c = client(3905548034)
+    c = client(int(ACCOUNTS.account))
     socket = FakeSocket()
     # Returns at once rather than watching -- there is nothing it could usefully do.
-    await asyncio.wait_for(c._reconnect_when_identity_known(socket, 3905548034), timeout=2)
+    await asyncio.wait_for(c._reconnect_when_identity_known(socket, int(ACCOUNTS.account)), timeout=2)
     assert socket.closed == 0
 
 
@@ -58,7 +60,7 @@ async def test_the_zero_to_uin_transition_closes_exactly_once():
     # Let one poll observe self_id == 0, then publish the account.
     await asyncio.sleep(1.2)
     assert socket.closed == 0, "账号还未知时不该断开"
-    c.runtime.self_id = 3905548034
+    c.runtime.self_id = int(ACCOUNTS.account)
     await asyncio.wait_for(task, timeout=3)
     assert socket.closed == 1, "应当断开一次以便重新握手"
 
@@ -68,9 +70,9 @@ async def test_it_does_not_keep_watching_after_the_identity_is_known():
 
     With several accounts the primary can move, and each close costs every in-flight action.
     """
-    c = client(3905548034)
+    c = client(int(ACCOUNTS.account))
     socket = FakeSocket()
-    await asyncio.wait_for(c._reconnect_when_identity_known(socket, 3905548034), timeout=2)
+    await asyncio.wait_for(c._reconnect_when_identity_known(socket, int(ACCOUNTS.account)), timeout=2)
     c.runtime.self_id = 111111
     await asyncio.sleep(1.2)
     c.runtime.self_id = 222222
@@ -79,6 +81,6 @@ async def test_it_does_not_keep_watching_after_the_identity_is_known():
 
 
 async def test_the_header_carries_the_account():
-    c = client(3905548034)
+    c = client(int(ACCOUNTS.account))
     headers = c._headers()
-    assert headers["X-Self-ID"] == "3905548034"
+    assert headers["X-Self-ID"] == ACCOUNTS.account

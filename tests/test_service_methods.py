@@ -23,6 +23,8 @@ whole client in one call.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import shutil
 import subprocess
@@ -45,7 +47,7 @@ requires_node = pytest.mark.skipif(NODE is None, reason="node is unavailable")
 
 
 class Ctx:
-    account = "3905548034"
+    account = ACCOUNTS.account
 
     def __init__(self, reply=None) -> None:
         self.seen: list[dict] = []

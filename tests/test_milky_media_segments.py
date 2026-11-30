@@ -6,6 +6,8 @@ saw no width, height, duration or file name, and `temp_url` (the spec name) was 
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -120,9 +122,9 @@ def test_measurements_survive_the_whole_event_conversion():
     from qsick.storage import MemoryStore
 
     mapper = EventMapper(RuntimeConfig(data_dir=str(ROOT / "temp" / "segments-test")),
-                         MemoryStore(), None, self_id=3905548034)
+                         MemoryStore(), None, self_id=int(ACCOUNTS.account))
     message = Message.from_payload({
-        "account": "3905548034", "message_id": "7712042647111528014", "seq": "249965",
+        "account": ACCOUNTS.account, "message_id": "7712042647111528014", "seq": "249965",
         "time": "1795599853", "chat": {"type": "group", "id": 1057604000},
         "sender": {"uin": "3889042293", "uid": "u_x", "nickname": "x", "card": "", "role": "member"},
         "elements": [

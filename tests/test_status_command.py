@@ -11,6 +11,8 @@ Three separate questions, tested separately because they fail differently:
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import sys
 from pathlib import Path
@@ -50,11 +52,11 @@ def test_the_command_word_is_what_the_operator_documented():
 
 def test_the_reply_is_the_five_agreed_lines():
     reply = status_command.build_reply(version="0.3.0", uptime="1小时 2分 3秒",
-                                       account="3905548034")
+                                       account=ACCOUNTS.account)
     assert reply.splitlines() == [
         "QSICK状态",
         "版本：0.3.0",
-        "账号：3905548034",
+        "账号：%s" % ACCOUNTS.account,
         "运行时间：1小时 2分 3秒",
         "欢迎访问http://www.sickcc.online/QSICK",
     ]
@@ -164,7 +166,7 @@ def _runtime_for(rows):
     return runtime
 
 
-def _event(uin, text, *, message_type="group", group_id=2169010946, user_id=1927676487):
+def _event(uin, text, *, message_type="group", group_id=ACCOUNTS.group, user_id=ACCOUNTS.peer):
     return {
         "post_type": "message", "message_type": message_type, "self_id": int(uin),
         "group_id": group_id, "user_id": user_id, "target_id": user_id,
@@ -195,34 +197,34 @@ async def respond(rows, event, *, fail=False):
 
 
 ROW_ON = {"tmp_id": "k3m9", "status_command": True,
-          "account": {"uin": "3905548034"}, "running": True, "logged_in": True}
+          "account": {"uin": ACCOUNTS.account}, "running": True, "logged_in": True}
 ROW_OFF = {"tmp_id": "w7p2", "status_command": False,
-           "account": {"uin": "3905548034"}, "running": True, "logged_in": True}
+           "account": {"uin": ACCOUNTS.account}, "running": True, "logged_in": True}
 
 
 async def test_a_group_message_gets_a_group_reply_from_that_account():
-    answered, calls = await respond([ROW_ON], _event(3905548034, "#QS"))
+    answered, calls = await respond([ROW_ON], _event(int(ACCOUNTS.account), "#QS"))
     assert answered is True
     assert len(calls) == 1
     action, params = calls[0]
     assert action == "send_group_msg"
-    assert params["group_id"] == 2169010946
+    assert params["group_id"] == ACCOUNTS.group
     # The reply is sent by the account that received the command, not by whichever session is first.
-    assert params["account"] == "3905548034"
+    assert params["account"] == ACCOUNTS.account
     assert params["message"].startswith("QSICK状态")
 
 
 async def test_a_private_message_gets_a_private_reply():
-    answered, calls = await respond([ROW_ON], _event(3905548034, "#QS", message_type="private"))
+    answered, calls = await respond([ROW_ON], _event(int(ACCOUNTS.account), "#QS", message_type="private"))
     assert answered is True
     action, params = calls[0]
     assert action == "send_private_msg"
-    assert params["user_id"] == 1927676487
+    assert params["user_id"] == ACCOUNTS.peer
 
 
 async def test_a_session_with_the_switch_off_stays_silent():
     """The whole point of a per-session switch: this account must not answer."""
-    answered, calls = await respond([ROW_OFF], _event(3905548034, "#QS"))
+    answered, calls = await respond([ROW_OFF], _event(int(ACCOUNTS.account), "#QS"))
     assert answered is False
     assert calls == []
 
@@ -235,22 +237,22 @@ async def test_an_account_with_no_session_at_all_stays_silent():
 
 async def test_a_session_that_is_switched_on_but_not_logged_in_contributes_nothing():
     row = dict(ROW_ON, logged_in=False, account={})
-    answered, calls = await respond([row], _event(3905548034, "#QS"))
+    answered, calls = await respond([row], _event(int(ACCOUNTS.account), "#QS"))
     assert answered is False
     assert calls == []
 
 
 async def test_ordinary_text_does_not_trigger_a_reply():
     for text in ("你好", "#QS你好", "QSICK状态"):
-        answered, calls = await respond([ROW_ON], _event(3905548034, text))
+        answered, calls = await respond([ROW_ON], _event(int(ACCOUNTS.account), text))
         assert answered is False, text
         assert calls == []
 
 
 async def test_a_non_text_segment_does_not_count_as_the_command():
     """`@bot #QS` is someone talking to the bot, not asking it for its status."""
-    event = _event(3905548034, "")
-    event["message"] = [{"type": "at", "data": {"qq": "3905548034"}},
+    event = _event(int(ACCOUNTS.account), "")
+    event["message"] = [{"type": "at", "data": {"qq": ACCOUNTS.account}},
                         {"type": "text", "data": {"text": " #QS"}}]
     answered, calls = await respond([ROW_ON], event)
     assert answered is False
@@ -259,7 +261,7 @@ async def test_a_non_text_segment_does_not_count_as_the_command():
 
 async def test_a_sent_message_is_not_a_command():
     """The reply itself is a message this account sends; answering it would be an echo loop."""
-    event = _event(3905548034, "#QS")
+    event = _event(int(ACCOUNTS.account), "#QS")
     event["post_type"] = "message_sent"
     answered, calls = await respond([ROW_ON], event)
     assert answered is False
@@ -268,7 +270,7 @@ async def test_a_sent_message_is_not_a_command():
 
 async def test_a_failing_send_is_swallowed():
     """A status reply must never disturb the event flow, so the failure is logged and dropped."""
-    answered, calls = await respond([ROW_ON], _event(3905548034, "#QS"), fail=True)
+    answered, calls = await respond([ROW_ON], _event(int(ACCOUNTS.account), "#QS"), fail=True)
     assert answered is True
     assert len(calls) == 1
 
@@ -286,7 +288,7 @@ def test_the_segment_predicate_requires_every_segment_to_be_text():
     ])
     # Any non-text segment disqualifies the message.
     assert not is_status_command_segments([
-        {"type": "at", "data": {"qq": "3905548034"}},
+        {"type": "at", "data": {"qq": ACCOUNTS.account}},
         {"type": "text", "data": {"text": " #QS"}},
     ])
     assert not is_status_command_segments([{"type": "image", "data": {"file": "x"}}])

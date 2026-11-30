@@ -11,6 +11,8 @@ reports the answer, or the complaint, without inventing either.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import shutil
 import subprocess
@@ -42,7 +44,7 @@ def run_js(script: str) -> str:
 
 
 class Ctx:
-    account = "3905548034"
+    account = ACCOUNTS.account
 
     def __init__(self, reply=None) -> None:
         self.seen: list[dict] = []
@@ -60,9 +62,9 @@ async def test_the_arguments_are_forwarded_untouched():
     ctx = Ctx({"service": "Group", "method": "setGroupRemark", "arg_count": 2, "returned": "object",
                "result": {"result": 0}})
     result = await ServiceCallAction().run(
-        ctx, service="Group", method="setGroupRemark", args=[2169010946, "x"])
+        ctx, service="Group", method="setGroupRemark", args=[ACCOUNTS.group, "x"])
     assert ctx.seen[0]["op"] == "service.call"
-    assert ctx.seen[0]["args"] == [2169010946, "x"]
+    assert ctx.seen[0]["args"] == [ACCOUNTS.group, "x"]
     assert result["result"] == {"result": 0}
 
 
@@ -107,7 +109,7 @@ async def test_too_many_arguments_are_refused():
 
 @requires_node
 def test_it_calls_the_method_on_the_named_service():
-    script = """
+    script = ("""
 const { createActionDispatcher } = require(MODULE);
 (async () => {
   const calls = [];
@@ -122,13 +124,13 @@ const { createActionDispatcher } = require(MODULE);
     getSession: () => session, getIdentity: () => ({uin: '1'}),
   });
   const out = await dispatcher.execute('service.call', {
-    service: 'Group', method: 'setIdentityTitleInfo', args: [2169010946, 3905548034, '头衔'],
+    service: 'Group', method: 'setIdentityTitleInfo', args: [%s, %s, '头衔'],
   });
   console.log(JSON.stringify({out, calls}));
 })().catch(error => {console.error(error); process.exitCode = 1;});
-""".replace("MODULE", json.dumps(str(MODULE)))
+""" % (ACCOUNTS.group_text, ACCOUNTS.account)).replace("MODULE", json.dumps(str(MODULE)))
     result = json.loads(run_js(script))
-    assert result["calls"] == [[2169010946, 3905548034, "头衔"]]
+    assert result["calls"] == [[ACCOUNTS.group, int(ACCOUNTS.account), "头衔"]]
     assert result["out"]["result"] == {"result": 0, "title": "头衔"}
     assert result["out"]["arg_count"] == 3
 

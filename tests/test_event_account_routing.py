@@ -1,10 +1,12 @@
 """事件按账号分流。
 
-实测暴露的现象：绑到 3905548034 的 3098 端口同时吐出了 2208948865 的群消息，`self_id` 跟着
+实测暴露的现象：绑到 390***8034 的 3098 端口同时吐出了 220***8865 的群消息，`self_id` 跟着
 事件来源跳。反向 WS 早就有这条判断，正向 EventHub 没有——两份实现各自演化就会这样。
 """
 
 from __future__ import annotations
+
+from identities import ACCOUNTS
 
 import asyncio
 import pathlib
@@ -24,19 +26,19 @@ for entry in (str(ROOT), str(ROOT / "protocols")):
 def test_delivers_matches_the_same_account():
     from qsick.onebot.routing import delivers
 
-    assert delivers("3905548034", "3905548034") is True
+    assert delivers(ACCOUNTS.account, ACCOUNTS.account) is True
 
 
 def test_delivers_rejects_another_account():
-    """这就是实测里那条串号：连接绑 3905548034，事件属于 2208948865。"""
+    """这就是实测里那条串号：连接绑 390***8034，事件属于 220***8865。"""
     from qsick.onebot.routing import delivers
 
-    assert delivers("3905548034", "2208948865") is False
+    assert delivers(ACCOUNTS.account, ACCOUNTS.other) is False
 
 
 @pytest.mark.parametrize("owner,wanted", [
-    ("", "3905548034"),          # 连接没绑定账号：老配置或单账号，放行
-    ("3905548034", ""),          # 事件没有 self_id：无从判断，放行
+    ("", ACCOUNTS.account),          # 连接没绑定账号：老配置或单账号，放行
+    (ACCOUNTS.account, ""),          # 事件没有 self_id：无从判断，放行
     ("", ""),
 ])
 def test_delivers_lets_unknown_through(owner, wanted):
@@ -52,8 +54,8 @@ def test_delivers_lets_unknown_through(owner, wanted):
 def test_event_account_reads_self_id():
     from qsick.onebot.routing import event_account
 
-    assert event_account({"self_id": 2208948865}) == "2208948865"
-    assert event_account({"self_id": "3905548034"}) == "3905548034"
+    assert event_account({"self_id": int(ACCOUNTS.other)}) == ACCOUNTS.other
+    assert event_account({"self_id": ACCOUNTS.account}) == ACCOUNTS.account
     assert event_account({}) == ""
     assert event_account({"self_id": None}) == ""
 
@@ -63,10 +65,10 @@ def test_owner_of_prefers_account_then_instance():
     from qsick.onebot.routing import owner_of
 
     assert owner_of(Connection(key="k", kind="sse", protocol="onebotv11",
-                               account="3905548034")) == "3905548034"
+                               account=ACCOUNTS.account)) == ACCOUNTS.account
     # 历史配置可能只填了 instance。
     assert owner_of(Connection(key="k", kind="sse", protocol="onebotv11",
-                               instance="2208948865")) == "2208948865"
+                               instance=ACCOUNTS.other)) == ACCOUNTS.other
     assert owner_of(Connection(key="k", kind="sse", protocol="onebotv11")) == ""
 
 
@@ -103,11 +105,11 @@ def test_forward_broadcast_skips_other_accounts():
     """实测复现：一个端点只该收到自己账号的事件。"""
     from qsick.onebot.pipeline import Connection
 
-    mine = Connection(key="a", kind="sse", protocol="onebotv11", account="3905548034")
-    other = Connection(key="b", kind="sse", protocol="onebotv11", account="2208948865")
+    mine = Connection(key="a", kind="sse", protocol="onebotv11", account=ACCOUNTS.account)
+    other = Connection(key="b", kind="sse", protocol="onebotv11", account=ACCOUNTS.other)
     hub, (mine_q, other_q) = _hub_with([mine, other])
 
-    asyncio.run(hub.broadcast({"post_type": "message", "self_id": 3905548034,
+    asyncio.run(hub.broadcast({"post_type": "message", "self_id": int(ACCOUNTS.account),
                                "message_type": "group", "group_id": 1}))
     assert mine_q.items, "本账号的事件应当送到"
     assert not other_q.items, "另一个账号的连接不该收到"
@@ -120,7 +122,7 @@ def test_forward_broadcast_still_works_for_an_unbound_connection():
     loose = Connection(key="a", kind="sse", protocol="onebotv11")
     hub, (queue,) = _hub_with([loose])
 
-    asyncio.run(hub.broadcast({"post_type": "message", "self_id": 2208948865}))
+    asyncio.run(hub.broadcast({"post_type": "message", "self_id": int(ACCOUNTS.other)}))
     assert queue.items
 
 
@@ -202,16 +204,16 @@ def test_status_lists_every_account():
 
 # --------------------------------------------------- report_self_message 正向生效
 
-def _self_sent_event(account: str = "3905548034") -> dict:
+def _self_sent_event(account: str = ACCOUNTS.account) -> dict:
     """本账号发给群里的消息——`report_self_message` 管的就是这一类。"""
     return {"post_type": "message_sent", "message_type": "group", "self_id": int(account),
-            "group_id": 2169010946, "user_id": int(account)}
+            "group_id": ACCOUNTS.group, "user_id": int(account)}
 
 
-def _incoming_event(account: str = "3905548034") -> dict:
+def _incoming_event(account: str = ACCOUNTS.account) -> dict:
     """别人发到群里的消息：即使 `user_id` 与账号不同，也不该被这个开关影响。"""
     return {"post_type": "message", "message_type": "group", "self_id": int(account),
-            "group_id": 2169010946, "user_id": 2208948865}
+            "group_id": ACCOUNTS.group, "user_id": int(ACCOUNTS.other)}
 
 
 def test_report_self_off_hides_own_outgoing_on_the_forward_path():
@@ -220,7 +222,7 @@ def test_report_self_off_hides_own_outgoing_on_the_forward_path():
     from qsick.onebot.routing import delivers_event
 
     quiet = Connection(key="a", kind="sse", protocol="onebotv11",
-                       account="3905548034", report_self=False)
+                       account=ACCOUNTS.account, report_self=False)
     assert delivers_event(quiet, _self_sent_event()) is False
 
 
@@ -230,7 +232,7 @@ def test_report_self_off_still_delivers_other_peoples_messages():
     from qsick.onebot.routing import delivers_event
 
     quiet = Connection(key="a", kind="sse", protocol="onebotv11",
-                       account="3905548034", report_self=False)
+                       account=ACCOUNTS.account, report_self=False)
     assert delivers_event(quiet, _incoming_event()) is True
 
 
@@ -239,7 +241,7 @@ def test_report_self_on_keeps_own_outgoing():
     from qsick.onebot.routing import delivers_event
 
     chatty = Connection(key="a", kind="sse", protocol="onebotv11",
-                        account="3905548034", report_self=True)
+                        account=ACCOUNTS.account, report_self=True)
     assert delivers_event(chatty, _self_sent_event()) is True
 
 
@@ -249,14 +251,14 @@ def test_a_private_chat_with_yourself_is_not_hidden():
 
     assert is_self_sent_to_others({
         "post_type": "message_sent", "message_type": "private",
-        "self_id": 3905548034, "user_id": 3905548034, "target_id": "3905548034"}) is False
+        "self_id": int(ACCOUNTS.account), "user_id": int(ACCOUNTS.account), "target_id": ACCOUNTS.account}) is False
 
 
 def test_the_forward_broadcast_honours_the_switch():
     from qsick.onebot.pipeline import Connection
 
     quiet = Connection(key="a", kind="sse", protocol="onebotv11",
-                       account="3905548034", report_self=False)
+                       account=ACCOUNTS.account, report_self=False)
     hub, (queue,) = _hub_with([quiet])
 
     asyncio.run(hub.broadcast(_self_sent_event()))
@@ -274,10 +276,10 @@ def test_the_listener_carries_report_self_from_its_profile(tmp_path):
     config = RuntimeConfig(data_dir=str(tmp_path))
     network_profiles.save(config, [
         {"id": "p1", "kind": "http", "name": "v11", "protocol": "onebotv11",
-         "instance": "3905548034", "enabled": True, "host": "127.0.0.1", "port": 3098,
+         "instance": ACCOUNTS.account, "enabled": True, "host": "127.0.0.1", "port": 3098,
          "path": "/", "token": "", "report_self_message": True},
         {"id": "p2", "kind": "http", "name": "quiet", "protocol": "onebotv11",
-         "instance": "3905548034", "enabled": True, "host": "127.0.0.1", "port": 3099,
+         "instance": ACCOUNTS.account, "enabled": True, "host": "127.0.0.1", "port": 3099,
          "path": "/", "token": "", "report_self_message": False},
     ])
     listeners, _ = network_profiles.derive_listeners(config, network_profiles.load(config))

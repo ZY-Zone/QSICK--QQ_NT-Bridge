@@ -7,6 +7,8 @@ prefix -- which is what makes "no `/ONEBOTV11`, no `/MILKY`" coherent.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -23,7 +25,7 @@ from qsick.network_profiles import derive_listeners, join_path, normalize_path  
 
 def profile(kind, path, *, port, host="127.0.0.1", protocol="onebotv11", enabled=True, **extra):
     item = {"id": f"{kind}-{port}-{path}", "kind": kind, "protocol": protocol,
-            "instance": "3905548034", "host": host, "port": port, "path": path,
+            "instance": ACCOUNTS.account, "host": host, "port": port, "path": path,
             "enabled": enabled, "token": ""}
     item.update(extra)
     return item

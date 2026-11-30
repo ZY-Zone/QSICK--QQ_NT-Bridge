@@ -20,6 +20,8 @@ These tests pin the halves that can regress silently:
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import asyncio
 import json
 from pathlib import Path
@@ -144,7 +146,7 @@ async def test_poll_attributes_messages_to_the_account(tmp_path: Path):
     from qsick.runtime import Runtime
 
     root = tmp_path / "headlessClient"
-    append_events(root, {"type": "message", "uin": "3905548034", "protocol": PROTOCOL_MESSAGE})
+    append_events(root, {"type": "message", "uin": ACCOUNTS.account, "protocol": PROTOCOL_MESSAGE})
 
     pushed: list[dict] = []
     runtime = Runtime.__new__(Runtime)          # only the poller is under test
@@ -166,7 +168,7 @@ async def test_poll_attributes_messages_to_the_account(tmp_path: Path):
     await asyncio.wait_for(task, timeout=3)
 
     assert pushed, "消息没有被推送"
-    assert pushed[0]["instance"] == "3905548034"
+    assert pushed[0]["instance"] == ACCOUNTS.account
     assert pushed[0]["kind"] == "message"
     assert pushed[0]["payload"]["message_id"] == 42
 

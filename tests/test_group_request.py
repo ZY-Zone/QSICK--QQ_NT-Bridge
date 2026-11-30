@@ -7,7 +7,7 @@ Three defects are pinned here, all measured rather than imagined:
    `oidb_call`: the action was listed as implemented and did nothing.
 
 2. The `request` event for a join application carried `user_id: 0`. Measured in the operator's own
-   consumer log: `[3905548034 <= 2169010946, 0]`. The applicant is identified by *uid* in the frame,
+   consumer log: `[390***8034 <= 216***0946, 0]`. The applicant is identified by *uid* in the frame,
    and a stranger applying to join has never appeared in our traffic, so the uid->uin table cannot
    answer — writing 0 there invented a user.
 
@@ -15,6 +15,8 @@ Three defects are pinned here, all measured rather than imagined:
    the OLPush frame at all; it only comes from the notification list.
 """
 from __future__ import annotations
+
+from identities import ACCOUNTS
 
 import sys
 from pathlib import Path
@@ -35,7 +37,7 @@ MODULE = ROOT / "src" / "qsick" / "headless_actions.cjs"
 
 
 class Ctx:
-    account = "3905548034"
+    account = ACCOUNTS.account
 
     def __init__(self, reply=None) -> None:
         self.seen: list[tuple[str, dict]] = []
@@ -51,7 +53,7 @@ class Ctx:
 
 async def test_the_notice_list_reports_flag_and_uid():
     ctx = Ctx({"doubt": False, "count": 1, "notifies": [{
-        "flag": "7786745039323557773", "type": 7, "status": 1, "group_id": 2169010946,
+        "flag": "7786745039323557773", "type": 7, "status": 1, "group_id": ACCOUNTS.group,
         "group_name": "test", "user_id_uid": "u_abc", "nickname": "申请人",
         "comment": "我填的验证信息",
     }]})
@@ -86,12 +88,12 @@ async def test_it_calls_the_new_op():
 async def test_approving_passes_the_flag_and_the_agree_code():
     ctx = Ctx({"seq": "7786745039323557773", "action": "agree", "result": None})
     result = await SetGroupAddRequestAction().run(
-        ctx, flag="7786745039323557773", approve=True, sub_type="add", group_id=2169010946)
+        ctx, flag="7786745039323557773", approve=True, sub_type="add", group_id=ACCOUNTS.group)
     op, payload = ctx.seen[0]
     assert op == "group.request.operate"
     assert payload["seq"] == "7786745039323557773"
     assert payload["action"] == "agree"
-    assert payload["group_code"] == "2169010946"
+    assert payload["group_code"] == ACCOUNTS.group_text
     assert result["action"] == "agree"
 
 
@@ -167,8 +169,8 @@ def test_an_unresolvable_applicant_omits_the_number_and_keeps_the_uid():
     """
     from qsick.olpush import PushEventMapper
 
-    mapper = PushEventMapper(lambda _uid: "", self_uin="3905548034")
-    event = mapper._group_request(2169010946, "u_stranger", "我填的验证信息")
+    mapper = PushEventMapper(lambda _uid: "", self_uin=ACCOUNTS.account)
+    event = mapper._group_request(ACCOUNTS.group, "u_stranger", "我填的验证信息")
     assert event is not None
     assert "user_id" not in event, "an unresolved applicant must not be reported as user 0"
     assert event["user_id_uid"] == "u_stranger"
@@ -179,10 +181,10 @@ def test_an_unresolvable_applicant_omits_the_number_and_keeps_the_uid():
 def test_a_resolvable_applicant_still_gets_a_number():
     from qsick.olpush import PushEventMapper
 
-    mapper = PushEventMapper(lambda uid: "1927676487" if uid == "u_known" else "",
-                             self_uin="3905548034")
-    event = mapper._group_request(2169010946, "u_known", "")
-    assert event["user_id"] == 1927676487
+    mapper = PushEventMapper(lambda uid: ACCOUNTS.peer_text if uid == "u_known" else "",
+                             self_uin=ACCOUNTS.account)
+    event = mapper._group_request(ACCOUNTS.group, "u_known", "")
+    assert event["user_id"] == ACCOUNTS.peer
     assert event["user_id_uid"] == "u_known"
 
 

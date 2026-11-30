@@ -1,6 +1,6 @@
 """Survey what the client's own service objects expose, for the four missing capabilities.
 
-    python tools/survey_service_methods.py --port 5754 --account 3905548034
+    python tools/survey_service_methods.py --account <uin>
 
 Runs one call per keyword rather than one per service: each `service.methods` call with
 `service="*"` walks every `getXxxService` on the session, so the cost is in the number of keywords,

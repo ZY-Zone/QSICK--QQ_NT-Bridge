@@ -11,6 +11,8 @@ to the transfer where it is far harder to see.
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import json
 import shutil
 import subprocess
@@ -45,9 +47,9 @@ def run_js(script: str, timeout: int = 25) -> str:
 @requires_node
 def test_the_probe_builds_the_documented_envelope():
     """Command 0xE37, sub 800, and the body one level down -- the group path taught that lesson."""
-    script = """
+    script = ("""
 const m = require(MODULE);
-const env = m.encodeEnvelope(m.encodeBody({peerUin: 1927676487, fileUuid: 'uuid-1', fileHash: 'abc'}));
+const env = m.encodeEnvelope(m.encodeBody({peerUin: %s, fileUuid: 'uuid-1', fileHash: 'abc'}));
 // 1: command (0xE37), 2: subCommand (800), 4: body, 12: reserved
 console.log(JSON.stringify({
   command: m.CMD_NUMBER,
@@ -56,7 +58,7 @@ console.log(JSON.stringify({
   hex: env.toString('hex'),
   fields: m.describe(env).map(f => ({field: f.field, wire: f.wire, value: f.value, length: f.length})),
 }));
-""".replace("MODULE", json.dumps(str(PRIVATE_MODULE)))
+""" % ACCOUNTS.peer_text).replace("MODULE", json.dumps(str(PRIVATE_MODULE)))
     result = json.loads(run_js(script))
     assert result["command"] == 0xE37
     assert result["sub"] == 800
@@ -234,7 +236,7 @@ async def test_upload_private_file_accepts_file_uri_as_the_spec_says():
     seen: list[dict] = []
 
     class Ctx:
-        account = "3905548034"
+        account = ACCOUNTS.account
 
         async def call(self, op, params, label="", **kwargs):
             seen.append(dict(params))
@@ -242,12 +244,12 @@ async def test_upload_private_file_accepts_file_uri_as_the_spec_says():
 
     blob = base64.b64encode(b"hello").decode()
     result = await UploadPrivateFileAction().run(
-        Ctx(), user_id=1927676487, file_uri="base64://" + blob, file_name="a.txt")
+        Ctx(), user_id=ACCOUNTS.peer, file_uri="base64://" + blob, file_name="a.txt")
     assert seen, "the payload was never called"
     # The URI was resolved into a real path, and the raw URI was dropped.
     assert seen[0].get("file_path", "").endswith(".tmp") or seen[0].get("file_path")
     assert "file_uri" not in seen[0]
-    assert seen[0]["user_id"] == 1927676487
+    assert seen[0]["user_id"] == ACCOUNTS.peer
     assert result["file_id"] == "/x"
 
 
@@ -260,7 +262,7 @@ async def test_a_bare_path_is_left_to_the_host_when_unreadable():
     seen: list[dict] = []
 
     class Ctx:
-        account = "3905548034"
+        account = ACCOUNTS.account
 
         async def call(self, op, params, label="", **kwargs):
             seen.append(dict(params))

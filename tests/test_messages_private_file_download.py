@@ -10,6 +10,8 @@ which action was asked for and what came back, which is where the wiring bugs li
 """
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import sys
 from pathlib import Path
 
@@ -47,14 +49,14 @@ from types import SimpleNamespace  # noqa: E402  (kept below the fixture for rea
 def private_file_message(Message, *, element_id="7712464421138058", message_id=7712464421138059):
     return Message.from_payload({
         "message_id": message_id, "time": 1,
-        "chat": {"type": "private", "id": 2208948865},
+        "chat": {"type": "private", "id": int(ACCOUNTS.other)},
         "elements": [{"type": "file", "data": {
             "file": "81e2a983f95b09df4de35ea1c783c368_6a380262",
             "file_name": "c2c-inbound.txt", "file_size": "264",
             "element_id": element_id,
         }}],
-        "sender": {"uin": 2208948865, "nickname": "星辰宿念"},
-        "account": "3905548034",
+        "sender": {"uin": int(ACCOUNTS.other), "nickname": "星辰宿念"},
+        "account": ACCOUNTS.account,
     })
 
 
@@ -79,7 +81,7 @@ def test_a_private_file_is_downloaded_rather_than_refused(webui, tmp_path):
     params = asked[0][1]
     # The element id comes from the cached element -- that is the whole point of keeping it.
     assert params["element_id"] == "7712464421138058"
-    assert params["user_id"] == 2208948865
+    assert params["user_id"] == int(ACCOUNTS.other)
     assert response.headers["location"].startswith("/downloads/")
 
 

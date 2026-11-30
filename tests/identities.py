@@ -40,6 +40,10 @@ class Accounts:
         return str(self.group)
 
     @property
+    def peer_text(self) -> str:
+        return str(self.peer)
+
+    @property
     def member_group_text(self) -> str:
         return str(self.member_group)
 

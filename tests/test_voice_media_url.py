@@ -13,6 +13,8 @@ urlPath, rKeyParam}` 三段拼成地址；取它的是 `MediaResolver.url_for`�
 
 from __future__ import annotations
 
+from identities import ACCOUNTS
+
 import pathlib
 import re
 import sys
@@ -234,12 +236,12 @@ def test_the_payload_request_carries_the_account_end_to_end():
     recorder = Recorder()
     resolver = MediaResolver(recorder, NoRkey())
     element = Element(type="record", data={"file": "UUID", "name": "a.amr"})
-    asyncio.run(resolver.url_for(element, scope="group", account="3905548034",
-                                 peer=2169010946))
+    asyncio.run(resolver.url_for(element, scope="group", account=ACCOUNTS.account,
+                                 peer=ACCOUNTS.group))
     op, params = recorder.calls[0]
     assert op == "media.url"
-    assert params["account"] == "3905548034"
-    assert params["group_id"] == 2169010946
+    assert params["account"] == ACCOUNTS.account
+    assert params["group_id"] == ACCOUNTS.group
     assert params["kind"] == "record"
 
 
@@ -281,7 +283,7 @@ def test_an_image_is_signed_locally_instead_of_asking_the_payload():
     element = Element(type="image", data={
         "file_id": "FID",
         "url": "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=OLD"})
-    url = asyncio.run(resolver.url_for(element, scope="group", account="3905548034"))
+    url = asyncio.run(resolver.url_for(element, scope="group", account=ACCOUNTS.account))
     assert url == "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=FRESH"
     assert rkey.scopes == ["group"]
 
@@ -298,7 +300,7 @@ def test_a_private_image_signs_with_the_private_key_even_inside_a_group():
     element = Element(type="image", data={
         "file_id": "FID",
         "url": "https://gchat.qpic.cn/download?appid=1406&fileid=FID&rkey=OLD"})
-    url = asyncio.run(resolver.url_for(element, scope="group", account="3905548034"))
+    url = asyncio.run(resolver.url_for(element, scope="group", account=ACCOUNTS.account))
     assert "appid=1406" in url
     assert rkey.scopes == ["private"], "该按地址里的 appid 选 rkey，不是按消息所在会话"
 
@@ -365,12 +367,12 @@ def test_a_group_file_gets_its_download_url():
     element = Element(type="file", data={"file_id": "/62bf9517-e946", "file_size": 2738187,
                                          "file_name": "filament-web.zip"})
     url = asyncio.run(resolver.url_for(element, scope="group", peer=1057604000,
-                                       account="3905548034"))
+                                       account=ACCOUNTS.account))
     assert url == "https://gzc-download.ftn.qq.com/x/?fname=a.zip"
     [(op, params)] = transport.calls
     assert op == "group.file.download"
     assert params == {"group_id": 1057604000, "file_id": "/62bf9517-e946",
-                      "file_name": "filament-web.zip", "account": "3905548034"}
+                      "file_name": "filament-web.zip", "account": ACCOUNTS.account}
 
 
 def test_a_private_file_asks_the_private_command_with_its_10m_md5():
@@ -390,14 +392,14 @@ def test_a_private_file_asks_the_private_command_with_its_10m_md5():
     element = Element(type="file", data={
         "file_id": "81e2a983f95b09df_x", "file_size": 2315046, "file_name": "a.png",
         "file_10m_md5": "fd04ad4f415f1d0a33745eee238f83ad"})
-    url = asyncio.run(resolver.url_for(element, scope="private", peer=2208948865,
-                                       account="3905548034"))
+    url = asyncio.run(resolver.url_for(element, scope="private", peer=int(ACCOUNTS.other),
+                                       account=ACCOUNTS.account))
     assert url.startswith("http://1.2.3.4:8080/ftn_handler/")
     [(op, params)] = transport.calls
     assert op == "private.file.download_url"
-    assert params == {"user_id": 2208948865, "file_id": "81e2a983f95b09df_x",
+    assert params == {"user_id": int(ACCOUNTS.other), "file_id": "81e2a983f95b09df_x",
                       "file_hash": "fd04ad4f415f1d0a33745eee238f83ad",
-                      "account": "3905548034"}
+                      "account": ACCOUNTS.account}
 
 
 def test_a_private_file_falls_back_to_plain_md5_when_that_is_all_there_is():
