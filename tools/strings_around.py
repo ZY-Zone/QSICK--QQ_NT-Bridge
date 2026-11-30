@@ -6,17 +6,33 @@ nearby. This prints those neighbours, which is cheaper and far more reliable tha
 at a time over the wire.
 
     python tools/strings_around.py setIdentityTitleInfo
+
+The module is located automatically under `headlessClient/Pipe/versions/*/` or
+`runtime/versions/*/`; pass `--wrapper` (or set `QSICK_WRAPPER`) to point at another copy.
 """
 
 from __future__ import annotations
 
+import argparse
+import os
 import re
-import sys
 from pathlib import Path
 
-WRAPPER = Path(r"D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\wrapper.node")
+ROOT = Path(__file__).resolve().parents[1]
 MIN_LEN = 4
 WINDOW = 2400
+
+
+def find_wrapper() -> Path | None:
+    """The newest `wrapper.node` under the client copies this checkout knows about."""
+    override = os.environ.get("QSICK_WRAPPER", "").strip()
+    if override:
+        return Path(override)
+    for base in (ROOT / "headlessClient" / "Pipe", ROOT / "runtime", ROOT / "headlessClient"):
+        found = sorted(base.glob("versions/*/resources/app/wrapper.node"))
+        if found:
+            return found[-1]
+    return None
 
 
 def printable(blob: bytes) -> list[str]:
@@ -26,11 +42,20 @@ def printable(blob: bytes) -> list[str]:
 
 
 def main() -> int:
-    needle = sys.argv[1] if len(sys.argv) > 1 else "setIdentityTitleInfo"
-    data = WRAPPER.read_bytes()
-    pattern = needle.encode()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("needle", nargs="?", default="setIdentityTitleInfo",
+                        help="method or field name to look for")
+    parser.add_argument("--wrapper", default="", help="path to wrapper.node (auto-detected when omitted)")
+    args = parser.parse_args()
+
+    wrapper = Path(args.wrapper) if args.wrapper else find_wrapper()
+    if wrapper is None or not wrapper.is_file():
+        parser.error("找不到 wrapper.node：用 --wrapper 指定，或设置 QSICK_WRAPPER")
+
+    data = wrapper.read_bytes()
+    pattern = args.needle.encode()
     positions = [match.start() for match in re.finditer(re.escape(pattern), data)]
-    print(f"{needle}: {len(positions)} 处，文件 {len(data) / 1024 / 1024:.1f} MB")
+    print(f"{args.needle}: {len(positions)} 处，文件 {len(data) / 1024 / 1024:.1f} MB（{wrapper}）")
     for index, position in enumerate(positions[:6], 1):
         start = max(0, position - WINDOW)
         end = min(len(data), position + WINDOW)

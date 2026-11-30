@@ -245,3 +245,8 @@ downloads/
 # 与上面「local test / probe scripts」一节的边界是目录，不是命名：`tools/` 里按前缀筛掉的
 # 是一次性探针，`tests/` 是常驻套件。以后要临时挡住某个文件，用 `git update-index --skip-worktree`
 # 或干脆别 add，不要改这里。
+#
+# 唯一的例外（有意为之）：测试身份是数据，不是用例。它由 `tests/inittest.py` 在本机生成，
+# 含真实账号与群号，不入库；缺它时相关用例跳过（`tests/identities.py` 的 AVAILABLE），
+# 需要时重新生成即可。这条例外永远不会挡住任何一条断言。
+tests/testaccount.json

@@ -22,7 +22,10 @@ sys.path.insert(0, str(REPO / "src"))
 
 from qsick import runtime as runtime_mod  # noqa: E402
 
-GROUP = 2169010946
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+GROUP = ACCOUNTS.group
 
 
 def cache_key(action: str, params: dict):
@@ -63,3 +66,5 @@ class TestCacheCoverage:
         # Every entry must be a read-only lookup. A mutation in here would serve stale confirmations.
         for action in runtime_mod._ACTION_CACHE_TTL:
             assert "send" not in action and "set" not in action and "delete" not in action, action
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

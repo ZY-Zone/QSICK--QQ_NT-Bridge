@@ -25,7 +25,10 @@ sys.path.insert(0, str(REPO / "src"))
 from qsick.onebot.actions.base import PayloadAction  # noqa: E402
 from qsick.onebot.registry import ActionRegistry, ActionSpec  # noqa: E402
 
-GROUP = 2169010946
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+GROUP = ACCOUNTS.group
 
 
 class Recorder:
@@ -160,3 +163,5 @@ def test_context_without_protocol_defaults_to_onebot() -> None:
     assert transport.calls
     received = transport.calls[-1][1]
     assert received["folder_id"] == "/from"
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

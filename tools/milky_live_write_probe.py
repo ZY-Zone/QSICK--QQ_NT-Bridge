@@ -5,8 +5,9 @@ the call was accepted -- it does not prove the group was renamed or the member w
 Steps that change shared state are reverted in place; anything that cannot be reverted is
 left to a separate, explicitly requested run.
 
-    python tools/milky_live_write_probe.py --port 5755 --account 3905548034 \
-        --group 2169010946 --peer 1927676487 --stage l2
+    python tools/milky_live_write_probe.py --account <uin> --group <群号> --peer <好友号> --stage l2
+
+The identity flags may also come from the environment (see `tools/_probe_identity.py`).
 
 Stages: `l2` (messages), `l3` (group settings and files), `l4` (kick and quit -- separate on
 purpose, see docs). Evidence goes to `milky实现/实测/<timestamp>/writes/`.
@@ -20,6 +21,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from _probe_identity import number, require, text
 
 #: Listener base path; Milky appends `/api/{api}` to it. Set from `--base`.
 MILKY_BASE = "/"
@@ -282,19 +285,23 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=5755)
     parser.add_argument("--base", default="/",
                         help="listener base path (the profile's 路径); Milky appends /api/{api}")
-    parser.add_argument("--account", default="3905548034")
-    parser.add_argument("--group", type=int, default=2169010946, help="group this account owns")
-    parser.add_argument("--peer", type=int, default=1927676487)
+    parser.add_argument("--account", default=text("QSICK_TEST_ACCOUNT"))
+    parser.add_argument("--group", type=int, default=number("QSICK_TEST_GROUP"),
+                        help="group this account owns")
+    parser.add_argument("--peer", type=int, default=number("QSICK_TEST_PEER"))
     parser.add_argument("--stage", default="l2", choices=("l2", "l3", "l4"))
     parser.add_argument("--segments", default="milky", choices=("milky", "v11"),
                         help="outgoing segment shape; use v11 only against a server that predates the fix")
     parser.add_argument("--out", default="")
     args = parser.parse_args()
+    require(parser, args.account, "--account", "QSICK_TEST_ACCOUNT")
+    require(parser, args.group, "--group", "QSICK_TEST_GROUP")
+    require(parser, args.peer, "--peer", "QSICK_TEST_PEER")
     global MILKY_BASE
     MILKY_BASE = args.base or "/"
 
     stamp = time.strftime("%Y-%m-%dT%H%M%S")
-    out = Path(args.out) if args.out else Path(r"D:\projects\milky实现") / "实测" / stamp / "writes"
+    out = Path(args.out) if args.out else ROOT / "temp" / "milky-live" / stamp / "writes"
     run = Run(args.port, args.account, out, args.segments)
     print(f"stage {args.stage} -> {out}")
     {"l2": stage_l2, "l3": stage_l3, "l4": stage_l4}[args.stage](run, args.group, args.peer)

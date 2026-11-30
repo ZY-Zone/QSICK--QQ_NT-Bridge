@@ -26,7 +26,10 @@ from qsick.config import RuntimeConfig  # noqa: E402
 from qsick.runtime import Runtime  # noqa: E402
 from qsick.transport.base import LoginState  # noqa: E402
 
-ACCOUNT = "3905548034"
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
 
 
 def build(tmp_path: Path, *, login: bool = True) -> Runtime:
@@ -212,3 +215,5 @@ class TestSync:
             assert forced["changed"] is True
         finally:
             await runtime.stop()
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

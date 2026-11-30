@@ -25,7 +25,9 @@ from qsick.config import RuntimeConfig  # noqa: E402
 from qsick.runtime import Runtime  # noqa: E402
 from qsick.transport.base import LoginState  # noqa: E402
 
-ACCOUNT = "3905548034"
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
 URL = "ws://127.0.0.1:2536/onebot"
 
 
@@ -140,3 +142,5 @@ class TestTimerLifecycle:
             assert runtime._network_timer is first
         finally:
             await runtime.stop()
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

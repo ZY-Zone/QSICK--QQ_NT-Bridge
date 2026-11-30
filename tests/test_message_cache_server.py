@@ -21,8 +21,11 @@ from qsick.cache_server import create_app  # noqa: E402
 from qsick.config import RuntimeConfig  # noqa: E402
 from qsick.runtime import Runtime  # noqa: E402
 
-ACCOUNT = "3905548034"
-GROUP = 2169010946
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
+GROUP = ACCOUNTS.group
 
 
 def payload(**overrides) -> dict:
@@ -190,3 +193,5 @@ def test_the_message_path_hands_the_internal_message_to_the_cache():
     assert "await self._publish(ob_event, message=message)" in source
     assert "async def _publish(self, event: dict[str, Any], *, message:" in source
     assert "async def _cache_pipeline(self, event: dict[str, Any]," in source
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

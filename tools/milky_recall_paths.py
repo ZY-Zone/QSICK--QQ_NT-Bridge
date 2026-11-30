@@ -5,8 +5,9 @@ whether the message is in it. A message this account sent is only stored when th
 profile reports self messages; a message someone else sent is always stored because it arrived
 as an event. Measuring them together hides that difference behind one "-404".
 
-    python tools/milky_recall_paths.py --port 5755 --owner 3905548034 --sender 2208948865 \
-        --group 2169010946
+    python tools/milky_recall_paths.py --owner <群主号> --sender <发送者号> --group <群号>
+
+The identity flags may also come from the environment (see `tools/_probe_identity.py`).
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from _probe_identity import number, require, text
 
 #: Listener base path; Milky appends `/api/{api}` to it. Set from `--base`.
 MILKY_BASE = "/"
@@ -62,15 +65,21 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=5755)
     ap.add_argument("--base", default="/",
                      help="listener base path; Milky appends /api/{api}")
-    ap.add_argument("--owner", default="3905548034", help="account that recalls (group owner)")
-    ap.add_argument("--sender", default="2208948865", help="account that sends the message")
-    ap.add_argument("--group", type=int, default=2169010946)
+    ap.add_argument("--owner", default=text("QSICK_TEST_ACCOUNT"),
+                    help="account that recalls (group owner)")
+    ap.add_argument("--sender", default=text("QSICK_TEST_OTHER"),
+                    help="account that sends the message")
+    ap.add_argument("--group", type=int, default=number("QSICK_TEST_GROUP"))
     ap.add_argument("--out", default="")
     args = ap.parse_args()
+    require(ap, args.owner, "--owner", "QSICK_TEST_ACCOUNT")
+    require(ap, args.sender, "--sender", "QSICK_TEST_OTHER")
+    require(ap, args.group, "--group", "QSICK_TEST_GROUP")
     global MILKY_BASE
     MILKY_BASE = args.base or "/"
 
-    out = Path(args.out) if args.out else Path(r"D:\projects\milky实现") / "实测" / \
+    out = Path(args.out) if args.out else \
+        Path(__file__).resolve().parents[1] / "temp" / "milky-live" / \
         time.strftime("%Y-%m-%dT%H%M%S") / "writes"
     out.mkdir(parents=True, exist_ok=True)
     steps: list[dict] = []
@@ -82,10 +91,10 @@ def main() -> int:
             json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
         return record
 
-    text = f"cross-account recall probe {time.strftime('%H:%M:%S')}"
+    content = f"cross-account recall probe {time.strftime('%H:%M:%S')}"
     sent = note(call(args.port, "send_group_message", {
         "account": args.sender, "group_id": args.group,
-        "message": [{"type": "text", "data": {"text": text}}]}), "sender posts a group message")
+        "message": [{"type": "text", "data": {"text": content}}]}), "sender posts a group message")
     seq = data_of(sent).get("message_seq")
     print(f"       sender seq={seq}")
 

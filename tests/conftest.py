@@ -14,6 +14,20 @@ from qsick.runtime import Runtime
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(scope="session")
+def accounts():
+    """`tests/testaccount.json` 里的真实身份。
+
+    文件由 `tests/inittest.py` 生成。测试模块也可以直接 `from identities import ACCOUNTS`；
+    这个 fixture 是给需要显式声明的用例用的，缺失时的报错与直接导入一致。
+    """
+    import identities
+
+    if not identities.AVAILABLE:
+        pytest.skip(identities.SKIP_REASON)
+    return identities.load()
+
+
 @pytest.fixture(autouse=True)
 def assume_pipe_process_alive(monkeypatch):
     """Treat any recorded pid as alive unless a test says otherwise.

@@ -20,7 +20,9 @@ from qsick.onebot.actions.base import ActionError
 from qsick.onebot.actions.extended.get_msg_emoji_likes import _handle as get_likes
 from qsick.onebot.actions.extended.set_group_reaction import _handle as set_reaction
 
-ACCOUNT = "3905548034"
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
 
 
 class _Result:
@@ -113,3 +115,5 @@ def test_get_msg_emoji_likes_rejects_a_non_integer_count():
         asyncio.run(get_likes(ctx, message_id=9001, count="many"))
     assert caught.value.retcode == models.BAD_REQUEST
     assert recorded == []
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

@@ -16,6 +16,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from _probe_identity import number, require, text
+
 #: Capability -> substrings worth looking for. A method may be named for the noun ("Title") or the
 #: action ("Poke"); both are searched, because the naming is not consistent in this client.
 KEYWORDS: dict[str, list[str]] = {
@@ -50,9 +52,10 @@ def action(port: int, name: str, params: dict, account: str, timeout: float = 90
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=5754)
-    parser.add_argument("--account", default="3905548034")
+    parser.add_argument("--account", default=text("QSICK_TEST_ACCOUNT"))
     parser.add_argument("--out", default="")
     args = parser.parse_args()
+    require(parser, args.account, "--account", "QSICK_TEST_ACCOUNT")
 
     out = Path(args.out) if args.out else Path(__file__).resolve().parents[1] / "temp" / "service-survey"
     out.mkdir(parents=True, exist_ok=True)

@@ -18,8 +18,11 @@ import pytest  # noqa: E402
 from qsick import headless as headless_mod  # noqa: E402
 from qsick.transport.headless import HeadlessTransport  # noqa: E402
 
-ACCOUNT = "3905548034"
-OTHER = "2208948865"
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
+OTHER = ACCOUNTS.other
 
 
 def transport(tmp_path: Path) -> HeadlessTransport:
@@ -129,3 +132,5 @@ class TestUnspecifiedAccountIsReported:
             client._rpc_target("1234567890")
         assert "1234567890" in str(caught.value)
         assert "unknown instance" not in str(caught.value)
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

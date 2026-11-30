@@ -4,7 +4,7 @@ Nothing is interpreted here: for each candidate the script records which name st
 the error code QQ returned and the first bytes of the body. A command that answers 0 is usable; 253
 means "routed but the packet did not decode"; a rejection means the number or the style is wrong.
 
-    python tools/oidb_probe_targets.py --port 5754 --account 3905548034
+    python tools/oidb_probe_targets.py --account <uin>
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from _probe_identity import number, require, text
 
 #: Candidates worth trying, with the reason each number is on the list.
 #:
@@ -83,10 +85,11 @@ def probe(port: int, account: str, command: int, sub: int, style: str, body_hex:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=5754)
-    parser.add_argument("--account", default="3905548034")
+    parser.add_argument("--account", default=text("QSICK_TEST_ACCOUNT"))
     parser.add_argument("--out", default="")
     parser.add_argument("--body-hex", default="", help="request body to send with every probe")
     args = parser.parse_args()
+    require(parser, args.account, "--account", "QSICK_TEST_ACCOUNT")
 
     out = Path(args.out) if args.out else Path(__file__).resolve().parents[1] / "temp" / "oidb-probe"
     out.mkdir(parents=True, exist_ok=True)

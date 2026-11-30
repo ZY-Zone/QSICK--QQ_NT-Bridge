@@ -24,8 +24,11 @@ sys.path.insert(0, str(REPO / "src"))
 from qsick.onebot.actions import base  # noqa: E402
 from qsick.transport.base import SendResult  # noqa: E402
 
-ACCOUNT = "3905548034"
-OTHER = "2208948865"
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
+OTHER = ACCOUNTS.other
 
 
 class _Ctx:
@@ -78,3 +81,5 @@ class TestEveryPayloadCarriesTheAccount:
         await base.send_message(ctx, {"type": "group", "id": 2169010946},
                                 [{"type": "text", "data": {"text": "hi"}}], False)
         assert "account" not in ctx.calls[-1][1]
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

@@ -27,8 +27,11 @@ from qsick.onebot.reverse import (  # noqa: E402
 from qsick.runtime import Runtime  # noqa: E402
 from qsick.transport.base import LoginState  # noqa: E402
 
-ACCOUNT = "3905548034"
-OTHER = "2208948865"
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
+OTHER = ACCOUNTS.other
 URL = "ws://127.0.0.1:2536/onebot"
 
 
@@ -170,3 +173,5 @@ class TestTargetsCarryTheOption:
         targets = runtime._reverse_targets()
         assert (URL, ACCOUNT, False, "onebotv11", "p1", "") in targets
         assert ("ws://127.0.0.1:9999/onebot", ACCOUNT, True, "onebotv11", "p2", "") in targets
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

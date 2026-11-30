@@ -27,7 +27,10 @@ sys.path.insert(0, str(REPO / "src"))
 
 from qsick.onebot import compat  # noqa: E402
 
-GROUP = "2169010946"
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+GROUP = ACCOUNTS.group_text
 
 
 class TestScope:
@@ -245,3 +248,5 @@ class TestDeclaredNamesAreNotRewritten:
     def test_without_known_the_old_behaviour_is_unchanged(self) -> None:
         out = compat.normalize("get_forward_msg", {"id": "123"}, "onebotv11")
         assert out["file_id"] == "123"
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

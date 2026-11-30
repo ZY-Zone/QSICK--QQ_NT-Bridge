@@ -23,7 +23,10 @@ sys.path.insert(0, str(REPO / "src"))
 from qsick.protocol.rkey import RKeyManager, _strip_rkey_prefix  # noqa: E402
 from qsick.transport.base import SendResult  # noqa: E402
 
-ACCOUNT = "3905548034"
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
 PROVIDER = "http://example.invalid/rkey"
 
 
@@ -146,3 +149,5 @@ class TestForgetting:
         await instance.refresh("999")
         instance.forget(ACCOUNT)
         assert instance.cached("group", "999") == "G"
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)

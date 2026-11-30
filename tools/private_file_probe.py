@@ -5,7 +5,7 @@ lists its full protocol as not covered. Two things are therefore unknown: whethe
 routed on this build at all, and what the response body looks like. This script answers the first
 and records the evidence for the second -- it prints the raw hex of whatever came back.
 
-    python tools/private_file_probe.py --port 5755 --account 3905548034 --peer 1927676487
+    python tools/private_file_probe.py --account <uin> --peer <好友号>
 
 `--file-id` / `--file-hash` come from a real received file message (the payload caches the element's
 `file_id` and `md5`). Without one the probe still runs: a routed command answers with an error body,
@@ -19,6 +19,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from _probe_identity import number, require, text
 
 
 def action(port: int, name: str, params: dict, timeout: float = 40.0) -> dict:
@@ -45,13 +47,14 @@ def action(port: int, name: str, params: dict, timeout: float = 40.0) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=5755)
-    parser.add_argument("--account", default="3905548034")
+    parser.add_argument("--account", default=text("QSICK_TEST_ACCOUNT"))
     parser.add_argument("--peer", type=int, required=True, help="the friend's QQ number")
     parser.add_argument("--file-id", default="", help="file_id from a received file message")
     parser.add_argument("--file-hash", default="", help="md5/triSHA1 from the same element")
     parser.add_argument("--self-send", action="store_true", help="the file was sent by this account")
     parser.add_argument("--out", default="")
     args = parser.parse_args()
+    require(parser, args.account, "--account", "QSICK_TEST_ACCOUNT")
 
     out = Path(args.out) if args.out else Path(__file__).resolve().parents[1] / "temp" / "private-file-probe"
     out.mkdir(parents=True, exist_ok=True)

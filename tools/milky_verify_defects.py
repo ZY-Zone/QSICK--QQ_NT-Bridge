@@ -11,8 +11,10 @@ Covers:
 Everything this creates is deleted at the end. The kick is the one exception: removing a member
 is not undone by this script, so it needs `--kick` and a target.
 
-    python tools/milky_verify_defects.py --port 5755 --account 3905548034 --group 2169010946
-    python tools/milky_verify_defects.py ... --kick 1927676487
+    python tools/milky_verify_defects.py --account <uin> --group <群号>
+    python tools/milky_verify_defects.py ... --kick <要移除的号>
+
+The identity flags may also come from the environment (see `tools/_probe_identity.py`).
 """
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from _probe_identity import number, require, text
 
 #: Listener base path; Milky appends `/api/{api}` to it. Set from `--base`.
 MILKY_BASE = "/"
@@ -103,15 +107,18 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=5755)
     parser.add_argument("--base", default="/",
                         help="listener base path; Milky appends /api/{api}")
-    parser.add_argument("--account", default="3905548034")
-    parser.add_argument("--group", type=int, default=2169010946)
+    parser.add_argument("--account", default=text("QSICK_TEST_ACCOUNT"))
+    parser.add_argument("--group", type=int, default=number("QSICK_TEST_GROUP"))
     parser.add_argument("--kick", default="", help="UIN to kick; needs the account to be owner/admin")
     parser.add_argument("--out", default="")
     args = parser.parse_args()
+    require(parser, args.account, "--account", "QSICK_TEST_ACCOUNT")
+    require(parser, args.group, "--group", "QSICK_TEST_GROUP")
     global MILKY_BASE
     MILKY_BASE = args.base or "/"
 
-    out = Path(args.out) if args.out else Path(r"D:\projects\milky实现") / "实测" / \
+    out = Path(args.out) if args.out else \
+        Path(__file__).resolve().parents[1] / "temp" / "milky-live" / \
         (time.strftime("%Y-%m-%dT%H%M%S") + "-verify") / "writes"
     run = Check(args.port, args.account, out)
     group = args.group

@@ -21,8 +21,11 @@ from qsick.protocol.media import MediaResolver  # noqa: E402
 from qsick.protocol.rkey import RKeyManager  # noqa: E402
 from qsick.transport.base import SendResult  # noqa: E402
 
-ACCOUNT = "3905548034"
-OTHER = "2208948865"
+import pytest
+from identities import ACCOUNTS, AVAILABLE, SKIP_REASON
+
+ACCOUNT = ACCOUNTS.account
+OTHER = ACCOUNTS.other
 
 
 class _Transport:
@@ -105,3 +108,5 @@ class TestMediaUsesTheMessagesAccount:
 
         assert url is not None and f"key-{OTHER}" in url
         assert f"key-{ACCOUNT}" not in url
+
+pytestmark = pytest.mark.skipif(not AVAILABLE, reason=SKIP_REASON)
