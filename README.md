@@ -27,24 +27,33 @@
 
 ## 文档
 
-| 文档                                                                             | 内容                                  |
-|--------------------------------------------------------------------------------|-------------------------------------|
-| [docs/architecture.md](docs/architecture.md)                                   | 架构、多实例数据流、消息与动作流水线、失败姿态             |
-| [docs/PROTOCOLS.md](docs/PROTOCOLS.md)                                         | 协议层：onebotv11 / milky / maxStore 协作 |
-| [docs/plugin-api.md](docs/plugin-api.md)                                       | 插件清单、权限、钩子、配置界面、市场                  |
-| [docs/payload-abi.md](docs/payload-abi.md)                                     | 原生 payload 的帧协议、op 契约、偏移表           |
-| [docs/payload-ops.md](docs/payload-ops.md)                                     | 242 个动作的清单与 QQ 侧实现状态                |
-| [docs/headless-capabilities.md](docs/headless-capabilities.md)                 | 无头宿主的能力边界与已知限制                      |
-| [docs/headless-events.md](docs/headless-events.md)                             | 事件从哪来：哪些有、哪些缺通道、为什么                 |
-| [docs/instances.md](docs/instances.md)                                         | 实例类型（headless / pipe）、创建对话框、模板与硬链接  |
-| [docs/onebot-action-audit-summary.md](docs/onebot-action-audit-summary.md)     | 动作实现状态的静态审计结论                       |
-| [docs/audit-onebot11-protocol-notes.md](docs/audit-onebot11-protocol-notes.md) | OneBot v11 协议与本地实现的差异记录             |
+| 类别 | 文档                                                                        | 内容                                          |
+|----|---------------------------------------------------------------------------|---------------------------------------------|
+| 内核 | [architecture.md](docs/architecture.md)                                   | 架构、实例与会话、多实例数据流、消息与动作流水线、失败姿态               |
+| 内核 | [instances.md](docs/instances.md)                                         | pipe 会话：目录、端口、启动链路、数据目录、模板硬链接（headless 已弃用） |
+| 协议 | [PROTOCOLS.md](docs/PROTOCOLS.md)                                         | 协议层：onebotv11 / milky / maxStore 协作与按连接归属   |
+| 协议 | [milky-live-test.md](docs/milky-live-test.md)                             | Milky 实机测试：怎么做、测到什么、哪些结论还不可信                |
+| 扩展 | [plugin-api.md](docs/plugin-api.md)                                       | 插件清单、权限、生命周期钩子、配置界面、远程市场                    |
+| 扩展 | [payload-abi.md](docs/payload-abi.md)                                     | 原生 payload 的帧协议、op 契约、偏移表、管道认证              |
+| 扩展 | [payload-ops.md](docs/payload-ops.md)                                     | 168 行待联调 op 清单；另列 79 条内核直撑动作                |
+| 扩展 | [pipe-injection.md](docs/pipe-injection.md)                               | pipe 注入实现：挂起启动、窗口隐藏、数据目录三处结论的演进             |
+| 扩展 | [pipe-js-bridge.md](docs/pipe-js-bridge.md)                               | 在 QQ 进程内执行 JavaScript 并导出 API 的通道与边界        |
+| 扩展 | [service-method-findings.md](docs/service-method-findings.md)             | `service_methods` 四项能力的实测记录与参数形状            |
+| 面板 | [webui.md](docs/webui.md)                                                 | 面板页面、仪表盘图表、登录密码、缓存清理与 JSON 接口               |
+| 其余 | [headless-capabilities.md](docs/headless-capabilities.md)                 | （已弃用）headless 宿主的能力边界与已知限制                  |
+| 其余 | [headless-events.md](docs/headless-events.md)                             | 事件从哪来：哪些有、哪些缺通道、为什么（对 pipe 同样适用）            |
+| 其余 | [onebot-action-audit-summary.md](docs/onebot-action-audit-summary.md)     | 2026-11-11 动作实现状态的静态审计结论                    |
+| 其余 | [audit-onebot11-protocol-notes.md](docs/audit-onebot11-protocol-notes.md) | OneBot v11 协议与本地实现的差异记录                     |
+
+> 数量口径：`actions.json` 当前 247 条注册动作（79 内核直撑 / 135 待载荷 / 30 组合 /
+> 3 已绑 op）；`payload-ops.md` 按 **op** 计是 168 行。`docs/*.json` 是实测与逆向的
+> 数据快照，不单独维护。
 
 ## 免责声明
 
 **请在使用前完整阅读本节。**
 
-- **自担风险。** QSICK 会向 `QQ.exe` 注入代码并接管其收发路径。这违反了腾讯的用户协议，
+- **自担风险。** QSICK 会向 `QQ.exe` 注入代码并接管其收发路径。这可能违反腾讯的用户协议，
   可能导致**账号被限制、封禁或永久终止**。作者不对任何账号损失、数据丢失或服务中断负责。
 - **仅限学习与研究。** 本项目用于协议互操作的研究与学习，不鼓励也不支持任何违反服务条款
   或当地法律的用途。
@@ -52,9 +61,10 @@
   更不要在公用或来路不明的机器上运行。建议全程使用一次性账号。
 - **无任何担保。** 本项目按"现状"提供，不附带任何明示或暗示的担保，包括适销性、
   特定用途适用性与非侵权。
-- **第三方组件。** `qsick_payload.dll` 是专有二进制组件，不在 AGPL 范围内，仅随 QSICK
-  分发且仅限非商业用途；条款见 [NATIVE-NOTICE.md](native/qsick-payload/NATIVE-NOTICE.md)。
-  源码部分以 LICENSE for QSICK 授权，见 [LICENSE](LICENSE)。
+- **第三方组件。** `qsick_payload.dll` 是专有二进制组件，条款见
+  [NATIVE-NOTICE.md](native/qsick-payload/NATIVE-NOTICE.md)；pipe 会话使用的
+  `qsick_pipe.dll` 同样以二进制分发、源码不随仓库提供。两者都不在源码许可证范围内，
+  仅随 QSICK 分发且仅限非商业用途。源码部分以 [LICENSE](LICENSE)（有限再分发 · 非商业）授权。
 - **与腾讯无关。** QQ 与腾讯是各自权利人的商标；QSICK 与腾讯无隶属、背书或支持关系。
 
 **如果你不同意以上任何一条，请不要使用本项目。**
