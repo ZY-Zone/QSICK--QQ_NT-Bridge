@@ -45,10 +45,6 @@
 | 其余 | [onebot-action-audit-summary.md](docs/onebot-action-audit-summary.md)     | 2026-11-11 动作实现状态的静态审计结论                    |
 | 其余 | [audit-onebot11-protocol-notes.md](docs/audit-onebot11-protocol-notes.md) | OneBot v11 协议与本地实现的差异记录                     |
 
-> 数量口径：`actions.json` 当前 247 条注册动作（79 内核直撑 / 135 待载荷 / 30 组合 /
-> 3 已绑 op）；`payload-ops.md` 按 **op** 计是 168 行。`docs/*.json` 是实测与逆向的
-> 数据快照，不单独维护。
-
 ## 免责声明
 
 **请在使用前完整阅读本节。**
