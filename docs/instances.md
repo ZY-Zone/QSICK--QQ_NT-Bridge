@@ -1,125 +1,235 @@
-# 实例：类型、创建与目录
+# 实例与会话
 
-QSICK 的每个账号是一个**实例**。实例放在 `headlessClient/` 下，目录名是稳定的
-`C0`、`C1`……，同时有一个可改的显示名。
+QSICK 的每个账号是一个**实例**；实例的每一次启动是一个**会话**（session）。
 
-## 两种类型
+现在的主线是 **pipe 会话**：`headlessClient/Pipe/` 下只有一份客户端，多个会话是这份客户端
+被重复启动——各自一个进程、一份 DLL 副本、一个端口，互不影响。早期的 `headless` 实例
+（裸 Node 直接 `require` `wrapper.node`）**已弃用**：代码仍保留以兼容旧目录，但不再推荐，
+后续可能移除。
 
-创建实例时选类型，这个选择决定目录里放什么、以及它怎么跑。
+## 1. 三个概念
 
-| | `headless`（默认） | `pipe` |
+| 概念 | 是什么 | 落在磁盘上 |
 | --- | --- | --- |
-| 怎么跑 | 裸 Node 直接 `require` `runtime/wrapper.node` | 启动原版 `QQ.exe`，再注入 payload DLL |
-| 谁提供 Electron | 没有（自造 `QQNT.dll` 垫片补符号） | QQ 自己的 Electron 主进程 |
-| 界面 | 无（扫码在 WebUI） | **有窗口**（原版入口就是建窗口的那个） |
-| 磁盘 | 几乎不占，全实例共用一份 `runtime/` | 每实例一份完整客户端（约 1.1 GB **表面**体积） |
-| native 能力 | 只有 `wrapper.node` 暴露的那些 | 完整，原生环境就是原版那份 |
-| 适合 | 批量挂号、只要协议收发 | 需要完整原生环境；能接受窗口 |
+| 实例 | 一个账号的目录与配置 | `headlessClient/<id>/`，`<id>` 为 `C0`、`C1`… 或 `Pipe` |
+| 会话 | `Pipe/QQ.exe` 的一次启动 | `headlessClient/Pipe/dll/<tmp_id>/` |
+| 端口 | 该会话的 DLL HTTP 端口，OneBot 事件从这进来 | `dll/<tmp_id>/qsick_pipe.json` |
 
-`pipe` 不开窗口这条路走不通：客户端对 `package.json` 等内容做**内容哈希**校验，
-改一个字节（哪怕只动缩进）就报「文件已损坏」。详见下面的实测表。
+会话 id 是 4 位小写字母数字（如 `k3m9`）。旧格式的 16 位二进制 id（如
+`1110000010111011`）仍然被识别——那些目录里存着端口与配置，不列出来就等于
+没法启动、关闭或删除。
 
-`pipe` 的 1.1 GB 是**表面体积**：文件用硬链接指向模板，磁盘上只存一份。见下。
+显示名只用于界面。目录名稳定，所以改名不会让配置或数据库失联。
 
-## 创建
+## 2. pipe 会话
 
-WebUI 的 **账户管理 → 新建实例** 打开一个对话框：
+### 目录
 
-- **实例名称** —— 必填，不可重复（大小写不敏感，`客服A` 与 `客户a` 视为相同）。
-  它只用于界面显示；目录名仍然分配 `C0`、`C1`…，所以改名不会让配置或数据库失联。
-- **实例类型** —— `headless` / `pipe` 下拉。选中后在下方显示该类型的代价与收益。
+```
+headlessClient/
+  Pipe/                            ← 一份客户端副本，所有会话共用
+    QQ.exe
+    versions/9.9.33-52230/resources/app/
+      package.json                 ← 原版，一字节未改
+      wrapper.node / major.node /  ← 原版客户端文件
+      application.asar / application.json
+    owndata/                       ← 实例级数据（见 §4）
+      userdata/<uin>/              ← Electron 的 Cache / Cookies / Local Storage
+      temp/                        ← TEMP / TMP 指向这里
+      login-boot.json / qrcode.txt ← 登录引导与二维码
+    dll/
+      4zcu/                        ← 一个会话
+        qsick_pipe.json            ← 端口、nowport、ws_token、queue 路径
+        qsick_pipe.dll             ← 该会话自己的 DLL 副本
+        tasks.jsonl / results.jsonl / events.jsonl
+      vspq/
+```
 
-对应的接口：
+一份客户端只铺一次。早先"每个会话复制一份客户端"每次要 1.3 GB，而"再启动一次 QQ.exe"
+本来就不该复制客户端——那不叫多开，叫多装。现在只有 `dll/<tmp_id>/` 和端口是新增的。
+
+### 创建与生命周期
+
+在 WebUI 的 **账户管理 → pipe session** 点「新增 session」：
 
 ```http
-POST /api/accounts
-Content-Type: application/json
-
-{"name": "客服A", "kind": "pipe"}
+POST /api/sessions
 ```
 
-两个字段都可省略：不带 body 时按"下一个 `C<n>` + headless"创建，保持与旧脚本兼容。
-名称冲突或类型非法返回 `400`，模板/磁盘问题返回 `500`。
+不带 body。它**不创建实例**：它启动 `Pipe/QQ.exe` 的一次新进程，分配一个新的 4 位
+id 与一个从 7540 起、到 9198 为止的空闲端口，把 DLL 复制到 `dll/<tmp_id>/`，然后注入。
+没有 `Pipe/` 客户端时返回 `404`，提示先在账户管理里创建一个 pipe 实例。
 
-### 对话框里为什么用系统下拉
+会话的四个动作各自独立：
 
-`<dialog showModal()>` 会被浏览器提升到 **top layer**，那一层的层级高于任何
-`z-index`。项目自制的下拉菜单 `.dd-menu` 是挂在 `body` 上的普通元素，无论把
-`z-index` 调多大都压不过它——用户看到的就是"下拉菜单被小窗口盖住"。
+| 接口 | 作用 | 保留目录 | 保留 `port` |
+| --- | --- | --- | --- |
+| `POST /api/sessions` | 新建并启动一个会话 | — | — |
+| `POST /api/sessions/{id}/start` | 重启已有会话（复用目录与端口） | ✅ | ✅ |
+| `POST /api/sessions/{id}/close` | 结束进程（`nowport` 清零） | ✅ | ✅ |
+| `POST /api/sessions/{id}/delete` | 删目录 | ❌ | ❌ |
 
-所以对话框里的 `<select>` 标了 `data-native-select`，`app.js` 的事件委托会跳过
-它，交给系统自带的弹出层（它在 top layer 之上，永远可见）。页面其它地方的
-下拉仍然是自制的。
+`close` 先请求 DLL 优雅退出，再按 pid 清整棵进程树，并重试到 DLL 句柄释放；`delete`
+在目录仍被占用时回 `409`，提示稍后再点一次。会话目录比进程活得久，所以 QSICK 重启后
+会话列表还在。
 
-另一个坑：浏览器给 `<dialog>` 的默认外框是 2px 纯黑，不写 `outline: none`
-就会显示成"一圈黑边"。
+### 端口：`port` 与 `nowport`
 
-## pipe 实例的模板
+一个会话记两个端口：
 
-`pipe` 实例不能靠"写几个 json"建出来——它要能立刻双击启动，就得有 `QQ.exe`、
-`versions/<版本>/resources/app/wrapper.node` 和全部依赖 DLL。所以先从一份官方
-客户端生成**模板**，之后每次建实例把它铺过去：
+- `port` —— 操作者想要的，下次启动用它；
+- `nowport` —— 进程**实际绑定**的，没在跑时为 `0`。
+
+两者只在"改了运行中会话的端口"时不同。探测必须用 `nowport`，否则健康检查会打到一个
+没人监听的号上，把好好的会话报成已停止。
+
+改端口写进 `dll/<id>/qsick_pipe.json`，**下次启动生效**：DLL 侧的
+`QsickStartHttp(port)` 由 `InterlockedCompareExchange` 守着，一个进程只建一次监听，
+没有停止或重绑。所以运行中的会话保持旧端口，接口返回 `needs_restart`，界面据此标注，
+而不是让人自己发现。
+
+### 存活判定
+
+列表不读任何状态文件，而是问每个会话自己的 DLL：`GET /health`。
+
+- 回 `status: "ok"` → 运行中；
+- 连接被拒 → 未启动；
+- 超时或其它错误 → 未启动。
+
+状态文件记的是"写的时候是什么"，被杀的会话会保留最后一次心跳——那正是死会话一直
+显示成"运行中"的原因。探测并发执行：串行时一个连不上的会话会把整个列表拖慢一个超时。
+轮询节奏是每 3 秒一次，连续两次没应答后改每 1 秒再试两次，仍无应答就判死并停止探测，
+直到操作者重新启动。
+
+会话行上还会带 `logged_in`、`stage`、`ready`、`phase`、`account`、`port_changed`，
+分别说明登录态、启动阶段与"改了端口但还没重启"。
+
+## 3. 启动链路
 
 ```
-instanceTemplates/pipe-9.9.33-52230/    ← 模板（不入库）
-headlessClient/C0/                      ← 实例（不入库）
-    QQ.exe
-    launch.bat                          ← 双击启动这个实例的 QQ
-    versions/9.9.33-52230/resources/app/wrapper.node
-    data/qq/                            ← 该实例自己的登录态
+start_session()
+└─ CREATE_SUSPENDED 启动 QQ.exe --user-data-dir=<owndata>/userdata/<uin|tmp_id>
+   ├─ 注入 payload（CreateRemoteThread → LoadLibraryW）
+   ├─ 绑定 Job Object（子进程随实例一起回收）
+   ├─ 恢复线程，客户端开始初始化
+   ├─ 隐藏窗口（IAT hook + 扫窗线程）
+   └─ 等 DLL 的 /health 与 LOGIN
 ```
 
-### 硬链接，不是复制
+### 为什么是挂起启动
 
-一份客户端约 1868 个文件、1.1 GB。真复制 5 个实例就是 5.5 GB，而其中 99% 是
-一模一样的只读 DLL 与资源。铺实例时文件全部用 `os.link` 建硬链接：
+更早的实现是"正常启动 → 冻结全部线程 → 注入 → 恢复"。差在时机：冻结落地时 QQ 已经
+走完 napi 注册，DLL 的导入补丁赶不上它要观察的那一波初始化。症状很隐蔽——客户端看起来
+正常、HTTP 也能通，但注入脚本始终拿不到 JS 环境，所有动作超时。实测：冻结路径下
+`usable env on JS thread` 从不出现，`CREATE_SUSPENDED` 下每次都出现。
+
+旧笔记里"挂起启动约 12 秒崩溃（`0x80000003`）"是误判：真正原因是实例目录的 ACL 异常。
+ACL 修复后这条路径稳定复现。
+
+### Job Object 必须在恢复之前绑
+
+`before_resume` 是唯一"还没有子进程"的窗口。QQ 在毫秒内就派生渲染进程，子进程在创建时
+继承 job；晚一步绑，它们就在 job 外面——关掉 QSICK 只杀主进程，正是 job 要防的症状。
+
+### `--no-sandbox` 默认不加
+
+它曾经是硬编码的"必需参数"，理由是"不加就 `0x80000003` 退出"。观察是真的，因果反了：
+真正的问题是目录 ACL，`--no-sandbox` 只是绕过了启动失败。而绕过之后 Chromium 沙箱被关，
+QQ 反而判定"个人文件夹未授权"，用弹窗顶替崩溃，更难排查。确实需要时用
+`QSICK_PIPE_NO_SANDBOX=1` 临时打开。
+
+### 注入不碰客户端文件
+
+`application.asar`、`wrapper.node`、`major.node`、`package.json` 这四个受校验文件
+一字节不动，校验必定通过；注入完全在内存里进行。为什么不能照抄 NapCat 改写 `main`，
+见 §7。
+
+## 4. 数据目录：按 QQ 自己的方式取，不硬隔离
+
+这是本文件里最容易踩错的一节，因为早期实现与现在的结论相反。
+
+| 位置 | 现状 |
+| --- | --- |
+| Electron userData（Cache / Cookies / Local Storage / Crashpad） | `--user-data-dir` 指到 `owndata/userdata/<账号>`（还没登录时用会话的 `tmp_id`），**按账号**分；多个会话是同一份客户端重复启动，共用一份 QQ 业务数据，但进程级缓存必须分开，否则两个进程同时写会互相破坏 |
+| QQ 业务数据根（`Documents\Tencent Files` 一类） | 读 `<公共文档>\Tencent\QQ\UserDataInfo.ini` 的 `[UserDataSet] UserDataSavePath`，即 QQ 自己配置的路径；`QSICK_QQ_DATA_ROOT` 可覆盖 |
+| `TEMP` / `TMP` | 指到 `owndata/temp`：临时文件不属于账号数据，放实例里便于清理 |
+| `APPDATA` / `LOCALAPPDATA` / `USERPROFILE` | **保持真实值**，不改写 |
+
+早先的做法是把 `APPDATA`/`LOCALAPPDATA`/`TEMP` 全指向 owndata，并让 DLL 钩
+`SHGetKnownFolderPath` 重定向"文档"目录。两个手段都没达到目的：
+
+- 钩子报告生效（`g_qsickDataDirHooked == 1`），但 QQ 仍往真实用户目录写；
+- 实例启动后稳定弹"个人文件夹保存位置无效"，指名 `{QQ 文件目录}\Tencent Files`。
+
+原因是 QQ 的业务数据根不是从文档目录推出来的，而是读公共文档下那份 INI；文档目录只是
+配置缺失时的兜底。重定向文档改的是永不执行的分支，而真正的配置仍指向共享目录——QQ 请求
+它、钩子让它看起来不存在，于是 QQ 拒绝继续。所以现在**按 QQ 自己的方式取数据根**，
+并在实例创建时给该目录授权（`_grant_instance_data_access`）。QQ 客户端本身支持多开，
+共用同一个配置好的数据根是它设计内的用法。
+
+## 5. headless（已弃用）
+
+headless 不启动 `QQ.exe`，而是用裸 Node 进程直接 `require` `wrapper.node`，由自造的
+`QQNT.dll` 垫片补上它需要的一百多个 napi / uv / V8 符号（见 `architecture.md`）。
+
+| | headless | pipe |
+| --- | --- | --- |
+| 怎么跑 | 裸 Node 加载 `runtime/wrapper.node` | 原版 `QQ.exe` + 注入 |
+| 界面 | 无（扫码在 WebUI） | 有窗口，启动后被隐藏 |
+| 磁盘 | 全实例共用一份 `runtime/` | `Pipe/` 一份客户端，会话不复制 |
+| native 能力 | 只有 `wrapper.node` 暴露的那些 | 完整 |
+| 状态 | **弃用**，仅为兼容旧实例保留 | 主线 |
+
+旧入口（`POST /api/accounts`，`kind` 为 `headless` 或 `pipe`）仍可用，`/api/accounts`
+现在只列 headless 实例；pipe 会话有独立接口与独立小节，因为它们的生命周期是
+"每次启动一个进程"，与"删掉这个实例目录"不是一回事。
+
+旧对话框里的两个坑，仍然值得记着：
+
+- **下拉用系统控件。** `<dialog showModal()>` 会被浏览器提升到 **top layer**，层级高于任何
+  `z-index`；项目自制的 `.dd-menu` 挂在 `body` 上，怎么调都压不过它，看起来就是"下拉菜单被
+  小窗口盖住"。所以对话框里的 `<select>` 标了 `data-native-select`，`app.js` 的事件委托
+  跳过它，交给系统弹出层。
+- **外框要显式去掉。** 浏览器给 `<dialog>` 的默认外框是 2px 纯黑，不写 `outline: none`
+  就会显示成一圈黑边。
+
+创建 pipe 实例时会生成 `launch.bat`，手工排查时可以双击启动该实例的 QQ；正常流程是从
+WebUI 点「启动」，由 `start()` 拉起同样的命令。
+
+## 6. 模板：硬链接，不是复制
+
+第一次创建 pipe 实例时，要有一份完整客户端才能启动：`QQ.exe`、
+`versions/<版本>/resources/app/wrapper.node` 与全部依赖 DLL。所以先从一份官方客户端
+生成模板（`instanceTemplates/pipe-9.9.33-52230/`），之后铺实例时逐个文件 `os.link`：
 
 ```
 模板 QQ.exe inode == 实例 QQ.exe inode    → 磁盘只存一份数据
 ```
 
-实测：生成模板 0.4 秒 / `linked=1868 copied=0`；建一个实例 0.5 秒 / 1871 个文件，
-磁盘几乎不增。跨卷或不支持硬链接时自动退回复制（宁可占空间，也不能建不出来）。
+一份客户端约 1868 个文件、1.1 GB。真复制 5 份就是 5.5 GB，而其中 99% 是一模一样的
+只读 DLL 与资源。实测生成模板 0.4 秒（`linked=1868 copied=0`），建一个实例 0.5 秒 /
+1871 个文件，磁盘几乎不增。跨卷或不支持硬链接时自动退回复制：宁可占空间，也不能建不出来。
 
-### 一次性可用
+模板来源按顺序查找：
 
-模板生成和实例铺设时会顺手做三件事，否则"复制过去"并不等于"能用"：
+| 顺序 | 位置 |
+| --- | --- |
+| 1 | `%QSICK_QQ_SOURCE%` |
+| 2 | `{项目根}\QQNT-<版本>` |
+| 3 | `%ProgramFiles%\Tencent\QQNT` |
+| 4 | `%ProgramFiles(x86)%\Tencent\QQNT` |
 
-1. **对齐版本** —— 把 `resources/app/package.json` 的 `version` 改成与
-   `versions/` 目录名一致。启动器靠这个字段判断该运行哪个版本；不一致会以为
-   需要更新，第一次启动就卡在下载上。
-2. **隔离数据目录** —— `launch.bat` 里带
-   `--user-data-dir="<实例>/data/qq"`。不指定的话多个实例会共用
-   `%APPDATA%\Tencent\QQ`，后启动的那个要么抢到前一个的登录态，要么直接抱怨
-   "已在运行"。
-3. **给一个启动入口** —— 生成 `launch.bat`，双击即启动该实例的 QQ。
+找不到就是明确报错（不会静默建出一个起不来的实例）。模板不随仓库分发（1.1 GB），
+已在 `.gitignore` 里。
 
-`pipe` 实例不写 `host.js`：它的宿主就是自己那份 `QQ.exe`，不需要 Node 壳。
+铺模板时还要对齐版本：把 `resources/app/package.json` 的 `version` 改成与 `versions/`
+目录名一致。启动器靠这个字段判断该运行哪个版本；不一致会以为需要更新，第一次启动就卡在
+下载上。
 
-## 启动链路
+## 7. 为什么 pipe **不**改 `main`（实测结论）
 
-`start()` 按实例类型分岔，这是唯一的分歧点：
-
-| | headless | pipe |
-| --- | --- | --- |
-| 启动什么 | `node host.js --config config.json` | `QQ.exe --user-data-dir=<实例>/data/qq` |
-| 谁提供 Electron / 原生环境 | 裸 Node + 自造 `QQNT.dll` 垫片 | QQ 自己的 Electron 主进程 + 原版 `QQNT.dll` |
-| 自己的客户端副本 | 不需要（共享 `runtime/`） | 需要（`instanceTemplates` 硬链接而来） |
-| 入口（`package.json` 的 `main`） | 不适用 | **原样不动**（改了会报「文件已损坏」） |
-| 收发怎么接管 | 由 `host.js` 内的 Node 代码完成 | 注入 `qsick_payload.dll`，走命名管道 |
-| 状态文件 | `data/status.json` | **同一个** `data/status.json` |
-
-状态文件刻意共用同一套字段（`pid` / `phase` / `qr` / `uin` …），额外写一个
-`transport: "pipe"` 供排查。这样账户表、自动重登、聊天页都不需要为 pipe 分支
-——否则每加一个功能都得多写一遍两条路径。
-
-`stop()` 不需要分支：它按 `status.json` 里的 pid 杀进程，对两种类型都成立。
-
-### 为什么 pipe **不**改 `main`（实测结论）
-
-NapCat 的思路是把客户端 `resources/app/package.json` 的 `main` 换成自己的 JS
-入口，让 QQ 启动后直接执行它。这条路上 QSICK 走过一次，**在本版本客户端上必然
-失败**，而且失败得很彻底：
+NapCat 的思路是把 `resources/app/package.json` 的 `main` 换成自己的 JS 入口，让 QQ
+启动后直接执行它。QSICK 走过一次，在本版本客户端上必然失败，而且失败得很彻底：
 
 | 对 `package.json` 的动作 | `[preload]` 成功次数 | 结果 |
 | --- | --- | --- |
@@ -127,11 +237,9 @@ NapCat 的思路是把客户端 `resources/app/package.json` 的 `main` 换成�
 | 加一个无害的键 | 0 | 弹「退出」框 |
 | **只改缩进** | 0 | 弹「退出」框 |
 
-`[preload] succeeded` 是客户端自己打的日志，`major.node` 与 `wrapper.node` 各
-一条；0 条就意味着引擎根本没起来。
-
-**只改缩进也失败**这一行是关键：QQ 对 `package.json` 做的是**内容哈希**校验，
-不是解析后比对字段。改一个字节就等于改文件，没有"小心地改"的余地。
+`[preload] succeeded` 是客户端自己打的日志，`major.node` 与 `wrapper.node` 各一条；
+0 条就意味着引擎根本没起来。**只改缩进也失败**是关键：QQ 对 `package.json` 做的是
+**内容哈希**校验，不是解析后比对字段。改一个字节就等于改文件，没有"小心地改"的余地。
 
 校验清单是四个文件，签名存在 `resources/app/application.json` 里（每个 344 字符，
 RSA-3072），校验实现位于 `major.node`：
@@ -142,15 +250,12 @@ application.asar   wrapper.node   major.node   package.json
 
 ### NapCat 为什么不会被检出
 
-它**不动磁盘上的文件**。改好的 `package.json` 放在 NapCat 自己的目录
-（`qqnt.json`），再由 `NapCatWinBootHook.dll` 在进程内拦截文件读取
-（`CreateFileW` / `GetFileInformationByHandleEx` / `GetFileInformationByName`），
-把路径重定向到那份副本。磁盘上的文件签名依旧有效。
+它**不动磁盘上的文件**。改好的 `package.json` 放在 NapCat 自己的目录（`qqnt.json`），
+再由 `NapCatWinBootHook.dll` 在进程内拦截文件读取（`CreateFileW` /
+`GetFileInformationByHandleEx` / `GetFileInformationByName`），把路径重定向到那份副本。
+磁盘上的文件签名依旧有效。
 
-整套链路（摘自 `NapCatQQ-4.18.42` 的 `NapCat-main-integrity-report.md`，并已核对
-`NapCat.Shell.Windows.OneKey` 里的二进制）：
-
-```
+```text
 NapCatWinBootMain.exe
   CreateProcessW(QQ.exe, CREATE_SUSPENDED)   → 注入 NapCatWinBootHook.dll
   CreateRemoteThread(LoadLibraryW) → ResumeThread
@@ -162,130 +267,51 @@ NapCatWinBootMain.exe
           loadNapCat.js             → NapCat 自己的 loader
 ```
 
-一个易踩的细节：`NapCatWinBootMain.exe` 是按**自己所在目录**拼
-`"<dir>\QQ.exe"` 和 `"<dir>\NapCatWinBootHook.dll"` 的，不读取命令行里的路径。
-所以这套 kit 必须放进客户端目录才能跑（`launcher.bat` 也是靠 `cd` 到 NapCat
-目录来实现这一点）。
+一个易踩的细节：`NapCatWinBootMain.exe` 是按**自己所在目录**拼 `"<dir>\QQ.exe"` 与
+`"<dir>\NapCatWinBootHook.dll"` 的，不读命令行里的路径。所以这套 kit 必须放进客户端
+目录才能跑。
 
 ### 为什么 QSICK 不照搬这套 hook
 
-试过了，在本版本客户端上**注入 hook 反而会失败**。对照实验（同一份客户端副本，
-唯一差别是走不走 NapCat 启动器）：
+试过了，在本版本客户端上**注入 hook 反而会失败**。对照实验（同一份客户端副本，唯一差别
+是走不走 NapCat 启动器）：
 
 | 场景 | `[preload]` 成功次数 | 结果 |
 | --- | --- | --- |
 | A 直接启动 `QQ.exe`，无 kit | 2 | 正常启动 |
 | B 经 `NapCatWinBootMain.exe` 注入 hook | 0 | 弹「退出」框（文件已损坏） |
 
-也就是说：不注入一切正常，一注入就挂。那份 hook 是为 9.9.22 / 9.9.37 写的，
-与本版本客户端不匹配。
-
-报告自己也列了失效条件，其中两条正好对上：
-
-- hook 只覆盖 `CreateFileW` / `GetFileInformationByName` /
-  `GetFileInformationByHandleEx`。若校验改用 `NtCreateFile`、`CreateFile2`、
-  `GetFileAttributesExW`、内存映射或直接解析 ASAR，就会漏掉；
-- 报告称「NapCat 能跑 ⟹ 校验器不通过被 hook 的 API 做字节比对」，但那条推论
-  在本客户端不成立——实测连**只改缩进**都会失败，说明校验确实比对了字节。
-
-要自己走这条路的代价：写一个 hook 上述文件 API 的 DLL，并且逐版本跟进客户端的
-校验实现。这是一块独立的 native 工作，目前没有做。
-
-### 所以 pipe 这样启动
-
-原版 `QQ.exe` 照常启动，**四个受校验的文件一个字节都不动**，校验必定通过；
-收发由 `transport/pipe.py` 用 `CreateRemoteThread(LoadLibraryW)` 注入
-`qsick_payload.dll` 接管命名管道。
-
-代价是**窗口会出现**——原版入口就是建窗口的那个。换来的是"一定能启动"，而不是
-卡在「文件已损坏」上。
-
-实测（全新 pipe 实例，直接启动它自己的 `QQ.exe`）：
-
-```
-[preload] succeeded : 2
-文件已损坏          : False
-```
+那份 hook 是为 9.9.22 / 9.9.37 写的，与本版本客户端不匹配。要自己走这条路，代价是写一个
+hook 上述文件 API 的 DLL，并逐版本跟进客户端校验——一块独立的 native 工作，目前没有做。
 
 ### 老实例
 
-早前版本的 `start()` 会往实例里装一个 `qsick_pipe_loader.js` 并改 `main`，那种
-实例现在启动会弹「文件已损坏」。`start()` 每次启动前都会调用
-`remove_loader()` 把它还原：`main` 换回原版、删掉我们加的文件。幂等——没装过的
-实例不被触碰。
+早前版本的 `start()` 会往实例里装一个 `qsick_pipe_loader.js` 并改 `main`，那种实例现在
+启动会弹「文件已损坏」。`start()` 每次启动前都会调用 `remove_loader()` 还原：`main`
+换回原版、删掉我们加的文件。幂等——没装过的实例不被触碰。
 
-## 获取模板的来源
+## 8. 三条路线的区别
 
-模板从一份**完整官方客户端**生成，按顺序找：
-
-| 顺序 | 位置 |
-| --- | --- |
-| 1 | `%QSICK_QQ_SOURCE%` |
-| 2 | `{项目根}\QQNT-<版本>` |
-| 3 | `%ProgramFiles%\Tencent\QQNT` |
-| 4 | `%ProgramFiles(x86)%\Tencent\QQNT` |
-
-找不到就是明确报错（不会静默建出一个起不来的实例），"新建实例"对话框会把原因
-显示出来。模板本身不随仓库分发（1.1 GB），已在 `.gitignore` 里。
-
-## 三条路线的区别
-
-同样是"不打开 QQ 界面也能收发消息"，三条路线的切入点不同。下面 NapCat 一行是
-读它的源码与二进制确认过的；SnowLuma 只标注了已知的一项（注入），其余没有本地
-源码可查，不臆测：
-
-| | NapCat | SnowLuma | QSICK 的 `headless` | QSICK 的 `pipe` |
+| | NapCat | SnowLuma | QSICK headless | QSICK pipe |
 | --- | --- | --- | --- | --- |
 | 起点 | 原版 `QQ.exe` | 原版 `QQ.exe` | 裸 Node | 原版 `QQ.exe` |
 | 关键手段 | 改写 `main` + hook 文件读取 | 注入 DLL | 直接 `require` wrapper.node | 注入 DLL |
-| 动磁盘上受校验的文件 | **不动**（改的是副本） | 不动 | 不适用 | **不动** |
-| 用 Electron 主进程 | 用 | 未知 | **不用** | 用 |
-| 有窗口 | 无 | 未知 | 无 | **有** |
+| 动磁盘上受校验的文件 | 不动（改的是副本） | 不动 | 不适用 | **不动** |
+| 用 Electron 主进程 | 用 | 未知 | 不用 | 用 |
+| 有窗口 | 无 | 未知 | 无 | 有（启动后隐藏） |
 
-**NapCat 是"改 main + hook 读取"。** 官方客户端的 `resources/app/package.json` 里
-`main` 原本指向 `./application.asar/app_launcher/index.js`；NapCat 把它换成自己的
-`./loadNapCat.js`，于是 `QQ.exe` 启动后执行的是 NapCat 的入口：在 Electron 主进程里
-`await app.whenReady()`，然后直接 `dlopen` 加载 `wrapper.node` 并初始化引擎与登录
-服务。**没有创建 BrowserWindow**——它换的是 JS 入口，接管的是主进程。
+NapCat 与 SnowLuma 两项的结论来自其源码 / 二进制核对；SnowLuma 本地无源码，除"注入"
+外未做核实。QSICK 的 pipe 走注入：原版启动、四文件不动、`CreateRemoteThread` 注入
+`qsick_pipe.dll`，代价是窗口会出现（随后隐藏）。
 
-关键在于它**不改磁盘上那份**：改好的 `package.json` 放在 NapCat 自己的目录，由
-`NapCatWinBootHook.dll` 在进程内拦截文件读取把路径重定向过去。所以完整性校验看到
-的仍是原文件，能过。
-
-**SnowLuma 是"注入"。** 据其说明，客户端照常启动，另用注入器把 DLL 塞进已经
-跑起来的 `QQ.exe`，靠 hook 接管收发路径。（本地没有它的源码，除"注入"这一点外
-未做核实，所以上面表格里其余几项标为未知。）
-
-**QSICK 的 pipe 走的是注入这条路**：原版 `QQ.exe` 启动，四个受校验的文件一字节
-不动，再用 `CreateRemoteThread(LoadLibraryW)` 注入 `qsick_payload.dll`。代价是
-窗口会出现。
-
-**QSICK 的 headless 比两者都更彻底**：连 `QQ.exe` 都不启动，用裸 Node 进程
-（不是 Electron）直接 `require` `wrapper.node`，由自造的 `QQNT.dll` 垫片补上它
-需要的 napi/uv 符号。
-
-`pipe` 之所以要一整份客户端，是因为它真的要跑 `QQ.exe`；`headless` 只要
-`wrapper.node`，所以能共用一份 `runtime/`。
-
-## 目录
+## 9. 目录与不入库的东西
 
 ```
-headlessClient/
-  C0/                                  ← headless：几个 json + host.js + data/
-  C1/                                  ← pipe：完整客户端 + data/（不含任何改写）
-    QQ.exe
-    launch.bat                         ← 手工启动用（正常由 WebUI 的「启动」拉起）
-    versions/9.9.33-52230/resources/app/
-      package.json                     ← 原版，一字节未改
-      wrapper.node / major.node /      ← 原版客户端文件（硬链接）
-      application.asar / application.json
-    data/status.json                   ← 与 headless 同一套字段
-instanceTemplates/                     ← pipe 模板，不入库
-runtime/                               ← headless 共用的客户端副本，不入库
-temp/                                  ← 所有临时产物，不入库
+headlessClient/          ← 整个不入库：登录态与客户端副本
+instanceTemplates/       ← pipe 模板（1.1 GB），不入库
+runtime/                 ← headless 共用的客户端副本，不入库
+temp/                    ← 所有临时产物，不入库
 ```
 
-`headlessClient/` 整个不入库：里面是登录态与客户端副本，都不该进版本历史。
-
-`launch.bat` 现在只是"手工排查时双击看看"的入口；正常流程是从 WebUI 点「启动」，
-由 `start()` 拉起同样的命令。它不再需要用户先手动开 QQ。
+`headlessClient/` 里是登录态与客户端副本，都不该进版本历史。删除会话只删
+`dll/<tmp_id>/`；要连客户端一起删，删整个 `Pipe/` 实例，再重建。

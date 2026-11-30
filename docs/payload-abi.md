@@ -8,7 +8,6 @@ Python core 与原生载荷是各自独立的构建产物，二者以本文档�
 | --- | --- |
 | 控制管道 | `\\.\pipe\qsick.<pid>.ctl`（请求，client -> payload） |
 | 响应管道 | `\\.\pipe\qsick.<pid>.rsp`（应答，payload -> client） |
-| 事件管道 | `\\.\pipe\qsick.<pid>.evt`（事件，payload -> client） |
 | 事件管道 | `\\.\pipe\qsick.<pid>.evt`（payload → core，单向） |
 | 前缀覆盖 | `QSICK_PIPE_PREFIX`（载荷）/ `transport.pipe_prefix`（core） |
 | 编码 | 小端序，正文为 JSON |
@@ -36,7 +35,7 @@ Ops：`1 HELLO`、`2 SEND`、`3 ACK`、`4 REPLY`、`5 EVENT`、`6 LOGIN`、`7 ER
 
 握手过程：
 
-1. core 连接两条管道；
+1. core 连接控制、响应、事件三条管道；
 2. core 发送 `HELLO`（请求 id 为 1）；
 3. 载荷以状态 0 回复 `HELLO`；
 4. 载荷至少推送一次 `LOGIN`（`{"logged_in":bool,"uin":"...","nickname":"..."}`）；
@@ -88,8 +87,9 @@ core 会上报 `retcode = 1502`。
 并继续运行。
 
 适配器动作以**动作名作为 op 名**，并将校验后的参数对象原样转发。
-`docs/payload-ops.md` 是一份生成的清单，列出仍需线上实现的 168 个 op；由 core
-直接支撑的 74 个动作永远不会到达载荷。
+`docs/payload-ops.md` 是生成出来的 op 清单（168 行）；按当前注册表（247 条），
+内核直撑 79 条、等载荷实现 135 条、经 `service_call` 组合 30 条、已绑定 op 3 条。
+两个数字不能直接相减——一个按 op 计，一个按动作计。
 
 ## 4. 事件（`EVENT` + `cmd`）
 
@@ -155,6 +155,18 @@ QSICK_RECV_RVA=<hex>
 约束：64 位 Python、位数与 QQ 一致，以及当 QQ 以提权方式运行时需要提权。手动映射
 （manual mapping）有意未实现（见 `src/qsick/transport/injector.py` 中的 docstring）。
 
+### 管道认证
+
+| `transport.pipe_auth` | 行为 |
+| --- | --- |
+| `random`（默认） | 注入器为每个会话生成一个 128 位令牌，写入 `<session_dir>/<pid>.token`；载荷启动时读它。管道名变成 `qsick.<pid>.<token>.ctl / .evt`，`HELLO.msg` 必须等于该令牌 |
+| `fixed` | 机制相同，但令牌来自 `transport.pipe_token` 或 `QSICK_PIPE_TOKEN` |
+| `none` | 普通管道名，无令牌、无校验——仅用于本机单用户调试，core 会记一条警告 |
+
+`session_dir` 默认 `%TEMP%\qsick\sessions`，必须对 QSICK 与 QQ 进程都可写。
+令牌不匹配表现为 `status = -2`、`msg = "nonce mismatch"`，core 按传输错误上报，
+不会无限重试。管道按 PID 划分且仅限本地，它们保护的是机器，不是管道本身。
+
 ## 7. 钩子偏移表
 
 `offsets.json` 会被嵌入到载荷中：
@@ -162,7 +174,7 @@ QSICK_RECV_RVA=<hex>
 ```json
 {
   "entries": [
-    {"version": "9.9.22-40990", "arch": "x64", "send": "37a9004", "recv": "37a4bd0", "verified": true, "note": "..."}
+    {"version": "9.9.33-52230", "arch": "x64", "send": "367FE18", "recv": "36835CC", "verified": false, "note": "Cross-reference: NapCat packet.json 9.9.33-52230-x64; not validated on a live client"}
   ]
 }
 ```
@@ -173,7 +185,9 @@ QSICK_RECV_RVA=<hex>
   `QSICK_ALLOW_UNVERIFIED=1`，因为错误的 RVA 会破坏客户端，而不是让操作失败。
 - 环境变量中的 RVA（`QSICK_SEND_RVA` / `QSICK_RECV_RVA`）会针对单个构建覆盖该表。
 
-随附的偏移表是空的：以上内容都尚未在真实客户端上验证过。
+随附的表里只有一条 9.9.33-52230 的条目，且 `verified: false`——偏移是对照 NapCat 的
+`packet.json` 交叉取得的，还没有在真实客户端上验证。只在一次性账号上设置
+`QSICK_ALLOW_UNVERIFIED=1` 抓包测试，成功后再把 `verified` 翻成真。
 
 ## 8. 蹦床
 

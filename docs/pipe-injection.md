@@ -3,6 +3,11 @@
 pipe 实例启动的是**原版 QQ.exe**，不做任何文件改动；所有定制由一个注入的 DLL
 （`native/qsick-pipe/`）在进程内完成。
 
+> **状态说明（2026-11-30）。** 本文写于 2026-11-15，记录当时的注入实验与逆向结论。
+> 其中三处已被后续实测推翻，正文相应段落已改写：挂起启动（先否后肯）、`--no-sandbox`
+> （从"必需"变成"默认不加"）、数据目录（Documents 钩子方案已回退）。当前行为以
+> [instances.md](instances.md) §3/§4 与 `src/qsick/headless.py` 为准。
+
 ## 为什么是这个形态
 
 要求里说"阻止 electron 的启动"，实测下来要拆成两件事看：
@@ -23,37 +28,40 @@ pipe 实例启动的是**原版 QQ.exe**，不做任何文件改动；所有定�
 
 ```
 QSICK
-  └─ Popen(QQ.exe --no-sandbox --user-data-dir=<实例>/owndata/userdata)
-       └─ 20~40 ms 内 CreateRemoteThread(LoadLibraryW) 注入 qsick_pipe.dll
-            ├─ 隐藏窗口（IAT hook + 扫窗线程）
-            ├─ 数据目录重定向（Documents → <实例>/owndata）
-            └─ 记录握手值供 QSICK 读回
+  └─ CreateProcess(QQ.exe --user-data-dir=<实例>/owndata/userdata/<账号>, CREATE_SUSPENDED)
+       ├─ CreateRemoteThread(LoadLibraryW) 注入 qsick_pipe.dll
+       ├─ 绑定 Job Object（此后创建的子进程都随实例回收）
+       ├─ ResumeThread，客户端开始初始化
+       ├─ 隐藏窗口（IAT hook + 扫窗线程）
+       ├─ TEMP/TMP 指向 <实例>/owndata/temp；业务数据根按 QQ 自己的配置取
+       └─ 记录握手值供 QSICK 读回
 ```
 
 `QQ.exe` 是 QSICK 的子进程；父进程退出后实例也随之结束。
 
-### 为什么不用 `CREATE_SUSPENDED`
+### 挂起启动：先否后肯
 
-要求里写的是"先凝滞 QQ.exe 的启动，注入，再恢复"。实测**这条路走不通**：
+最早按"先凝滞、注入、再恢复"试，**当时**这条路走不通：
 
 ```
-普通启动                      -> 存活，有窗口，4 个子进程
-CREATE_SUSPENDED + ResumeThread -> 12 秒后 0x80000003 退出
-空白 DLL（DllMain 只 return TRUE）注入挂起进程 -> 同样 0x80000003
+普通启动                          -> 存活，有窗口，4 个子进程
+CREATE_SUSPENDED + ResumeThread   -> 12 秒后 0x80000003 退出
+空白 DLL（DllMain 只 return TRUE） -> 同样 0x80000003
 ```
 
-空白 DLL 也崩，说明不是注入代码的问题，而是挂起本身破坏了 QQ 的初始化。
-逆向笔记把这个 `int3` 定位在 `QQNT.dll+0x26B6E3A`，是启动/sandbox 校验
-（`0x26B6DFD` 处检查 `--no-sandbox`）。
+空白 DLL 也崩，当时判断是"挂起本身破坏了 QQ 的初始化"，并把那个 `int3` 定位在
+`QQNT.dll+0x26B6E3A`（`0x26B6DFD` 处检查 `--no-sandbox`）。于是改成"正常启动、立刻注入"：
+实测注入在 19~40 ms 内完成，远早于 Electron 建窗口。
 
-所以改成**正常启动、立刻注入**：实测注入在 19~40 ms 内完成，远早于 Electron
-创建窗口（正常启动到出现窗口要 1 秒以上），目的（在 Electron 起来之前接管）同样
-达到，而且不会踩那个校验。
+后来的复测推翻了这个因果：同样挂起、同样空白 DLL，在**目录 ACL 正常**的实例里能正常跑。
+真正的原因是实例目录带着特殊 ACL（沙箱环境留下的），而不是挂起本身。现在用的是
+`CREATE_SUSPENDED`——冻结路径下 `usable env on JS thread` 从不出现，挂起路径每次都出现：
+差别在 DLL 的导入补丁能不能赶上 QQ 的 napi 注册那一波。
 
-### `--no-sandbox` 是必需的
+### `--no-sandbox` 不是必需的（曾经看起来是）
 
-不加它，QQ 会在启动约 12 秒后以 `0x80000003` 退出——即使完全不注入也一样。
-逆向笔记对这个校验的描述：
+不加它，QQ 曾在启动约 12 秒后以 `0x80000003` 退出——即使完全不注入也一样；加上就好了。
+当时的逆向笔记把这条校验描述成：
 
 ```
 0x26b6dfd  lea  rdx, "no-sandbox"
@@ -61,6 +69,11 @@ CREATE_SUSPENDED + ResumeThread -> 12 秒后 0x80000003 退出
 0x26b6e11  jne  0x26b6e31      ; 有 --no-sandbox -> 直接返回
 0x26b6e2c  jmp  0x26b6e3a      ; 否则校验失败 -> int3
 ```
+
+但"必需"的结论建立在 ACL 异常的实例目录上。ACL 修好后 QQ 自己就能起来，
+`--no-sandbox` 从"必需品"变成"新的故障源"：关掉 Chromium 沙箱后，QQ 反而判定
+"个人文件夹未授权"，用弹窗顶替崩溃，更难排查。现在默认不加，确实需要时用
+`QSICK_PIPE_NO_SANDBOX=1` 临时打开。
 
 ## DLL 做了什么
 
@@ -81,17 +94,24 @@ CREATE_SUSPENDED + ResumeThread -> 12 秒后 0x80000003 退出
 注入后        : MainWindowHandle=0    扫窗线程隐藏 10 个窗口
 ```
 
-### 数据目录重定向
+### 数据目录：钩子方案已回退
 
-把 `SHGetFolderPathW` / `SHGetKnownFolderPath` 的 **Documents** 结果换成
-`<实例>/owndata`。QQ 由此把 `Tencent Files` 写进实例目录，而不是用户
-`Documents` 下——多实例不会互相抢，也不会碰到用户自己那份。
+早先把 `SHGetFolderPathW` / `SHGetKnownFolderPath` 的 **Documents** 结果换成
+`<实例>/owndata`，想让 QQ 把 `Tencent Files` 写进实例目录。实测两个手段都没达到目的：
 
-只重定向 Documents：其它 shell 文件夹必须保持原值，否则 QQ 找不到自己的安装目录
-和临时目录。
+- 钩子报告生效（`g_qsickDataDirHooked == 1`），QQ 仍往真实用户目录写；
+- 实例启动后稳定弹"个人文件夹保存位置无效"，指名 `{QQ 文件目录}\Tencent Files`。
 
-Electron 自己的 userData（Cache、Cookies、Local Storage、Crashpad）由命令行参数
-`--user-data-dir` 一并指到 `<实例>/owndata/userdata`，那是参数管得着的部分。
+原因是 QQ 的业务数据根不来自文档目录，而是读
+`<公共文档>\Tencent\QQ\UserDataInfo.ini` 的 `[UserDataSet] UserDataSavePath`；文档目录
+只是配置缺失时的兜底。改文档等于改那条永不执行的分支，而真正的配置仍指向共享目录——
+QQ 请求它、钩子让它看起来不存在，于是 QQ 拒绝继续。
+
+现在按 QQ 自己的方式取数据根（`QSICK_QQ_DATA_ROOT` 可覆盖），并在实例创建时给该目录
+授权；`APPDATA` / `LOCALAPPDATA` 保持真实值。Electron 的 userData（Cache、Cookies、
+Local Storage、Crashpad）仍由 `--user-data-dir` 指到
+`<实例>/owndata/userdata/<账号>`——那是参数管得着的部分，且必须按账号分，否则两个进程
+同时写同一份会互相破坏 Cookies。
 
 ### 与 QSICK 的握手
 

@@ -26,12 +26,13 @@ QSICK 沿一条不可移动的分界线切开：**必须跑在 `QQ.exe` 里的�
 | 注入驱动（进程发现、`CreateRemoteThread`） | Python（`transport/injector.py`） | 普通 Win32 API，`ctypes` 完全够用 |
 | 帧协议 | 两边 | 一份头布局、两套实现，两侧都有测试 |
 | 消息语义、OneBot 映射 | Python | 可热重载，改字段不用重新编译 |
-| 动作 | Python | 约 240 个入口；插件还能在运行时追加 |
+| 动作 | Python | 247 个入口；插件还能在运行时追加 |
 | WebUI、插件 | Python | 与内核同进程，不额外跳一跳 |
 
-### 无头宿主的 `QQNT.dll` 垫片
+### 无头宿主的 `QQNT.dll` 垫片（headless，已弃用）
 
-无头实例不启动完整的 QQ 客户端，而是让 `host.js` 直接加载 QQ 的 `wrapper.node`。
+headless 实例不再推荐（见 `instances.md`），这条链路保留以兼容旧实例。它不启动完整的
+QQ 客户端，而是让 `host.js` 直接加载 QQ 的 `wrapper.node`。
 但 `wrapper.node` 需要从 `QQNT.dll` 导入一百多个 `napi_*` / `uv_*` / V8 符号——没有
 QQ 主程序，这些符号就没人提供，模块加载会失败。
 
@@ -66,7 +67,7 @@ build\build_qqnt_shim.bat
 → `link`，最后用 `dumpbin` 自检：导出数必须是 102、入口点不能是 0、依赖只能是
 `KERNEL32.dll` / `ADVAPI32.dll`。
 
-`build/QQNT.dll` 是**运行时依赖**（`headless.py` 会把它复制进每个实例的 runtime），
+`build/QQNT.dll` 是**运行时依赖**（headless 实例启动时会把它复制进该实例的 runtime），
 所以它以预编译形式入库，编译中间文件（`.obj/.lib/.exp/.pdb/.ilk/.tlog`）被 `.gitignore`
 排除。
 
@@ -79,8 +80,12 @@ build\build_qqnt_shim.bat
 
 ## 多实例：一条消息的归属
 
-消息处理已经从"一个全局运行时"下放到**每个实例**。一个实例（`C0`、`C1` …）在 QQ 侧
-就是一个登录的号，它拥有自己的消息数据库、自己的消息处理器、自己的一组网络配置。
+消息处理已经从"一个全局运行时"下放到**每个实例**。一个实例在 QQ 侧就是一个登录的号，
+它拥有自己的消息数据库、自己的消息处理器、自己的一组网络配置。
+
+实例的形态有两代：现在是 `Pipe`——一份客户端被重复启动，每次启动是一个**会话**
+（`Pipe/dll/<tmp_id>/`，各自一个进程与端口）；早期是 `C0`、`C1`…… 每个账号一个目录
+（headless，或每个账号各铺一份客户端）。无论哪一代，归属规则相同。
 
 ```
 QQ 宿主 --事件--> 实例的消息处理器
@@ -98,7 +103,9 @@ QQ 宿主 --事件--> 实例的消息处理器
 
 ```
 宿主机事件
-  → HeadlessTransport.push（按实例归类，附带 instance / account）
+  → transport.push（按实例归类，附带 instance / account）
+       pipe：每个会话写自己的 dll/<tmp_id>/events.jsonl（原生包另走 packet-events.jsonl），
+             core 从文件读；headless：POST /api/headless/event
   → Runtime._handle
       · login 事件        → 该实例的 LoginState
       · message.*         → Message.from_payload
@@ -155,19 +162,31 @@ src/qsick/onebot/actions/
 
 - 加一个动作 = 建一个模块 + 加一条 JSON。没有中央的 `if/elif`。
 - 计划中的条目也有模块（`class X(PlannedAction)`）；把 `status` 改成 `implemented`
-  并实现 `run()` 就是全部升级步骤。当前 242 条全部已是 `implemented`；QQ 能否真的执行
+  并实现 `run()` 就是全部升级步骤。当前 247 条全部已是 `implemented`；QQ 能否真的执行
   由运行时判定（不支持的 op 回 `1502`）。
 - `verify_catalog()`（测试使用）检查每条 JSON 都有模块、有类、并且真的覆写了 `run()`。
 
-按类别的分布（总数 / 内核实现）：
+每条记录还有两个字段描述"谁来执行"：
+
+| `wire` | 条数 | 含义 |
+| --- | ---: | --- |
+| `core` | 79 | 内核直接完成，永不到达载荷 |
+| `pending` | 135 | 已注册适配器，等 QQ 侧的载荷 op |
+| 无 | 30 | QQ 空间系列，经 `service_call` 组合调用，不绑定单一 op |
+| `payload` | 3 | 已绑定的载荷 op（`service_methods`、`service_call`、`get_group_notices`） |
+
+`pending` 不等于"不可用"：部分动作由 `actions/base.py` 组合多个 op 实现。真正的运行时
+结论要看 `docs/` 里的实测表，而不是这个字段。
+
+按类别的分布（总数 / 其中 `wire=core`）：
 
 | 类别 | 动作数 | 内核实现 |
 | --- | ---: | ---: |
-| extended | 53 | 4 |
-| group | 30 | 12 |
-| qzone | 29 | 0 |
+| extended | 51 | 6 |
+| qzone | 33 | 3 |
+| group | 31 | 12 |
 | group_admin | 23 | 8 |
-| system | 19 | 18 |
+| system | 21 | 18 |
 | group_file | 19 | 2 |
 | friend | 18 | 11 |
 | message | 12 | 9 |
@@ -177,7 +196,9 @@ src/qsick/onebot/actions/
 | stream | 5 | 0 |
 | flash | 3 | 1 |
 | packet | 3 | 2 |
-| guild / ark / request | 各 2 个 | 0 / 0 / 2 |
+| guild | 2 | 0 |
+| ark | 2 | 0 |
+| request | 2 | 2 |
 
 ## 动作分发
 
@@ -279,7 +300,8 @@ src/qsick/
   webui/       FastAPI 应用、Jinja2 模板、静态资源
 protocols/            聊天/存储协议适配器（一个目录 = 一个协议）
 plugins/guard/        参考的白/黑名单插件
-headlessClient/       每账号宿主实例（C0、C1……）——运行时数据
+headlessClient/       实例目录：Pipe（单客户端多会话）与早期的 C0、C1……——运行时数据
+headlessClient/Pipe/dll/<tmp_id>/   一个 pipe 会话：端口、DLL 副本、任务与事件流
 market/               远程插件市场服务的源码
 native/qsick-payload/ C++ DLL（管道 + 跳板 + 钩子）
 docs/                 架构、协议、payload ABI、插件 API
@@ -292,9 +314,13 @@ tests/                pytest 套件 + Node 宿主测试
 
 ## 路线图
 
-1. **在真实客户端上验证偏移**并填好 `offsets.json`（真实流量唯一的阻塞点）。
-2. **补齐仍返回 `1502` 的 payload op**（`group_file`、`qzone`、`group_album`……）。
-   242 条目录项都已是注册适配器；缺的是 QQ 侧的线路支持，不是 Python 模块。
-3. **Windows CI 上的 payload 测试**：对本地 DLL 的跳板探针、帧模糊测试。
-4. **反向 WS 增强**：按 URL 的重连策略、`X-Client-Role` 变体。
-5. **重连时的令牌轮换**，以及限制到当前用户的管道 ACL。
+1. **在真实客户端上验证偏移**：`offsets.json` 里已有一条 9.9.33-52230 的条目，但
+   `verified: false`，来源是对照 NapCat 的表交叉取得。这是真实流量唯一的阻塞点。
+2. **补齐仍返回 `1502` 的 payload op**（`group_file`、`qzone`、`group_album`、`stream`……）。
+   247 条目录项都已是注册适配器；缺的是 QQ 侧的线路支持，不是 Python 模块。按当前注册表，
+   79 条内核直撑、135 条等载荷实现、30 条经 `service_call` 组合、3 条已绑定 op。
+3. **pipe 会话的稳定性**：目录 ACL、隐藏窗口、被占用 DLL 的回收，以及多会话共享数据根时
+   的相互影响。
+4. **Windows CI 上的 payload 测试**：对本地 DLL 的跳板探针、帧模糊测试。
+5. **反向 WS 增强**：按 URL 的重连策略、`X-Client-Role` 变体。
+6. **重连时的令牌轮换**，以及限制到当前用户的管道 ACL。

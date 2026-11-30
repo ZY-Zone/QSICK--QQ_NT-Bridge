@@ -4,8 +4,22 @@
 标记为 *pending* 的操作在核心层已完全接通（参数校验、返回码、WebUI），但
 仍需要在原生 payload 中补上 QQ 侧实现。
 
-- 核心层已支持的动作：**74**
-- 尚待 QQ 侧联调的 payload 适配器：**168**
+- 核心层已支持的动作：**79**
+- 尚待 QQ 侧联调的 payload 适配器：**135**
+
+口径（2026-11-30，`actions.json` 共 247 条，按动作计）：
+
+| `wire` | 条数 | 说明 |
+| --- | ---: | --- |
+| `core` | 79 | 内核直接完成，永不到达载荷 |
+| `pending` | 135 | 已注册适配器，等 QQ 侧实现 |
+| 无 | 30 | QQ 空间系列，经 `service_call` 组合 |
+| `payload` | 3 | 已绑定 op：`service_methods`、`service_call`、`get_group_notices` |
+
+下面「待实现操作」表是 168 行 = **135 条 `pending` + 30 条不绑定单一 op 的动作**
+（QQ 空间系列，走 `service_call`）+ **3 条已绑定 op**。后两类在动作层不经过
+"一个动作一个 op"的路径，但载荷侧仍要这些操作存在。逐条归属以 `actions.json` 的
+`wire` 字段为准，不要用行数反推。
 
 ## 待实现操作
 
@@ -182,7 +196,7 @@
 
 ## 核心层已支持的动作（无需 payload 改动）
 
-`can_send_image`, `can_send_record`, `clean_cache`, `create_group_file_folder`, `delete_flash_file`, `delete_friend`, `delete_msg`, `fetch_emoji_like`, `friend_poke`, `get_cookies`, `get_credentials`, `get_csrf_token`, `get_file`, `get_flash_file_list`, `get_flash_file_url`, `get_forward_msg`, `get_friend_list`, `get_friend_msg_history`, `get_friend_relation_list`, `get_friend_status_list`, `get_friends_with_category`, `get_group_admin_list`, `get_group_at_all_remain`, `get_group_file_url`, `get_group_files_by_folder`, `get_group_honor_info`, `get_group_info`, `get_group_list`, `get_group_member_count`, `get_group_member_info`, `get_group_member_list`, `get_group_msg_history`, `get_group_root_files`, `get_group_share_ark`, `get_group_shut_list`, `get_image`, `get_login_info`, `get_msg`, `get_msg_emoji_likes`, `get_online_clients`, `get_private_file_url`, `get_recent_contact`, `get_recent_contact_list`, `get_record`, `get_rkey`, `get_status`, `get_stranger_info`, `get_unidirectional_friend_list`, `get_version_info`, `group_poke`, `mark_msg_as_read`, `oidb_call`, `rename_flash_file`, `send_group_msg`, `send_like`, `send_msg`, `send_packet`, `send_poke`, `send_private_msg`, `set_friend_add_request`, `set_friend_remark`, `set_group_add_request`, `set_group_admin`, `set_group_ban`, `set_group_card`, `set_group_kick`, `set_group_leave`, `set_group_name`, `set_group_remark`, `set_group_special_title`, `set_group_whole_ban`, `set_input_status`, `set_msg_emoji_like`, `set_restart`
+`can_send_image`, `can_send_record`, `clean_cache`, `create_group_file_folder`, `delete_flash_file`, `delete_friend`, `delete_msg`, `delete_qzone_comment`, `delete_qzone_reply`, `fetch_emoji_like`, `friend_poke`, `get_cookies`, `get_credentials`, `get_csrf_token`, `get_file`, `get_flash_file_list`, `get_flash_file_url`, `get_forward_msg`, `get_friend_list`, `get_friend_msg_history`, `get_friend_relation_list`, `get_friend_status_list`, `get_friends_with_category`, `get_group_admin_list`, `get_group_at_all_remain`, `get_group_file_url`, `get_group_files_by_folder`, `get_group_honor_info`, `get_group_info`, `get_group_list`, `get_group_member_count`, `get_group_member_info`, `get_group_member_list`, `get_group_msg_history`, `get_group_root_files`, `get_group_share_ark`, `get_group_shut_list`, `get_image`, `get_login_info`, `get_msg`, `get_msg_emoji_likes`, `get_online_clients`, `get_private_file_url`, `get_qzone_share_ark`, `get_recent_contact`, `get_recent_contact_list`, `get_record`, `get_rkey`, `get_status`, `get_stranger_info`, `get_unidirectional_friend_list`, `get_version_info`, `group_poke`, `mark_msg_as_read`, `oidb_call`, `rename_flash_file`, `send_group_forward_msg`, `send_group_msg`, `send_like`, `send_msg`, `send_packet`, `send_private_forward_msg`, `send_private_msg`, `send_poke`, `set_friend_add_request`, `set_friend_remark`, `set_group_add_request`, `set_group_admin`, `set_group_ban`, `set_group_card`, `set_group_kick`, `set_group_leave`, `set_group_name`, `set_group_remark`, `set_group_special_title`, `set_group_whole_ban`, `set_input_status`, `set_msg_emoji_like`, `set_restart`
 
 ## 调用约定
 
