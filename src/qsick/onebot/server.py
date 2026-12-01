@@ -260,6 +260,20 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
             return True
         return secrets.compare_digest(_token_of(request), expected)
 
+    def auth_status(request: Request | WebSocket) -> int:
+        """0 = ok，401 = 没带，403 = 带错。
+
+        规范的 `/:action` 要求把"未提供"和"不匹配"分成两个状态码；老的 body 形式历史上一直回 401，
+        这里只给规范路径用，`authorized()` 保持原样，避免既有客户端看到新的 403。
+        """
+        expected = config.access_token
+        if not expected:
+            return 0
+        supplied = _token_of(request)
+        if not supplied:
+            return 401
+        return 0 if secrets.compare_digest(supplied, expected) else 403
+
     def optional(method: str, condition: bool, path: str) -> Any:
         """Mount a handler only when this listener selected its protocol.
 
@@ -481,6 +495,106 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
                     hub.remove_sse(queue)
 
             return StreamingResponse(stream(), media_type="text/event-stream")
+
+    # OneBot 11 的 HTTP 规范是 `/:action`（GET/POST，参数走 query / 表单 / JSON body），
+    # 而本仓库原先只有两种 body-envelope 形式（`POST {http_path}` 与 `POST /action`）。这里把规范
+    # 路径补上，与原形式并存，并且**按规范回真实 HTTP 状态码**：
+    #
+    #   401 未提供 token / 403 token 不匹配 / 404 动作不存在 / 406 Content-Type 不支持 / 400 body 非法
+    #
+    # 那两种 body 形式继续用 200 + retcode：它们的客户端只看信封，改成 4xx 会把"动作失败"变成
+    # "网络错误"。于是同一个进程里有两套明确的约定，而不是一个折中。
+    #
+    # 注册顺序是这里最要紧的一件事：必须排在 `/health`、`/action`、`http_path`、`sse_path` 之后。
+    # Starlette 按注册顺序匹配，`/{action}` 会把所有剩下的 POST/GET 都吃掉；放在前面就会把 `/sse`
+    # 的 GET 流、`/action` 的 POST 抢走。
+    if config.enable_http and http_protocol != "milky":
+        _CONTENT_TYPES = ("application/json", "application/x-www-form-urlencoded")
+
+        async def action_by_path(request: Request, action: str) -> JSONResponse:
+            hub.note_http(1)
+            try:
+                failure = auth_status(request)
+                if failure:
+                    http_log.warn("onebot http rejected", reason="bad access_token", verb=request.method,
+                                  path=str(request.url.path))
+                    code = models.UNAUTHORIZED if failure == 401 else models.FORBIDDEN
+                    message = "unauthorized" if failure == 401 else "forbidden"
+                    return JSONResponse(models.fail(message, code), status_code=failure)
+
+                if runtime.registry.get(action) is None:
+                    return JSONResponse(models.fail(f"api not found: {action}", models.NOT_FOUND),
+                                        status_code=404)
+
+                body: dict[str, Any] = {}
+                if request.method == "POST":
+                    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+                    if content_type and content_type not in _CONTENT_TYPES:
+                        return JSONResponse(
+                            models.fail(f"unsupported content type {content_type!r}", models.BAD_REQUEST),
+                            status_code=406)
+                    try:
+                        if content_type == "application/x-www-form-urlencoded":
+                            form = await request.form()
+                            body = {key: value for key, value in form.items() if key != "access_token"}
+                        else:
+                            raw = await request.body()
+                            body = json.loads(raw) if raw else {}
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        return JSONResponse(models.fail("body is not valid JSON"), status_code=400)
+                    if not isinstance(body, dict):
+                        return JSONResponse(models.fail("body must be an object"), status_code=400)
+
+                # query 覆盖 body，与 NapCat 的 `{...req.body, ...req.query}` 一致：同一个键两处都出现时，
+                # 调用方通常是为了在不改 body 的情况下临时改写某个参数。`echo` 单独取，query 优先。
+                query_echo = request.query_params.get("echo")
+                query = {key: value for key, value in request.query_params.items()
+                         if key not in ("access_token", "echo")}
+                body_echo = body.pop("echo", None)
+                if "action" in body:
+                    # 老客户端的 body-envelope 形式误发到了路径上。动作名不一致时拒绝，而不是按路径
+                    # 静默执行另一个动作——那会让一次"调错地址"看起来像成功。
+                    claimed = str(body.get("action") or "")
+                    if claimed and claimed != action:
+                        return JSONResponse(models.fail(
+                            f"path action {action!r} disagrees with body action {claimed!r}"),
+                            status_code=400)
+                    params = {key: value for key, value in (body.get("params") or {}).items()
+                              if key != "access_token"}
+                else:
+                    params = body
+                params = {**params, **query}
+                echo = query_echo if query_echo is not None else body_echo
+                return JSONResponse(await handle_action(action, {**params, "echo": echo}))
+            finally:
+                hub.note_http(-1)
+
+        # 规范允许 `/:action/`（带尾斜杠）。默认的 redirect_slashes 会先回 307，客户端不跟随或跟随
+        # 时丢 body 都会让"参数莫名消失"；显式注册一条，直接 200。
+        # 老的 `/action` 别名也补上尾斜杠，避免它被 `/{action}/` 当成名为 action 的动作。
+        @optional("post", True, route_path("/action") + "/")
+        async def action_post_standard_slash(request: Request) -> JSONResponse:
+            return await action_post(request)
+
+        @optional("get", True, route_path("/action") + "/")
+        async def action_get_standard_slash(request: Request) -> JSONResponse:
+            return await action_get(request)
+
+        @optional("post", True, "/{action}/")
+        async def action_post_by_path_slash(request: Request, action: str) -> JSONResponse:
+            return await action_by_path(request, action)
+
+        @optional("get", True, "/{action}/")
+        async def action_get_by_path_slash(request: Request, action: str) -> JSONResponse:
+            return await action_by_path(request, action)
+
+        @optional("post", True, route_path("/{action}"))
+        async def action_post_by_path(request: Request, action: str) -> JSONResponse:
+            return await action_by_path(request, action)
+
+        @optional("get", True, route_path("/{action}"))
+        async def action_get_by_path(request: Request, action: str) -> JSONResponse:
+            return await action_by_path(request, action)
 
     # Milky routes exist only on listeners whose profile selected Milky. The configured base path
     # applies to every transport: `{base}/api/{api}` for actions and `{base}/event` for SSE/WS.

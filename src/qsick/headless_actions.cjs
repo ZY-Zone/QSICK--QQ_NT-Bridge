@@ -225,6 +225,11 @@ const UNRESOLVED = Object.freeze({
   'friend.online': 'UserStatus defines numeric codes but no online/offline enum; use friend.statuses for exact cached codes',
   // Cookies and credentials are not kernel calls.
   //
+  // The OneBot actions do not use this op any more: `get_cookies` / `get_credentials` /
+  // `get_csrf_token` mint the jar in Python from `qzone.credentials` (actions/system/_cookies.py),
+  // which already carries clientKey + keyIndex. This entry stays as the honest answer for a direct
+  // `cookies` call, since the payload itself still has no request layer.
+  //
   // NapCat builds them by issuing an HTTPS request to a QQ endpoint with the client's own credentials
   // (`UserApi.getCookies` -> `RequestUtil.HttpsGetCookies`), then deriving bkn from skey/p_skey. That needs a
   // request layer carrying the right login headers, which this payload does not have -- so returning anything

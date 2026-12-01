@@ -1010,10 +1010,18 @@
       "module": "system/get_cookies",
       "class": "GetCookiesAction",
       "category": "system",
-      "summary": "获取 cookies",
+      "summary": "按域名获取 cookies",
       "status": "implemented",
       "read_only": true,
-      "params": [],
+      "params": [
+        {
+          "name": "domain",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "目标域名（如 user.qzone.qq.com / qun.qq.com）；默认 user.qzone.qq.com"
+        }
+      ],
       "wire": "core"
     },
     {
@@ -1021,10 +1029,18 @@
       "module": "system/get_credentials",
       "class": "GetCredentialsAction",
       "category": "system",
-      "summary": "获取凭证",
+      "summary": "按域名获取登录凭证",
       "status": "implemented",
       "read_only": true,
-      "params": [],
+      "params": [
+        {
+          "name": "domain",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "目标域名（如 user.qzone.qq.com / qun.qq.com）；默认 user.qzone.qq.com"
+        }
+      ],
       "wire": "core"
     },
     {

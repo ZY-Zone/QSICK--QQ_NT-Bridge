@@ -132,3 +132,247 @@ def test_websocket_rejects_bad_token(config: RuntimeConfig):
         with pytest.raises(Exception):
             with client.websocket_connect("/ws?access_token=wrong") as ws:
                 ws.receive_json()
+
+
+# ---------------------------------------------------------------- OneBot 11 规范路径 `/:action`
+#
+# 交付的形态是三种并存：`POST /`（body-envelope）、`POST /action`、以及规范要求的 `POST|GET /{action}`。
+# 这里钉住三件事：动作真的能按路径执行、路径与 body 的动作名冲突时拒绝、动态路由不会抢走 `/sse`。
+
+
+async def test_post_action_by_path(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", json={"echo": "p1"})
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["echo"] == "p1"
+
+
+async def test_get_action_by_path(runtime):
+    async with await _client(runtime) as client:
+        response = await client.get("/get_status", params={"echo": "p2"})
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["echo"] == "p2"
+
+
+async def test_unknown_path_action_is_404(runtime):
+    # 规范路径按真实状态码回答；retcode 仍然是 1404，方便只看信封的调用方。
+    async with await _client(runtime) as client:
+        response = await client.post("/no_such_action", json={})
+    assert response.status_code == 404
+    assert response.json()["retcode"] == 1404
+
+
+async def test_unsupported_content_type_is_406(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", content=b"x=1",
+                                     headers={"content-type": "text/plain"})
+    assert response.status_code == 406
+
+
+async def test_wrong_token_is_403_and_missing_is_401(config: RuntimeConfig):
+    config.onebot.access_token = "secr"
+    rt = Runtime(config)
+    try:
+        async with await _client(rt) as client:
+            missing = await client.post("/get_status", json={})
+            wrong = await client.post("/get_status", json={},
+                                      headers={"Authorization": "Bearer nope"})
+            okay = await client.post("/get_status", json={},
+                                     headers={"Authorization": "Bearer secr"})
+        assert missing.status_code == 401
+        assert wrong.status_code == 403
+        assert okay.status_code == 200
+    finally:
+        await rt.stop()
+
+
+async def test_trailing_slash_answers_directly(runtime):
+    """规范允许 `/:action/`。默认的 307 会让不跟随重定向的客户端丢掉整个请求。"""
+    async with await _client(runtime) as client:
+        posted = await client.post("/get_status/", json={}, follow_redirects=False)
+        fetched = await client.get("/get_status/", follow_redirects=False)
+    assert posted.status_code == 200
+    assert fetched.status_code == 200
+    assert posted.json()["status"] == "ok"
+
+
+async def test_legacy_action_alias_keeps_its_trailing_slash(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/action/", json={"action": "get_status", "params": {}})
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_legacy_body_form_keeps_200_for_unknown_actions(runtime):
+    """老形式不改状态码：它的调用方读信封，不读 HTTP 状态。"""
+    app = create_app(runtime)
+    with TestClient(app) as client:
+        response = client.post("/", json={"action": "no_such_action", "params": {}})
+    assert response.status_code == 200
+    assert response.json()["retcode"] == 1404
+
+
+async def test_path_action_rejects_a_different_body_action(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", json={"action": "get_login_info"})
+    assert response.status_code == 400
+    assert "disagrees" in response.json()["message"]
+
+
+async def test_path_action_accepts_a_matching_envelope(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", json={"action": "get_status", "params": {}})
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+async def test_path_action_requires_the_token(config: RuntimeConfig):
+    config.onebot.access_token = "secr"
+    rt = Runtime(config)
+    try:
+        async with await _client(rt) as client:
+            denied = await client.post("/get_status", json={})
+            allowed = await client.post("/get_status", json={},
+                                        headers={"Authorization": "Bearer secr"})
+        assert denied.status_code == 401
+        assert allowed.status_code == 200
+    finally:
+        await rt.stop()
+
+
+def test_dynamic_route_cannot_shadow_the_specific_ones(config: RuntimeConfig):
+    """`/{action}` 会吞掉所有剩余的 GET/POST，所以它必须最后注册。
+
+    顺序反了的话，`GET /sse` 会被当成名为 `sse` 的动作、`POST /action` 也不再走 body 形式——
+    两者都不会报错，只会安静地换一条语义。
+    """
+    app = create_app(Runtime(config))
+    paths = [getattr(route, "path", "") for route in app.routes]
+    dynamic = paths.index("/{action}/")
+    for specific in ("/health", "/action", "/action/", "/sse", "/"):
+        assert paths.index(specific) < dynamic, specific
+    assert paths.index("/{action}/") < paths.index("/{action}")
+
+
+# ---------------------------------------------------------------- OneBot 11 规范路径 `/:action`
+#
+# 交付的形态是三种并存：`POST /`（body-envelope）、`POST /action`、以及规范要求的 `POST|GET /{action}`。
+# 这里钉住三件事：动作真的能按路径执行、路径与 body 的动作名冲突时拒绝、动态路由不会抢走 `/sse`。
+
+
+async def test_post_action_by_path(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", json={"echo": "p1"})
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["echo"] == "p1"
+
+
+async def test_get_action_by_path(runtime):
+    async with await _client(runtime) as client:
+        response = await client.get("/get_status", params={"echo": "p2"})
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["echo"] == "p2"
+
+
+async def test_unknown_path_action_is_404(runtime):
+    # 规范路径按真实状态码回答；retcode 仍然是 1404，方便只看信封的调用方。
+    async with await _client(runtime) as client:
+        response = await client.post("/no_such_action", json={})
+    assert response.status_code == 404
+    assert response.json()["retcode"] == 1404
+
+
+async def test_unsupported_content_type_is_406(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", content=b"x=1",
+                                     headers={"content-type": "text/plain"})
+    assert response.status_code == 406
+
+
+async def test_wrong_token_is_403_and_missing_is_401(config: RuntimeConfig):
+    config.onebot.access_token = "secr"
+    rt = Runtime(config)
+    try:
+        async with await _client(rt) as client:
+            missing = await client.post("/get_status", json={})
+            wrong = await client.post("/get_status", json={},
+                                      headers={"Authorization": "Bearer nope"})
+            okay = await client.post("/get_status", json={},
+                                     headers={"Authorization": "Bearer secr"})
+        assert missing.status_code == 401
+        assert wrong.status_code == 403
+        assert okay.status_code == 200
+    finally:
+        await rt.stop()
+
+
+async def test_trailing_slash_answers_directly(runtime):
+    """规范允许 `/:action/`。默认的 307 会让不跟随重定向的客户端丢掉整个请求。"""
+    async with await _client(runtime) as client:
+        posted = await client.post("/get_status/", json={}, follow_redirects=False)
+        fetched = await client.get("/get_status/", follow_redirects=False)
+    assert posted.status_code == 200
+    assert fetched.status_code == 200
+    assert posted.json()["status"] == "ok"
+
+
+async def test_legacy_action_alias_keeps_its_trailing_slash(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/action/", json={"action": "get_status", "params": {}})
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_legacy_body_form_keeps_200_for_unknown_actions(runtime):
+    """老形式不改状态码：它的调用方读信封，不读 HTTP 状态。"""
+    app = create_app(runtime)
+    with TestClient(app) as client:
+        response = client.post("/", json={"action": "no_such_action", "params": {}})
+    assert response.status_code == 200
+    assert response.json()["retcode"] == 1404
+
+
+async def test_path_action_rejects_a_different_body_action(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", json={"action": "get_login_info"})
+    assert response.status_code == 400
+    assert "disagrees" in response.json()["message"]
+
+
+async def test_path_action_accepts_a_matching_envelope(runtime):
+    async with await _client(runtime) as client:
+        response = await client.post("/get_status", json={"action": "get_status", "params": {}})
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+async def test_path_action_requires_the_token(config: RuntimeConfig):
+    config.onebot.access_token = "secr"
+    rt = Runtime(config)
+    try:
+        async with await _client(rt) as client:
+            denied = await client.post("/get_status", json={})
+            allowed = await client.post("/get_status", json={},
+                                        headers={"Authorization": "Bearer secr"})
+        assert denied.status_code == 401
+        assert allowed.status_code == 200
+    finally:
+        await rt.stop()
+
+
+def test_dynamic_route_cannot_shadow_the_specific_ones(config: RuntimeConfig):
+    """`/{action}` 会吞掉所有剩余的 GET/POST，所以它必须最后注册。
+
+    顺序反了的话，`GET /sse` 会被当成名为 `sse` 的动作、`POST /action` 也不再走 body 形式——
+    两者都不会报错，只会安静地换一条语义。
+    """
+    app = create_app(Runtime(config))
+    paths = [getattr(route, "path", "") for route in app.routes]
+    dynamic = paths.index("/{action}/")
+    for specific in ("/health", "/action", "/action/", "/sse", "/"):
+        assert paths.index(specific) < dynamic, specific
+    assert paths.index("/{action}/") < paths.index("/{action}")

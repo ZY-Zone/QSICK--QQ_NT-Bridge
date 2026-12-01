@@ -1,31 +1,21 @@
-"""获取 cookies."""
+"""按域名获取 cookies（`get_cookies`）。
+
+NapCat 语义：`domain` 决定 ptlogin2 跳转的目标域名，而不是被忽略——此前这个动作把参数丢进 `**_`，
+无论请求 `user.qzone.qq.com` 还是 `qun.qq.com` 都返回同一份固定 cookie。返回 `k=v; k=v` 的串与
+bkn；bkn 的取值见 `_cookies.bkn`：qzone 域从 p_skey 派生，其它域从 skey 派生。
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from qsick.onebot import models
-from qsick.onebot.actions.base import (
-    Action,
-    ActionError,
-    call,
-    chat,
-    forward_node_json,
-    media_info,
-    member_json,
-    message_json,
-    message_json_payload,
-    message_to_elements,
-    send_message,
-)
-from qsick.protocol import elements as E
+from qsick.onebot.actions.base import Action
 
-
-async def _handle(ctx: Any, **_: Any) -> dict[str, Any]:
-    data = await call(ctx, "cookies", {}, "cookies")
-    return {"cookies": data.get("cookies", "")}
+from ._cookies import bkn, cookie_string, domain_cookies
 
 
 class GetCookiesAction(Action):
-    async def run(self, ctx: Any, **params: Any) -> Any:
-        return await _handle(ctx, **params)
+    async def run(self, ctx: Any, domain: str = "", **_ignored: Any) -> Any:
+        jar = await domain_cookies(ctx, domain)
+        value = bkn(jar, domain)
+        return {"cookies": cookie_string(jar), "bkn": str(value) if value else ""}
