@@ -15,16 +15,28 @@ from typing import Any
 from qsick.onebot.actions.base import Action, call
 
 
+def _clean(value: Any) -> str:
+    """过滤箱的 `msg` 实测是 NUL 填充的二进制串；只留可打印内容。"""
+    return "".join(ch for ch in str(value or "") if ch.isprintable()).strip()
+
+
 def _row(raw: Any) -> dict[str, Any]:
+    """按 2026-12-01 实抓的 `buddyReqs[]` 形状映射：`friendUid`/`reqTime`/`friendNick`/`extWords`。"""
     item = raw if isinstance(raw, dict) else {}
-    req_time = item.get("reqTime")
+    req_time = str(item.get("reqTime") or "")
     return {
-        "flag": str(req_time) if req_time not in (None, "") else "",
+        # OneBot 的 flag 就是 reqTime；内核对象里另有一个 `flag` 字段（恒 0），不是它。
+        "flag": req_time,
         "req_time": req_time,
-        "user_id_uid": str(item.get("friendUid") or item.get("sourceUid") or ""),
-        "nick_name": str(item.get("friendNick") or item.get("nick") or ""),
-        "message": str(item.get("msg") or item.get("reason") or ""),
-        "source": str(item.get("source") or ""),
+        "user_id_uid": str(item.get("friendUid") or ""),
+        "nick_name": str(item.get("friendNick") or ""),
+        "message": _clean(item.get("extWords")),
+        "source": str(item.get("addSource") or ""),
+        "decided": bool(item.get("isDecide")),
+        "agreed": bool(item.get("isAgreed")),
+        "initiator": bool(item.get("isInitiator")),
+        "doubt": bool(item.get("isDoubt")),
+        "req_type": item.get("reqType"),
         "raw": item,
     }
 

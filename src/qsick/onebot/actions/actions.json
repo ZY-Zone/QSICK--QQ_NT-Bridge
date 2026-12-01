@@ -3353,12 +3353,34 @@
       "module": "friend/set_doubt_friends_add_request",
       "class": "SetDoubtFriendsAddRequestAction",
       "category": "friend",
-      "summary": "",
+      "summary": "通过过滤箱里的好友申请（只能同意）",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "flag",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "过滤箱申请的 uid"
+        },
+        {
+          "name": "user_id",
+          "kind": "any",
+          "required": false,
+          "default": null,
+          "desc": "申请人 QQ 号"
+        },
+        {
+          "name": "user_id_uid",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "申请人 uid"
+        }
+      ],
       "op": "set_doubt_friends_add_request",
-      "wire": "pending"
+      "wire": "core"
     },
     {
       "name": "set_essence_msg",
@@ -3377,30 +3399,44 @@
       "module": "request/set_friend_add_request",
       "class": "SetFriendAddRequestAction",
       "category": "request",
-      "summary": "处理好友请求",
+      "summary": "同意/拒绝好友申请（flag 或 user_id 二选一）",
       "status": "implemented",
       "read_only": false,
       "params": [
         {
           "name": "flag",
           "kind": "str",
-          "required": true,
+          "required": false,
           "default": null,
-          "desc": ""
+          "desc": "申请的 reqTime（request/friend 事件不带，可用 user_id 代替）"
         },
         {
           "name": "approve",
           "kind": "bool",
           "required": false,
           "default": true,
-          "desc": ""
+          "desc": "是否同意"
         },
         {
           "name": "remark",
           "kind": "str",
           "required": false,
-          "default": "",
-          "desc": ""
+          "default": null,
+          "desc": "同意后的好友备注"
+        },
+        {
+          "name": "user_id",
+          "kind": "any",
+          "required": false,
+          "default": null,
+          "desc": "申请人 QQ 号，按待处理列表匹配"
+        },
+        {
+          "name": "user_id_uid",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "申请人 uid"
         }
       ],
       "wire": "core"

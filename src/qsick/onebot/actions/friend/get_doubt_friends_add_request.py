@@ -11,13 +11,21 @@ from typing import Any
 from qsick.onebot.actions.base import Action, call
 
 
+def _clean(value: Any) -> str:
+    """实测的 `msg` 是 NUL 填充的二进制串；只留可打印内容。"""
+    return "".join(ch for ch in str(value or "") if ch.isprintable()).strip()
+
+
 def _row(raw: Any) -> dict[str, Any]:
+    """按 2026-12-01 实抓的 `doubtList[]` 形状映射：`uid`/`nick`/`reqTime`/`msg`/`reason`。"""
     item = raw if isinstance(raw, dict) else {}
     return {
         "flag": str(item.get("uid") or ""),
+        "req_time": str(item.get("reqTime") or ""),
         "user_id_uid": str(item.get("uid") or ""),
         "nick_name": str(item.get("nick") or ""),
-        "message": str(item.get("msg") or ""),
+        "message": _clean(item.get("msg")),
+        "reason": str(item.get("reason") or ""),
         "source": str(item.get("source") or ""),
         "raw": item,
     }

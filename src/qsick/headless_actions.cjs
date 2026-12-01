@@ -334,6 +334,12 @@ const REQUIREMENTS = Object.freeze({
   // OLPush frame that announces a request.
   'friend.requests': ['Buddy', 'getBuddyReq', 'addKernelBuddyListener', 'removeKernelBuddyListener'],
   'friend.requests.doubt': ['Buddy', 'getDoubtBuddyReq', 'addKernelBuddyListener', 'removeKernelBuddyListener'],
+  // Approve / refuse / remark. `approvalFriendRequest` is a direct call; the list is read first so a
+  // caller that only has a uin (the OLPush frame carries no reqTime) can still be matched.
+  'friend.approve': ['Buddy', 'getBuddyReq', 'approvalFriendRequest', 'setBuddyRemark',
+    'addKernelBuddyListener', 'removeKernelBuddyListener'],
+  'friend.approve.doubt': ['Buddy', 'getDoubtBuddyReq', 'approvalDoubtBuddyReq',
+    'addKernelBuddyListener', 'removeKernelBuddyListener'],
   // Agree / refuse / ignore one pending request. `operateSysNotify` spreads its second argument.
   'group.request.operate': ['Group', 'operateSysNotify'],
   'group.file.download': ['Msg', 'sendSsoCmdReqByContend'],
@@ -1186,7 +1192,7 @@ function createActionDispatcher(options = {}) {
       'group.notices', 'group.request.operate',
       // Pending friend requests (both buckets) address nothing: they list what the kernel holds.
       // Without this exemption the probe failed on the group_id check before reaching its branch.
-      'friend.requests', 'friend.requests.doubt',
+      'friend.requests', 'friend.requests.doubt', 'friend.approve', 'friend.approve.doubt',
       // A poke is addressed by `user_id` and may target a group OR a private chat. Requiring
       // `group_id` up front would reject the private case before its own branch could look at it.
       'poke.send',
@@ -2785,10 +2791,16 @@ function createActionDispatcher(options = {}) {
           hex: download.hex,
         });
     }
-    if (op === 'friend.requests' || op === 'friend.requests.doubt') {
-      // Read-only. The kernel objects are passed through as plain JSON on purpose: their field names
-      // (`reqTime`, `friendUid`, ...) are what the approval op has to quote, and a probe that only
-      // returned pre-picked fields could not tell a wrong pick from a missing one.
+    if (op === 'friend.requests' || op === 'friend.requests.doubt'
+        || op === 'friend.approve' || op === 'friend.approve.doubt') {
+      // Read-only listings and the approval that needs them. The kernel objects are passed through as
+      // plain JSON on purpose: their field names (`reqTime`, `friendUid`, ...) are what the approval
+      // quotes, and a probe that only returned pre-picked fields could not tell a wrong pick from a
+      // missing one. Measured 2026-12-01 on QQ 9.9.33-52230:
+      //   buddyReqs[] { friendUid, friendNick, reqTime, extWords, isDecide, isAgreed, isInitiator,
+      //                 isDoubt, reqType, reqSubType, addSource, sourceId, groupCode, flag=0, ... }
+      //   doubtList[] { uid, nick, reqTime, msg, reason, source, sex, age, groupCode }
+      // `flag` in the kernel object is NOT the OneBot flag; `reqTime` is (NapCat uses it the same way).
       const svc = service(s, 'Buddy', REQUIREMENTS[op].slice(1));
       const deadlineMs = p.timeout_ms === undefined ? 15000
         : integer(p.timeout_ms, 'timeout_ms', 1000, 120000);
@@ -2796,22 +2808,113 @@ function createActionDispatcher(options = {}) {
       const plain = (value) => {
         try { return JSON.parse(JSON.stringify(value)); } catch (error) { return { unserializable: true }; }
       };
-      if (op === 'friend.requests') {
+      const pending = async () => {
         const ret = await groupEvent(svc, 'getBuddyReq', [], 'onBuddyReqChange', (...eventArgs) => {
           const first = eventArgs[0];
           if (Array.isArray(first)) return { buddyReqs: first };
           if (first && typeof first === 'object' && Array.isArray(first.buddyReqs)) return first;
           return undefined;
         }, deadlineMs, buddy);
-        const rows = Array.isArray(ret && ret.buddyReqs) ? ret.buddyReqs : [];
-        return { count: rows.length, requests: rows.map(plain), keys: Object.keys(ret || {}) };
+        return Array.isArray(ret && ret.buddyReqs) ? ret.buddyReqs : [];
+      };
+      const doubts = async () => {
+        const date = Date.now().toString();
+        const count = p.count === undefined ? 20 : integer(p.count, 'count', 1, 200);
+        const ret = await groupEvent(svc, 'getDoubtBuddyReq', [date, count, ''], 'onDoubtBuddyReqChange',
+          (data) => (data && String(data.reqId) === date ? data : undefined), deadlineMs, buddy);
+        return Array.isArray(ret && ret.doubtList) ? ret.doubtList : [];
+      };
+      if (op === 'friend.requests') {
+        const rows = await pending();
+        return { count: rows.length, requests: rows.map(plain) };
       }
-      const date = Date.now().toString();
-      const count = p.count === undefined ? 20 : integer(p.count, 'count', 1, 200);
-      const ret = await groupEvent(svc, 'getDoubtBuddyReq', [date, count, ''], 'onDoubtBuddyReqChange',
-        (data) => (data && String(data.reqId) === date ? data : undefined), deadlineMs, buddy);
-      const rows = Array.isArray(ret && ret.doubtList) ? ret.doubtList : [];
-      return { count: rows.length, requests: rows.map(plain), keys: Object.keys(ret || {}) };
+      if (op === 'friend.requests.doubt') {
+        const rows = await doubts();
+        return { count: rows.length, requests: rows.map(plain) };
+      }
+
+      // OneBot notices need a QQ number, not a uid. Invert the uin->uid fact cache first; when the
+      // applicant has never appeared in a message, ask the profile cache directly. Returning '' is
+      // deliberate: the Python side drops the event rather than emitting user_id=0.
+      const uinOfUid = async (target) => {
+        const wanted = String(target || '');
+        for (const [cachedUin, cachedUid] of uidByUin.entries()) {
+          if (cachedUid === wanted && /^\d+$/.test(cachedUin)) return cachedUin;
+        }
+        try {
+          // A missing profile service must not fail an approval that already succeeded: the Python
+          // side simply omits the notice when there is no uin to put in it.
+          const profile = service(s, 'Profile', ['getCoreAndBaseInfo']);
+          const info = await profile.getCoreAndBaseInfo('qsick', [wanted]);
+          const uin = info instanceof Map
+            ? String((info.get(wanted) || {}).coreInfo?.uin || '')
+            : '';
+          if (/^\d+$/.test(uin)) remember(uin, wanted);
+          return /^\d+$/.test(uin) ? uin : '';
+        } catch (error) {
+          return '';
+        }
+      };
+      const approve = bool(p, 'approve', true);
+      const wantedUid = String(p.user_id_uid || '').trim();
+      const wantedFlag = String(p.flag || '').trim();
+      let uid = wantedUid;
+      if (!uid && p.user_id !== undefined && p.user_id !== null && p.user_id !== '') {
+        uid = await resolveUid(p.user_id);
+      }
+      if (op === 'friend.approve') {
+        const rows = await pending();
+        const row = rows.find((item) => item && (
+          (wantedFlag && String(item.reqTime) === wantedFlag)
+          || (uid && String(item.friendUid) === uid)));
+        if (!row) {
+          fail('NOT_FOUND', 'no pending friend request matches flag/user_id', {
+            count: rows.length, flag: wantedFlag, uid });
+        }
+        // These two calls answer void on this client (NapCat does not await a status either); only an
+        // object with a `result` field is checked, so a void return is not mistaken for a failure.
+        const checked = async (callable) => {
+          const ret = await Promise.resolve(callable);
+          if (object(ret)) resultCode(ret);
+          return ret;
+        };
+        await checked(svc.approvalFriendRequest({
+          friendUid: String(row.friendUid), reqTime: String(row.reqTime), accept: approve,
+        }));
+        const remark = text(p.remark === undefined ? '' : p.remark, 'remark').trim();
+        if (approve && remark) {
+          await checked(svc.setBuddyRemark({ uid: String(row.friendUid), remark }));
+        }
+        // Only an approval raises a notice; a rejection must not wait on a profile lookup. When the
+        // caller supplied `user_id`, that number is already proven to match this row, so it is a
+        // usable fallback if the uid is unknown to both caches.
+        const friendUin = approve
+          ? ((await uinOfUid(row.friendUid)) || (/^\d+$/.test(String(p.user_id ?? '').trim())
+            ? String(p.user_id).trim() : ''))
+          : '';
+        return { friendUid: String(row.friendUid), friendUin, reqTime: String(row.reqTime), accept: approve,
+          friendNick: String(row.friendNick || ''), remark: approve ? remark : '' };
+      }
+      // friend.approve.doubt: the filtered bucket, addressed by uid (the OneBot flag there) or reqTime.
+      const rows = await doubts();
+      // In this bucket the OneBot flag IS the uid; `reqTime` is accepted too so one flag shape
+      // works for both buckets. (First live run matched flag against reqTime and found nothing.)
+      const row = rows.find((item) => item && (
+        (wantedUid && String(item.uid) === wantedUid)
+        || (uid && String(item.uid) === uid)
+        || (wantedFlag && (String(item.uid) === wantedFlag || String(item.reqTime) === wantedFlag))));
+      if (!row) {
+        fail('NOT_FOUND', 'no filtered friend request matches flag/user_id', {
+          count: rows.length, flag: wantedFlag, uid });
+      }
+      // NapCat passes two empty strings here; their meaning is not documented and was not probed.
+      await Promise.resolve(svc.approvalDoubtBuddyReq(String(row.uid), '', ''));
+      // This kernel method has no accept parameter: the call above always approves, so reporting
+      // `accept: approve` would let a caller believe a rejection happened when it did not.
+      const friendUin = (await uinOfUid(row.uid)) || (/^\d+$/.test(String(p.user_id ?? '').trim())
+        ? String(p.user_id).trim() : '');
+      return { friendUid: String(row.uid), friendUin, reqTime: String(row.reqTime), accept: true,
+        nick: String(row.nick || '') };
     }
 
     if (op === 'group.notices') {

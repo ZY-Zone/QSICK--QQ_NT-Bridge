@@ -977,3 +977,74 @@ test('favourite emoji removal sends the resource ids verbatim', async () => {
   await rejects(fixture({ Msg: { deleteFavEmoji: () => Promise.resolve() } })
     .execute('emoji.favorite.remove', { res_ids: [] }), 'INVALID_PARAMS');
 });
+
+function eventBuddy(overrides = {}) {
+  let next = 0;
+  const listeners = new Map();
+  const svc = {
+    listeners,
+    addKernelBuddyListener(listener) { listeners.set(++next, listener); return next; },
+    removeKernelBuddyListener(handle) { listeners.delete(handle); },
+    emit(event, ...args) { for (const listener of listeners.values()) listener[event]?.(...args); },
+    ...overrides,
+  };
+  return svc;
+}
+
+test('approval ops return the uin for notice.friend_add, falling back to the profile cache', async () => {
+  const doubt = { uid: U, reqTime: '1778908269', nick: 'Alice' };
+  const approved = [];
+  const buddy = eventBuddy({
+    getDoubtBuddyReq(date) {
+      this.emit('onDoubtBuddyReqChange', { reqId: date, doubtList: [doubt] });
+      return { result: 0 };
+    },
+    approvalDoubtBuddyReq(...args) { approved.push(args); },
+  });
+  const profile = { getCoreAndBaseInfo(label, uids) {
+    assert.equal(label, 'qsick');
+    assert.deepEqual(uids, [U]);
+    return new Map([[U, profileRecord]]);
+  } };
+  const profileRecord = { coreInfo: { uin: '3660169217', uid: U } };
+  const result = await fixture({ Buddy: buddy, Profile: profile })
+    .execute('friend.approve.doubt', { flag: U });
+  assert.deepEqual(approved, [[U, '', '']]);
+  assert.equal(result.friendUin, '3660169217');
+  assert.equal(result.friendUid, U);
+  // The kernel call cannot refuse, so the reported outcome must not claim it did.
+  assert.equal(result.accept, true);
+  assert.equal(buddy.listeners.size, 0);
+});
+
+test('an unresolvable uin never fails an approval that already succeeded', async () => {
+  const buddy = eventBuddy({
+    getBuddyReq() {
+      this.emit('onBuddyReqChange', [{ friendUid: U, friendNick: 'Alice', reqTime: '1796127509' }]);
+      return { result: 0 };
+    },
+    approvalFriendRequest(args) { assert.deepEqual(args, { friendUid: U, reqTime: '1796127509', accept: true }); },
+    setBuddyRemark() {},
+  });
+  // No Profile service at all: the event is simply dropped on the Python side.
+  const result = await fixture({ Buddy: buddy }).execute('friend.approve', { flag: '1796127509' });
+  assert.equal(result.friendUid, U);
+  assert.equal(result.friendUin, '');
+});
+
+test('rejecting a request never resolves a profile just to build a notice', async () => {
+  let profileCalls = 0;
+  const buddy = eventBuddy({
+    getBuddyReq() {
+      this.emit('onBuddyReqChange', [{ friendUid: U, friendNick: 'Alice', reqTime: '1796127509' }]);
+      return { result: 0 };
+    },
+    approvalFriendRequest(args) { assert.equal(args.accept, false); },
+    setBuddyRemark() {},
+  });
+  const profile = { getCoreAndBaseInfo() { profileCalls += 1; return new Map(); } };
+  const result = await fixture({ Buddy: buddy, Profile: profile })
+    .execute('friend.approve', { flag: '1796127509', approve: false });
+  assert.equal(result.friendUin, '');
+  assert.equal(profileCalls, 0);
+});
