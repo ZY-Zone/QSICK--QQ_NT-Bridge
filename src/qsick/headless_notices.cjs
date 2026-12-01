@@ -78,6 +78,11 @@ const BUSI_POKE = "1061";
 //: names nobody, so the friend is the message's peer (NapCat reads it the same way).
 const BUSI_FRIEND_ADD = "19324";
 
+//: QQ 9.9.33-52230 实抓（2026-12-01，390 通过一条申请）：好友添加提示**不是**灰条，而是一条
+//: `elementType 1` 的普通文本，`grayTipElement` 为 null、没有 busiId，发送者被记成本号。
+//: NapCat 只认 19324 灰条；这里两种形状都认，否则当前版本的好友添加事件一条也发不出来。
+const FRIEND_ADDED_TEXT = "已成功添加为好友";
+
 //: `xmlElement.templId` for "somebody reacted to your message".
 const TEMPL_REACTION = "10382";
 
@@ -191,6 +196,10 @@ function createNoticeExtractor(options) {
       readFileElement(element, context, found);
       return;
     }
+    if (kind === "1") {
+      readTextElement(element, context, found);
+      return;
+    }
     if (kind !== "8") return;
     const tip = element.grayTipElement;
     if (!tip || typeof tip !== "object") return;
@@ -198,6 +207,20 @@ function createNoticeExtractor(options) {
     if (sub === GRAY_SUBTYPE.GROUP && tip.groupElement) readGroupElement(tip.groupElement, context, found);
     else if (sub === GRAY_SUBTYPE.JSON && tip.jsonGrayTipElement) readJsonElement(tip.jsonGrayTipElement, context, found);
     else if (sub === GRAY_SUBTYPE.XML && tip.xmlElement) readXmlElement(tip.xmlElement, context, found);
+  }
+
+  // ------------------------------------------------------------ plain-text tips
+
+  function readTextElement(element, context, found) {
+    if (context.isGroup) return;
+    const text = String((element.textElement && element.textElement.content) || "");
+    if (!text || text.indexOf(FRIEND_ADDED_TEXT) === -1) return;
+    // The system tip is attributed to this account. Requiring that keeps a friend who literally types
+    // the sentence from being reported as a new friendship.
+    if (!context.senderUin || context.senderUin !== selfUin()) return;
+    const friend = context.peerUin || uinOf(context.peerUid, context.seeded);
+    if (!friend) return;
+    found.push({ cmd: "notice.friend_add", payload: { user_id: friend } });
   }
 
   // ---------------------------------------------------------------- file upload
@@ -442,4 +465,4 @@ function createNoticeExtractor(options) {
   return { inspect, isSystemOnly };
 }
 
-module.exports = { createNoticeExtractor, GRAY_SUBTYPE, GROUP_TYPE, BUSI_POKE, BUSI_FRIEND_ADD, TEMPL_REACTION };
+module.exports = { createNoticeExtractor, GRAY_SUBTYPE, GROUP_TYPE, BUSI_POKE, BUSI_FRIEND_ADD, FRIEND_ADDED_TEXT, TEMPL_REACTION };

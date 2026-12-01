@@ -442,3 +442,47 @@ class TestFriendAdd:
     def test_a_different_busi_id_is_ignored(self):
         out = _run(private_message(friend_tip("1061")))
         assert out["notices"] == []
+
+
+def added_text_tip(text: str = "我们已成功添加为好友，现在可以开始聊天啦～") -> dict:
+    """QQ 9.9.33-52230 实抓：好友添加提示是 elementType 1 的普通文本，不是灰条。"""
+    return {"elementType": 1, "elementId": "7714309998249800104", "elementGroupId": 0,
+            "textElement": {"content": text, "atType": 0}, "grayTipElement": None}
+
+
+def self_private_message(element: dict, peer: int | str = ACCOUNTS.peer) -> dict:
+    """本号视角的私聊系统提示：发送者被记成本号（999），peer 是新好友。"""
+    return {
+        "raw": {
+            "chatType": "1", "peerUid": "u_friend", "peerUin": str(peer),
+            "senderUid": "u_me", "senderUin": "999",
+            "msgId": "7714309998249800105", "msgSeq": "3", "msgTime": "1",
+            "elements": [element],
+        },
+        "mapped": {"chat": {"type": "private", "id": int(peer)}},
+    }
+
+
+class TestFriendAddPlainText:
+    """实抓形状（2026-12-01，390 通过申请）：`elementType 1`、`grayTipElement` 为 null、无 busiId。"""
+
+    def test_the_plain_text_tip_names_the_peer(self):
+        out = _run(self_private_message(added_text_tip()))
+        assert out["notices"] == [
+            {"cmd": "notice.friend_add", "payload": {"user_id": str(ACCOUNTS.peer)}}
+        ]
+
+    def test_the_same_sentence_from_the_other_side_is_not_a_friendship(self):
+        """对方真打出这句话不算好友添加：系统提示只会记在本号名下。"""
+        raw = self_private_message(added_text_tip())
+        raw["raw"].update({"senderUid": "u_friend", "senderUin": str(ACCOUNTS.peer)})
+        out = _run(raw)
+        assert out["notices"] == []
+
+    def test_a_group_message_saying_it_is_ignored(self):
+        raw = message(added_text_tip())
+        raw["raw"]["senderUin"] = "999"
+        assert _run(raw)["notices"] == []
+
+    def test_ordinary_text_produces_nothing(self):
+        assert _run(self_private_message(added_text_tip("在吗")))["notices"] == []
