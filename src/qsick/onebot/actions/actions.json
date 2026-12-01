@@ -819,16 +819,44 @@
       "module": "friend/fetch_emoji_like",
       "class": "FetchEmojiLikeAction",
       "category": "friend",
-      "summary": "拉取消息表情回应（增量）",
+      "summary": "获取某个表情在消息上的回应者",
       "status": "implemented",
       "read_only": false,
       "params": [
         {
           "name": "message_id",
-          "kind": "int",
+          "kind": "str",
           "required": true,
           "default": null,
-          "desc": ""
+          "desc": "消息 ID"
+        },
+        {
+          "name": "emojiId",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "表情 ID；不传则不限"
+        },
+        {
+          "name": "emojiType",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "表情类型"
+        },
+        {
+          "name": "count",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "每页数量，默认 20"
+        },
+        {
+          "name": "cookie",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "分页 cookie"
         }
       ],
       "wire": "core"
@@ -1064,18 +1092,6 @@
       "read_only": false,
       "params": [],
       "op": "get_doubt_friends_add_request",
-      "wire": "pending"
-    },
-    {
-      "name": "get_emoji_likes",
-      "module": "friend/get_emoji_likes",
-      "class": "GetEmojiLikesAction",
-      "category": "friend",
-      "summary": "",
-      "status": "implemented",
-      "read_only": false,
-      "params": [],
-      "op": "get_emoji_likes",
       "wire": "pending"
     },
     {
@@ -4818,6 +4834,53 @@
           "required": true,
           "default": null,
           "desc": "回复 id，来自 comment_qzone 建楼时的返回或 replies[].reply_id"
+        }
+      ],
+      "wire": "core"
+    },
+    {
+      "name": "get_emoji_likes",
+      "module": "extended/get_emoji_likes",
+      "class": "GetEmojiLikesAction",
+      "category": "extended",
+      "summary": "按表情获取消息回应者（NapCat）",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {
+          "name": "message_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "消息 ID"
+        },
+        {
+          "name": "emoji_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "表情 ID"
+        },
+        {
+          "name": "emoji_type",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "表情类型；缺省按长度推断"
+        },
+        {
+          "name": "count",
+          "kind": "int",
+          "required": false,
+          "default": 0,
+          "desc": "数量，0 表示全部"
+        },
+        {
+          "name": "group_id",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "长 ID 模式下用于定位会话"
         }
       ],
       "wire": "core"

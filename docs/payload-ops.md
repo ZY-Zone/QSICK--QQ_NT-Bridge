@@ -4,19 +4,19 @@
 标记为 *pending* 的操作在核心层已完全接通（参数校验、返回码、WebUI），但
 仍需要在原生 payload 中补上 QQ 侧实现。
 
-- 核心层已支持的动作：**79**
-- 尚待 QQ 侧联调的 payload 适配器：**135**
+- 核心层已支持的动作：**80**
+- 尚待 QQ 侧联调的 payload 适配器：**134**
 
 口径（2026-11-30，`actions.json` 共 247 条，按动作计）：
 
 | `wire` | 条数 | 说明 |
 | --- | ---: | --- |
-| `core` | 79 | 内核直接完成，永不到达载荷 |
-| `pending` | 135 | 已注册适配器，等 QQ 侧实现 |
+| `core` | 80 | 内核直接完成，永不到达载荷 |
+| `pending` | 134 | 已注册适配器，等 QQ 侧实现 |
 | 无 | 30 | QQ 空间系列，经 `service_call` 组合 |
 | `payload` | 3 | 已绑定 op：`service_methods`、`service_call`、`get_group_notices` |
 
-下面「待实现操作」表是 168 行 = **135 条 `pending` + 30 条不绑定单一 op 的动作**
+下面「待实现操作」表是 168 行 = **134 条 `pending` + 30 条不绑定单一 op 的动作**
 （QQ 空间系列，走 `service_call`）+ **3 条已绑定 op**。后两类在动作层不经过
 "一个动作一个 op"的路径，但载荷侧仍要这些操作存在。逐条归属以 `actions.json` 的
 `wire` 字段为准，不要用行数反推。
@@ -86,7 +86,6 @@
 | flash | `send_flash_msg` | — |
 | friend | `forward_friend_single_msg` | — |
 | friend | `get_doubt_friends_add_request` | — |
-| friend | `get_emoji_likes` | — |
 | friend | `get_profile_like` | — |
 | friend | `set_doubt_friends_add_request` | — |
 | friend | `set_qq_profile` | — |
