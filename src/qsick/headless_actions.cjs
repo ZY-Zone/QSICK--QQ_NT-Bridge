@@ -1184,6 +1184,9 @@ function createActionDispatcher(options = {}) {
       // Neither addresses a group by id: one lists notices across groups, the other names its
       // target by `seq`.
       'group.notices', 'group.request.operate',
+      // Pending friend requests (both buckets) address nothing: they list what the kernel holds.
+      // Without this exemption the probe failed on the group_id check before reaching its branch.
+      'friend.requests', 'friend.requests.doubt',
       // A poke is addressed by `user_id` and may target a group OR a private chat. Requiring
       // `group_id` up front would reject the private case before its own branch could look at it.
       'poke.send',
