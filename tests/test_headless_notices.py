@@ -360,3 +360,85 @@ class TestEssence:
     def test_a_url_without_a_sequence_produces_nothing(self):
         out = _run(message(self._tip("https://x/y?groupCode=%s" % ACCOUNTS.group_text)))
         assert out["notices"] == []
+
+
+def private_message(element: dict, peer: int | str = ACCOUNTS.peer) -> dict:
+    """一条私聊原始消息：好友添加的灰条只走这条路径。"""
+    return {
+        "raw": {
+            "chatType": "1", "peerUid": "u_friend", "peerUin": str(peer),
+            "senderUid": "u_friend", "senderUin": str(peer),
+            "msgId": "7002", "msgSeq": "11", "msgTime": "1",
+            "elements": [element],
+        },
+        "mapped": {"chat": {"type": "private", "id": int(peer)}},
+    }
+
+
+def friend_tip(busi: str = "19324") -> dict:
+    return {"elementType": 8, "grayTipElement": {
+        "subElementType": 17,
+        "jsonGrayTipElement": {"busiId": busi, "jsonStr": json.dumps({"items": []})},
+    }}
+
+
+class TestFriendAdd:
+    """`friend_add` 不是独立回调：它是一条私聊灰条，busiId 19324，tip 正文不写对方。
+
+    对方是消息的 peer——NapCat 的 `parsePrivateMsgEvent` 也是这么取的。
+    """
+
+    def test_a_private_friend_tip_names_the_peer(self):
+        out = _run(private_message(friend_tip()))
+        assert out["notices"] == [
+            {"cmd": "notice.friend_add", "payload": {"user_id": str(ACCOUNTS.peer)}}
+        ]
+
+    def test_the_same_busi_id_in_a_group_is_ignored(self):
+        out = _run(message(friend_tip()))
+        assert out["notices"] == []
+
+    def test_a_different_busi_id_is_ignored(self):
+        out = _run(private_message(friend_tip("1061")))
+        assert out["notices"] == []
+
+
+def private_message(element: dict, peer: int | str = ACCOUNTS.peer) -> dict:
+    """一条私聊原始消息：好友添加的灰条只走这条路径。"""
+    return {
+        "raw": {
+            "chatType": "1", "peerUid": "u_friend", "peerUin": str(peer),
+            "senderUid": "u_friend", "senderUin": str(peer),
+            "msgId": "7002", "msgSeq": "11", "msgTime": "1",
+            "elements": [element],
+        },
+        "mapped": {"chat": {"type": "private", "id": int(peer)}},
+    }
+
+
+def friend_tip(busi: str = "19324") -> dict:
+    return {"elementType": 8, "grayTipElement": {
+        "subElementType": 17,
+        "jsonGrayTipElement": {"busiId": busi, "jsonStr": json.dumps({"items": []})},
+    }}
+
+
+class TestFriendAdd:
+    """`friend_add` 不是独立回调：它是一条私聊灰条，busiId 19324，tip 正文不写对方。
+
+    对方是消息的 peer——NapCat 的 `parsePrivateMsgEvent` 也是这么取的。
+    """
+
+    def test_a_private_friend_tip_names_the_peer(self):
+        out = _run(private_message(friend_tip()))
+        assert out["notices"] == [
+            {"cmd": "notice.friend_add", "payload": {"user_id": str(ACCOUNTS.peer)}}
+        ]
+
+    def test_the_same_busi_id_in_a_group_is_ignored(self):
+        out = _run(message(friend_tip()))
+        assert out["notices"] == []
+
+    def test_a_different_busi_id_is_ignored(self):
+        out = _run(private_message(friend_tip("1061")))
+        assert out["notices"] == []

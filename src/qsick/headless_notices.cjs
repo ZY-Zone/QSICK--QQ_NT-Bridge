@@ -74,6 +74,10 @@ const GROUP_TYPE = Object.freeze({
 //: `jsonGrayTipElement.busiId` for a poke. The only json tip that identifies both parties.
 const BUSI_POKE = "1061";
 
+//: "you and X are now friends" arrives as a **private** json gray tip with this busiId; the tip body
+//: names nobody, so the friend is the message's peer (NapCat reads it the same way).
+const BUSI_FRIEND_ADD = "19324";
+
 //: `xmlElement.templId` for "somebody reacted to your message".
 const TEMPL_REACTION = "10382";
 
@@ -163,6 +167,8 @@ function createNoticeExtractor(options) {
       groupId,
       isGroup,
       seeded,
+      peerUid: String(raw.peerUid || ""),
+      peerUin: digits(raw.peerUin),
       senderUid: String(raw.senderUid || ""),
       senderUin: digits(raw.senderUin),
     };
@@ -338,6 +344,20 @@ function createNoticeExtractor(options) {
       return;
     }
 
+    if (busi === BUSI_FRIEND_ADD) {
+      // 只发生在私聊；群消息里同 busiId 的灰条不是好友添加，peer 是群号。
+      if (context.isGroup) return;
+      // 只发生在私聊；群消息里同 busiId 的灰条不是好友添加，peer 是群号。
+      if (context.isGroup) return;
+      // Private tip: the peer is the new friend. `peerUin` is usually seeded by the same message;
+      // falling back to the sender covers the shape where the tip is sent by the friend themselves.
+      const friend = context.peerUin || uinOf(context.peerUid, context.seeded)
+        || context.senderUin || uinOf(context.senderUid, context.seeded);
+      if (!friend) return;
+      found.push({ cmd: "notice.friend_add", payload: { user_id: friend } });
+      return;
+    }
+
     if (!context.groupId) return;
 
     // A title change reads its two facts out of fixed slots: the member's uid in `items[1].param[0]`,
@@ -422,4 +442,4 @@ function createNoticeExtractor(options) {
   return { inspect, isSystemOnly };
 }
 
-module.exports = { createNoticeExtractor, GRAY_SUBTYPE, GROUP_TYPE, BUSI_POKE, TEMPL_REACTION };
+module.exports = { createNoticeExtractor, GRAY_SUBTYPE, GROUP_TYPE, BUSI_POKE, BUSI_FRIEND_ADD, TEMPL_REACTION };
