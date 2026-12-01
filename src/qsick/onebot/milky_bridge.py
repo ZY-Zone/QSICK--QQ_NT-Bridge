@@ -349,7 +349,61 @@ class MilkyBridge:
             return ("set_essence_msg" if enabled else "delete_essence_msg"), params
         return ({"get_message": "get_msg", "mark_message_as_read": "mark_msg_as_read"}.get(api, "delete_msg"), params)
 
+    def friend_requests(self, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+        """内部列表 -> Milky `FriendRequest[]`。
+
+        内部行按 OneBot 的 `flag`/`user_id_uid` 组织，Milky 要 `initiator_uid`、
+        `initiator_id`、`state` 等字段。列表动作已经解析过 uid -> uin（解析不到时
+        `user_id` 为 0），这里只做形状映射；`target_user_uid` 从运行时的 uid 表反查，
+        查不到就留空，不猜。
+        """
+        if result.get("status") == "failed":
+            return result
+        data = result.get("data")
+        rows = data.get("requests") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return result
+        account = str(params.get("account") or "")
+        filtered = bool(params.get("is_filtered"))
+        self_uid = ""
+        table = getattr(self.runtime, "_uid_to_uin", None)
+        if isinstance(table, dict):
+            self_uid = next((str(uid) for uid, uin in table.items() if str(uin) == account), "")
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            decided = bool(row.get("decided"))
+            agreed = bool(row.get("agreed"))
+            state = "accepted" if decided and agreed else ("rejected" if decided else "pending")
+            try:
+                created = int(row.get("req_time") or 0)
+            except (TypeError, ValueError):
+                created = 0
+            try:
+                initiator = int(row.get("user_id") or 0)
+            except (TypeError, ValueError):
+                initiator = 0
+            out.append({
+                "time": created,
+                "initiator_id": initiator,
+                "initiator_uid": str(row.get("user_id_uid") or ""),
+                "target_user_id": int(account) if account.isdigit() else 0,
+                "target_user_uid": self_uid,
+                "state": state,
+                "comment": str(row.get("message") or ""),
+                "via": str(row.get("source") or ""),
+                "is_filtered": bool(row.get("doubt")) or filtered,
+            })
+        try:
+            limit = int(params.get("limit", 20))
+        except (TypeError, ValueError):
+            limit = 20
+        return {**result, "data": {"requests": out[:max(1, min(200, limit))]}}
+
     async def enrich(self, api: str, params: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+        if api == "get_friend_requests":
+            return self.friend_requests(result, params)
         if api not in ("send_private_message", "send_group_message") or result.get("status") == "failed":
             return result
         data = result.get("data")

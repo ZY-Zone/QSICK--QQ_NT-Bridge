@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for entry in (ROOT, ROOT / "src"):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
 from protocols.milky.adapter import MilkyProtocol
 
@@ -144,3 +145,59 @@ def test_forward_and_essence_missing_facts_are_not_fabricated():
     assert out["data"]["messages"][0]["sender_name"] == "a"
     assert reply("get_group_essence_messages", {"messages": []})["status"] == "failed"
     assert reply("get_group_essence_messages", {"messages": [], "is_end": True})["data"]["is_end"] is True
+
+
+def test_friend_requests_are_reshaped_to_milky_fields_and_limited():
+    import asyncio
+    from types import SimpleNamespace
+
+    from qsick.onebot.milky_bridge import MilkyBridge
+
+    bridge = MilkyBridge(SimpleNamespace(_uid_to_uin={"u_self": "3905548034"}))
+    result = {"status": "ok", "data": {"requests": [
+        {"req_time": "1796127509", "user_id": 3660169217, "user_id_uid": "u_x",
+         "decided": True, "agreed": True, "message": "hi", "source": "群", "doubt": False},
+        {"req_time": "1778908269", "user_id": 0, "user_id_uid": "u_y",
+         "decided": False, "agreed": False, "message": "yo", "source": "搜索", "doubt": True},
+    ]}}
+    params = {"account": "3905548034", "limit": 20, "is_filtered": False}
+    out = asyncio.run(bridge.enrich("get_friend_requests", params, result))
+    assert out["data"]["requests"][0] == {
+        "time": 1796127509, "initiator_id": 3660169217, "initiator_uid": "u_x",
+        "target_user_id": 3905548034, "target_user_uid": "u_self",
+        "state": "accepted", "comment": "hi", "via": "群", "is_filtered": False,
+    }
+    assert out["data"]["requests"][1]["state"] == "pending"
+    assert out["data"]["requests"][1]["is_filtered"] is True
+    assert out["data"]["requests"][1]["initiator_id"] == 0
+
+    limited = asyncio.run(bridge.enrich("get_friend_requests", {**params, "limit": 1}, result))
+    assert len(limited["data"]["requests"]) == 1
+
+
+def test_friend_requests_are_reshaped_to_milky_fields_and_limited():
+    import asyncio
+    from types import SimpleNamespace
+
+    from qsick.onebot.milky_bridge import MilkyBridge
+
+    bridge = MilkyBridge(SimpleNamespace(_uid_to_uin={"u_self": "3905548034"}))
+    result = {"status": "ok", "data": {"requests": [
+        {"req_time": "1796127509", "user_id": 3660169217, "user_id_uid": "u_x",
+         "decided": True, "agreed": True, "message": "hi", "source": "群", "doubt": False},
+        {"req_time": "1778908269", "user_id": 0, "user_id_uid": "u_y",
+         "decided": False, "agreed": False, "message": "yo", "source": "搜索", "doubt": True},
+    ]}}
+    params = {"account": "3905548034", "limit": 20, "is_filtered": False}
+    out = asyncio.run(bridge.enrich("get_friend_requests", params, result))
+    assert out["data"]["requests"][0] == {
+        "time": 1796127509, "initiator_id": 3660169217, "initiator_uid": "u_x",
+        "target_user_id": 3905548034, "target_user_uid": "u_self",
+        "state": "accepted", "comment": "hi", "via": "群", "is_filtered": False,
+    }
+    assert out["data"]["requests"][1]["state"] == "pending"
+    assert out["data"]["requests"][1]["is_filtered"] is True
+    assert out["data"]["requests"][1]["initiator_id"] == 0
+
+    limited = asyncio.run(bridge.enrich("get_friend_requests", {**params, "limit": 1}, result))
+    assert len(limited["data"]["requests"]) == 1

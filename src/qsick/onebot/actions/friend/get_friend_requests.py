@@ -24,9 +24,12 @@ def _row(raw: Any) -> dict[str, Any]:
     """按 2026-12-01 实抓的 `buddyReqs[]` 形状映射：`friendUid`/`reqTime`/`friendNick`/`extWords`。"""
     item = raw if isinstance(raw, dict) else {}
     req_time = str(item.get("reqTime") or "")
+    # The transport resolves uid -> uin in one profile batch; 0 means "not known", never a guess.
+    uin = str(item.get("friendUin") or "").strip()
     return {
         # OneBot 的 flag 就是 reqTime；内核对象里另有一个 `flag` 字段（恒 0），不是它。
         "flag": req_time,
+        "user_id": int(uin) if uin.isdigit() else 0,
         "req_time": req_time,
         "user_id_uid": str(item.get("friendUid") or ""),
         "nick_name": str(item.get("friendNick") or ""),

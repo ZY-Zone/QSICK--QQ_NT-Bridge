@@ -335,6 +335,10 @@ def _dynamic_targets() -> set[str]:
         ],
         "mark_message_as_read": [{"peer_id": 1, "message_seq": 2}],
         "get_resource_temp_url": [{"group_id": 1, "resource_id": "x"}, {"user_id": 1, "resource_id": "x"}],
+        "get_friend_requests": [{"is_filtered": False}, {"is_filtered": True}],
+        "accept_friend_request": [{"initiator_uid": "u_x", "is_filtered": False},
+                                  {"initiator_uid": "u_x", "is_filtered": True}],
+        "reject_friend_request": [{"initiator_uid": "u_x"}],
     }
     targets: set[str] = set()
     for api, resolver in DYNAMIC.items():

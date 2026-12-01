@@ -2,7 +2,7 @@
 
 ## 这张表是"能直接挪用"的全部内容
 
-Milky 的调用是 `POST /MILKY/api/{api}`，QSICK 的动作是注册表里的 245 个名字。两边做的是同
+Milky 的调用是 `POST /MILKY/api/{api}`，QSICK 的动作是注册表里的 248 个名字。两边做的是同
 一件事，名字不同。所以接入一个协议**不需要新写动作逻辑**，只需要一张翻译表加一层参数改名。
 
 ## 四类，区别在"失败时说什么"
@@ -193,8 +193,61 @@ def _essence(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return ("delete_essence_msg" if is_set is False else "set_essence_msg"), body
 
 
+def _friend_requests(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """`get_friend_requests` -> 待处理列表或过滤箱列表。
+
+    两个桶在内核里是两个动作，Milky 用一个 API 加 `is_filtered` 区分。`limit` 映射为过滤箱的
+    `count`；普通列表由内核一次性返回全部待处理项，切片交给回包层，避免在这里改动作语义。
+    """
+    body = dict(params)
+    filtered = bool(body.get("is_filtered", False))
+    try:
+        limit = int(body.get("limit", 20))
+    except (TypeError, ValueError):
+        limit = 20
+    body["count"] = max(1, min(200, limit))
+    if filtered:
+        return "get_doubt_friends_add_request", body
+    return "get_friend_requests", body
+
+
+def _friend_uid(params: dict[str, Any]) -> str:
+    """Milky 用 `initiator_uid` 寻址；内部现在正好也接受 `user_id_uid`，所以不需要换算。"""
+    uid = str(params.get("initiator_uid") or "").strip()
+    if not uid:
+        raise PartError("initiator_uid is required")
+    return uid
+
+
+def _friend_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict[str, Any]]:
+    uid = _friend_uid(params)
+    filtered = bool(params.get("is_filtered"))
+    if filtered and not approve:
+        # 内核的 approvalDoubtBuddyReq 没有拒绝参数；报错比"成功但没发生"安全。
+        raise UnknownAction("reject_friend_request", "过滤箱申请只能同意：内核该接口没有拒绝参数")
+    body = dict(params)
+    for key in ("initiator_uid", "is_filtered", "reason"):
+        body.pop(key, None)
+    body["user_id_uid"] = uid
+    if filtered:
+        return "set_doubt_friends_add_request", body
+    body["approve"] = approve
+    return "set_friend_add_request", body
+
+
+def _accept_friend(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return _friend_decision(params, approve=True)
+
+
+def _reject_friend(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return _friend_decision(params, approve=False)
+
+
 #: Milky API -> 解析函数。函数返回 `(内部动作名, 内部参数)`。
 DYNAMIC: dict[str, Callable[[dict[str, Any]], tuple[str, dict[str, Any]]]] = {
+    "get_friend_requests": _friend_requests,
+    "accept_friend_request": _accept_friend,
+    "reject_friend_request": _reject_friend,
     "get_history_messages": _history,
     "mark_message_as_read": _mark_read,
     "get_resource_temp_url": _resource_url,
@@ -251,13 +304,10 @@ _DROP_WHEN_NONE = ("duration", "reason", "card", "special_title", "folder_id",
 #: 典型是请求处理：Milky 用 `notification_seq` + `initiator_uid`，内部用 OneBot 的 `flag`——
 #: 一个不透明的字符串，由平台在推送时生成。两者之间没有换算关系，只能等某一侧的映射表。
 NEEDS_TRANSLATION: dict[str, str] = {
-    "accept_friend_request": "Milky 用 initiator_uid，内部用 OneBot 的 flag（不透明字符串），没有换算关系",
-    "reject_friend_request": "同上：initiator_uid 与 flag 不是同一个东西",
     "accept_group_request": "Milky 用 notification_seq，内部用 flag，没有换算关系",
     "reject_group_request": "同上：notification_seq 与 flag 不是同一个东西",
     "accept_group_invitation": "同上",
     "reject_group_invitation": "同上",
-    "get_friend_requests": "返回值形状不同：内部按 flag 组织，Milky 要 initiator_uid",
     "get_group_notifications": "返回值形状不同：内部按 flag 组织，Milky 要 notification_seq",
 }
 

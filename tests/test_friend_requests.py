@@ -17,10 +17,12 @@ PENDING = {
     "friendUid": "u_mU9tDR38T6lPzQYaUCR8Aw", "friendNick": "喵喵", "reqTime": "1796127509",
     "extWords": "问题1:你是谁？", "isDecide": True, "isAgreed": True, "isInitiator": False,
     "isDoubt": False, "reqType": 3, "addSource": "单向好友", "flag": 0,
+    "friendUin": "3660169217",
 }
 DOUBT = {
     "uid": "u_2", "nick": "小贤", "reqTime": "1778908269", "msg": "\x00\x00hi\x00",
     "reason": "对方加好友过于频繁，请谨慎同意", "source": "QQ群",
+    "friendUin": "3660169217",
 }
 
 
@@ -58,6 +60,7 @@ async def test_pending_flag_is_req_time_not_the_kernel_flag_field():
     assert ctx.calls[0][0] == "friend.requests"
     # 内核对象里的 `flag` 恒为 0；OneBot 的 flag 是 reqTime。
     assert row["flag"] == "1796127509"
+    assert row["user_id"] == 3660169217
     assert row["user_id_uid"] == "u_mU9tDR38T6lPzQYaUCR8Aw"
     assert row["nick_name"] == "喵喵"
     assert row["message"] == "问题1:你是谁？"
@@ -72,6 +75,7 @@ async def test_doubt_flag_is_uid_and_null_bytes_are_stripped():
     assert {k: v for k, v in ctx.calls[0][1].items() if k != "account"} == {"count": 5}
     row = result["requests"][0]
     assert row["flag"] == "u_2"
+    assert row["user_id"] == 3660169217
     assert row["message"] == "hi"
     assert "谨慎同意" in row["reason"]
 

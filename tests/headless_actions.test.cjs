@@ -1048,3 +1048,28 @@ test('rejecting a request never resolves a profile just to build a notice', asyn
   assert.equal(result.friendUin, '');
   assert.equal(profileCalls, 0);
 });
+
+test('pending lists resolve uids to uins in one profile batch', async () => {
+  const buddy = eventBuddy({
+    getBuddyReq() {
+      this.emit('onBuddyReqChange', [{ friendUid: U, friendNick: 'Alice', reqTime: '1796127509' }]);
+      return { result: 0 };
+    },
+    getDoubtBuddyReq(date) {
+      this.emit('onDoubtBuddyReqChange', { reqId: date, doubtList: [{ uid: U, nick: 'Alice', reqTime: '1' }] });
+      return { result: 0 };
+    },
+  });
+  let batches = [];
+  const profile = { getCoreAndBaseInfo(label, uids) {
+    batches.push(uids);
+    return new Map([[U, { coreInfo: { uin: '3660169217', uid: U } }]]);
+  } };
+  const d = fixture({ Buddy: buddy, Profile: profile });
+  const pending = await d.execute('friend.requests');
+  assert.equal(pending.requests[0].friendUin, '3660169217');
+  const doubt = await d.execute('friend.requests.doubt');
+  assert.equal(doubt.requests[0].friendUin, '3660169217');
+  // The first lookup learns the fact, so the filtered bucket reuses it without another batch.
+  assert.deepEqual(batches, [[U]]);
+});

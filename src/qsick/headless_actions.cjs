@@ -2824,37 +2824,49 @@ function createActionDispatcher(options = {}) {
           (data) => (data && String(data.reqId) === date ? data : undefined), deadlineMs, buddy);
         return Array.isArray(ret && ret.doubtList) ? ret.doubtList : [];
       };
+      // OneBot notices need a QQ number, not a uid; Milky's `FriendRequest.initiator_id` does too.
+      // Invert the uin->uid fact cache first, then ask the profile cache once for every uid still
+      // missing. A failure here must not fail the listing: unresolved rows simply carry uin 0/empty.
+      const uinsOfUids = async (targets) => {
+        const wanted = [...new Set((targets || []).map((item) => String(item || '')).filter(Boolean))];
+        const found = new Map();
+        const missing = [];
+        for (const uidText of wanted) {
+          let hit = '';
+          for (const [cachedUin, cachedUid] of uidByUin.entries()) {
+            if (cachedUid === uidText && /^\d+$/.test(cachedUin)) { hit = cachedUin; break; }
+          }
+          if (hit) found.set(uidText, hit); else missing.push(uidText);
+        }
+        if (!missing.length) return found;
+        try {
+          const profile = service(s, 'Profile', ['getCoreAndBaseInfo']);
+          const info = await profile.getCoreAndBaseInfo('qsick', missing);
+          if (info instanceof Map) {
+            for (const uidText of missing) {
+              const uin = String((info.get(uidText) || {}).coreInfo?.uin || '');
+              if (/^\d+$/.test(uin)) { remember(uin, uidText); found.set(uidText, uin); }
+            }
+          }
+        } catch (error) {
+          // Profile is an enrichment, not a prerequisite for listing pending requests.
+        }
+        return found;
+      };
+      const uinOfUid = async (target) => (await uinsOfUids([target])).get(String(target || '')) || '';
       if (op === 'friend.requests') {
         const rows = await pending();
-        return { count: rows.length, requests: rows.map(plain) };
+        const uins = await uinsOfUids(rows.map((item) => item && item.friendUid));
+        return { count: rows.length, requests: rows.map((item) => ({
+          ...plain(item), friendUin: uins.get(String((item && item.friendUid) || '')) || '' })) };
       }
       if (op === 'friend.requests.doubt') {
         const rows = await doubts();
-        return { count: rows.length, requests: rows.map(plain) };
+        const uins = await uinsOfUids(rows.map((item) => item && item.uid));
+        return { count: rows.length, requests: rows.map((item) => ({
+          ...plain(item), friendUin: uins.get(String((item && item.uid) || '')) || '' })) };
       }
 
-      // OneBot notices need a QQ number, not a uid. Invert the uin->uid fact cache first; when the
-      // applicant has never appeared in a message, ask the profile cache directly. Returning '' is
-      // deliberate: the Python side drops the event rather than emitting user_id=0.
-      const uinOfUid = async (target) => {
-        const wanted = String(target || '');
-        for (const [cachedUin, cachedUid] of uidByUin.entries()) {
-          if (cachedUid === wanted && /^\d+$/.test(cachedUin)) return cachedUin;
-        }
-        try {
-          // A missing profile service must not fail an approval that already succeeded: the Python
-          // side simply omits the notice when there is no uin to put in it.
-          const profile = service(s, 'Profile', ['getCoreAndBaseInfo']);
-          const info = await profile.getCoreAndBaseInfo('qsick', [wanted]);
-          const uin = info instanceof Map
-            ? String((info.get(wanted) || {}).coreInfo?.uin || '')
-            : '';
-          if (/^\d+$/.test(uin)) remember(uin, wanted);
-          return /^\d+$/.test(uin) ? uin : '';
-        } catch (error) {
-          return '';
-        }
-      };
       const approve = bool(p, 'approve', true);
       const wantedUid = String(p.user_id_uid || '').trim();
       const wantedFlag = String(p.flag || '').trim();

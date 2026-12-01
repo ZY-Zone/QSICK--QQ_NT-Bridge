@@ -19,8 +19,11 @@ def _clean(value: Any) -> str:
 def _row(raw: Any) -> dict[str, Any]:
     """按 2026-12-01 实抓的 `doubtList[]` 形状映射：`uid`/`nick`/`reqTime`/`msg`/`reason`。"""
     item = raw if isinstance(raw, dict) else {}
+    # The transport resolves uid -> uin in one profile batch; 0 means "not known", never a guess.
+    uin = str(item.get("friendUin") or "").strip()
     return {
         "flag": str(item.get("uid") or ""),
+        "user_id": int(uin) if uin.isdigit() else 0,
         "req_time": str(item.get("reqTime") or ""),
         "user_id_uid": str(item.get("uid") or ""),
         "nick_name": str(item.get("nick") or ""),

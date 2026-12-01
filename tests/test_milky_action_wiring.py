@@ -110,9 +110,40 @@ def test_mark_read_does_not_relabel_sequence():
     assert body["message_seq"] == 42
 
 
-@pytest.mark.parametrize("api", ["accept_group_request", "reject_group_request", "accept_friend_request",
-                                 "reject_friend_request", "accept_group_invitation", "reject_group_invitation",
+@pytest.mark.parametrize("api", ["accept_group_request", "reject_group_request",
+                                 "accept_group_invitation", "reject_group_invitation",
                                  "persist_group_file"])
 def test_unmapped_or_missing_capabilities_remain_rejected(api):
     with pytest.raises(UnknownAction):
         resolve(api, {"notification_seq": 42, "initiator_uid": "u_test"})
+
+
+def test_friend_request_decisions_map_initiator_uid_without_translation():
+    name, body = resolve("accept_friend_request", {"account": "1", "initiator_uid": "u_x"})
+    assert (name, body) == ("set_friend_add_request", {"account": "1", "user_id_uid": "u_x", "approve": True})
+
+    name, body = resolve("accept_friend_request", {"account": "1", "initiator_uid": "u_x", "is_filtered": True})
+    assert (name, body) == ("set_doubt_friends_add_request", {"account": "1", "user_id_uid": "u_x"})
+
+    name, body = resolve("reject_friend_request", {"account": "1", "initiator_uid": "u_x", "reason": "no"})
+    assert (name, body) == ("set_friend_add_request", {"account": "1", "user_id_uid": "u_x", "approve": False})
+
+
+def test_filtered_reject_fails_rather_than_claiming_success():
+    with pytest.raises(UnknownAction):
+        resolve("reject_friend_request", {"initiator_uid": "u_x", "is_filtered": True})
+
+
+def test_friend_request_list_selects_the_bucket_and_keeps_the_limit():
+    name, body = resolve("get_friend_requests", {"account": "1", "limit": 5, "is_filtered": True})
+    assert name == "get_doubt_friends_add_request"
+    assert (body["count"], body["limit"]) == (5, 5)
+    name, body = resolve("get_friend_requests", {"account": "1"})
+    assert name == "get_friend_requests"
+    assert body["count"] == 20
+
+
+def test_missing_initiator_uid_is_a_bad_request_not_a_guess():
+    from protocols.base import PartError
+    with pytest.raises(PartError):
+        resolve("accept_friend_request", {"account": "1"})
