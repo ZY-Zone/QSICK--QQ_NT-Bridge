@@ -329,6 +329,11 @@ const REQUIREMENTS = Object.freeze({
   // which are transcribed from Lagrange's ProtoMember attributes rather than guessed.
   // Pending group notifications: the only source of a request's flag (`seq`) and the applicant's uid.
   'group.notices': ['Group', 'getSingleScreenNotifies', 'addKernelGroupListener', 'removeKernelGroupListener'],
+  // Pending friend requests. The call is a trigger and the list arrives on a listener, exactly like
+  // group notices; `reqTime` -- the value OneBot calls `flag` -- lives on these objects, not on the
+  // OLPush frame that announces a request.
+  'friend.requests': ['Buddy', 'getBuddyReq', 'addKernelBuddyListener', 'removeKernelBuddyListener'],
+  'friend.requests.doubt': ['Buddy', 'getDoubtBuddyReq', 'addKernelBuddyListener', 'removeKernelBuddyListener'],
   // Agree / refuse / ignore one pending request. `operateSysNotify` spreads its second argument.
   'group.request.operate': ['Group', 'operateSysNotify'],
   'group.file.download': ['Msg', 'sendSsoCmdReqByContend'],
@@ -638,7 +643,8 @@ function createActionDispatcher(options = {}) {
     }
     return out;
   }
-  async function groupEvent(svc, method, args, eventName, select, timeoutOverrideMs) {
+  async function groupEvent(svc, method, args, eventName, select, timeoutOverrideMs,
+    listenerMethods = ['addKernelGroupListener', 'removeKernelGroupListener']) {
     // `timeoutOverrideMs` exists because one deadline does not fit every call. The dispatcher-wide
     // 5 s is right for a listener that fires with a list the client already has; a call that makes
     // the server answer a query first needs longer. Measured: `getSingleScreenNotifies` timed out at
@@ -656,7 +662,7 @@ function createActionDispatcher(options = {}) {
       catch (error) { rejectEvent(error); }
     } };
     try {
-      handle = svc.addKernelGroupListener(listener);
+      handle = svc[listenerMethods[0]](listener);
       // Listener handle validation.
       //
       // The kernel returns this handle as a decimal *string* (measured: "12"), not a number.
@@ -678,7 +684,7 @@ function createActionDispatcher(options = {}) {
     } finally {
       closed = true;
       clearTimeout(timer);
-      if (handle !== undefined && handle !== null && handle !== '') svc.removeKernelGroupListener(handle);
+      if (handle !== undefined && handle !== null && handle !== '') svc[listenerMethods[1]](handle);
     }
   }
   // Group-file calls: method on RichMediaService, result through MsgService's listener.
@@ -2776,6 +2782,35 @@ function createActionDispatcher(options = {}) {
           hex: download.hex,
         });
     }
+    if (op === 'friend.requests' || op === 'friend.requests.doubt') {
+      // Read-only. The kernel objects are passed through as plain JSON on purpose: their field names
+      // (`reqTime`, `friendUid`, ...) are what the approval op has to quote, and a probe that only
+      // returned pre-picked fields could not tell a wrong pick from a missing one.
+      const svc = service(s, 'Buddy', REQUIREMENTS[op].slice(1));
+      const deadlineMs = p.timeout_ms === undefined ? 15000
+        : integer(p.timeout_ms, 'timeout_ms', 1000, 120000);
+      const buddy = ['addKernelBuddyListener', 'removeKernelBuddyListener'];
+      const plain = (value) => {
+        try { return JSON.parse(JSON.stringify(value)); } catch (error) { return { unserializable: true }; }
+      };
+      if (op === 'friend.requests') {
+        const ret = await groupEvent(svc, 'getBuddyReq', [], 'onBuddyReqChange', (...eventArgs) => {
+          const first = eventArgs[0];
+          if (Array.isArray(first)) return { buddyReqs: first };
+          if (first && typeof first === 'object' && Array.isArray(first.buddyReqs)) return first;
+          return undefined;
+        }, deadlineMs, buddy);
+        const rows = Array.isArray(ret && ret.buddyReqs) ? ret.buddyReqs : [];
+        return { count: rows.length, requests: rows.map(plain), keys: Object.keys(ret || {}) };
+      }
+      const date = Date.now().toString();
+      const count = p.count === undefined ? 20 : integer(p.count, 'count', 1, 200);
+      const ret = await groupEvent(svc, 'getDoubtBuddyReq', [date, count, ''], 'onDoubtBuddyReqChange',
+        (data) => (data && String(data.reqId) === date ? data : undefined), deadlineMs, buddy);
+      const rows = Array.isArray(ret && ret.doubtList) ? ret.doubtList : [];
+      return { count: rows.length, requests: rows.map(plain), keys: Object.keys(ret || {}) };
+    }
+
     if (op === 'group.notices') {
       // The pending group notifications: join requests, invitations, admin changes.
       //

@@ -1087,12 +1087,20 @@
       "module": "friend/get_doubt_friends_add_request",
       "class": "GetDoubtFriendsAddRequestAction",
       "category": "friend",
-      "summary": "",
+      "summary": "过滤箱里的好友申请",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "count",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "最多取多少条，默认 20"
+        }
+      ],
       "op": "get_doubt_friends_add_request",
-      "wire": "pending"
+      "wire": "core"
     },
     {
       "name": "get_essence_msg_list",
@@ -4883,6 +4891,17 @@
           "desc": "长 ID 模式下用于定位会话"
         }
       ],
+      "wire": "core"
+    },
+    {
+      "name": "get_friend_requests",
+      "module": "friend/get_friend_requests",
+      "class": "GetFriendRequestsAction",
+      "category": "friend",
+      "summary": "待处理的好友申请（含 flag=reqTime）",
+      "status": "implemented",
+      "read_only": true,
+      "params": [],
       "wire": "core"
     }
   ],

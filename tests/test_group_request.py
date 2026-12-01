@@ -268,7 +268,10 @@ def test_the_deadline_can_be_overridden_per_call():
     """
     source = MODULE.read_text(encoding="utf-8")
     # groupEvent accepts an override and uses it for its own deadline.
-    assert "async function groupEvent(svc, method, args, eventName, select, timeoutOverrideMs)" in source
+    # The trailing parameter names the listener pair; group notices keep the default, the buddy
+    # requests (pending friend requests) pass the Buddy pair instead.
+    assert "async function groupEvent(svc, method, args, eventName, select, timeoutOverrideMs," in source
+    assert "listenerMethods = ['addKernelGroupListener', 'removeKernelGroupListener']" in source
     assert "const eventTimeoutMs = timeoutOverrideMs === undefined ? timeoutMs" in source
     assert "timeoutMs: eventTimeoutMs" in source
     start = source.index("if (op === 'group.notices')")
