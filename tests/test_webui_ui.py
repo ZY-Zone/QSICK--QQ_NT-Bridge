@@ -414,3 +414,37 @@ async def test_the_retained_chat_send_endpoint_is_still_gated(tmp_path: Path, mo
             assert sent.json()["status"] == "ok"
     finally:
         await runtime.stop()
+
+
+async def test_the_power_menu_offers_restart_and_restart_keeps_the_process_alive(runtime: Runtime):
+    """电源菜单里的「重启」只是打上重启意图，进程仍然走同一条 stop() 路径。"""
+    async with client(runtime) as web:
+        page = await web.get("/")
+        assert 'id="powerMenu"' in page.text
+        assert 'action="/restart"' in page.text
+        assert 'action="/shutdown"' in page.text
+        assert runtime.restart_requested is False
+
+        reply = await web.post("/restart")
+        assert reply.status_code == 200
+        assert "正在重启" in reply.text
+
+    await asyncio.wait_for(runtime.wait(), timeout=5)
+    assert runtime.restart_requested is True
+
+
+async def test_the_power_menu_offers_restart_and_restart_keeps_the_process_alive(runtime: Runtime):
+    """电源菜单里的「重启」只是打上重启意图，进程仍然走同一条 stop() 路径。"""
+    async with client(runtime) as web:
+        page = await web.get("/")
+        assert 'id="powerMenu"' in page.text
+        assert 'action="/restart"' in page.text
+        assert 'action="/shutdown"' in page.text
+        assert runtime.restart_requested is False
+
+        reply = await web.post("/restart")
+        assert reply.status_code == 200
+        assert "正在重启" in reply.text
+
+    await asyncio.wait_for(runtime.wait(), timeout=5)
+    assert runtime.restart_requested is True

@@ -1155,6 +1155,51 @@
     }
   }
 
+  // 顶栏电源菜单：点按钮滑出，选「退出」或「重启」。
+  //
+  // 两个动作都会结束整个进程，所以不做成一次点击直接执行——先开菜单再确认，
+  // 和 Windows 电源键是同一个节奏。菜单本身用 hidden + .open 两级：hidden 保证
+  // 关闭时不会挡住下面的点击，.open 负责 opacity/transform 的滑出动画。
+  function initPowerMenu() {
+    var wrap = $("#powerWrap"), btn = $("#powerBtn"), menu = $("#powerMenu");
+    if (!wrap || !btn || !menu) return;
+    var open = false;
+    function setOpen(next) {
+      if (next === open) return;
+      open = next;
+      btn.setAttribute("aria-expanded", next ? "true" : "false");
+      if (next) {
+        menu.hidden = false;
+        // 移除 hidden 与加 class 必须在不同帧：同一帧里浏览器不会为新增元素播放过渡。
+        requestAnimationFrame(function () { menu.classList.add("open"); });
+      } else {
+        menu.classList.remove("open");
+        menu.hidden = true;
+      }
+    }
+    btn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      setOpen(!open);
+    });
+    document.addEventListener("click", function (event) {
+      if (open && !wrap.contains(event.target)) setOpen(false);
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && open) { setOpen(false); btn.focus(); }
+    });
+    btn.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setOpen(true);
+        var first = menu.querySelector("button");
+        if (first) first.focus();
+      }
+    });
+    wrap.addEventListener("focusout", function (event) {
+      if (open && !wrap.contains(event.relatedTarget)) setOpen(false);
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initNavNoop();
     initPrefetch();
@@ -1166,5 +1211,6 @@
     initCachePanel();
     initSystemTheme();
     initSetupBanner();
+    initPowerMenu();
   });
 })();

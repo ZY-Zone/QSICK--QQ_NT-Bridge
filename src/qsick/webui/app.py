@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -168,6 +169,17 @@ _SHUTDOWN_PAGE = """<!doctype html>
 </body>
 </html>
 """
+
+#: 重启页与退出页共用同一套样式，只换文案：避免两份几乎一样的 HTML 各自漂移。
+_RESTART_PAGE = (_SHUTDOWN_PAGE
+                 .replace("<title>QSICK · 已退出</title>", "<title>QSICK · 正在重启</title>")
+                 .replace("<h1>QSICK 已退出</h1>", "<h1>QSICK 正在重启</h1>")
+                 .replace("<p>正在停止所有实例、协议端与 WebUI，进程会在几秒内结束。</p>",
+                          "<p>正在停止所有实例与协议端，随后用同样的参数重新启动。</p>")
+                 .replace("<p>现在可以关闭这个页面了。</p>",
+                          "<p>几秒后刷新 <code>/</code> 即可回到 WebUI；重启后需要重新登录 QQ。</p>")
+                 .replace("<div class=\"note\">如果没有自动退出，请回到终端按 Ctrl+C。</div>",
+                          "<div class=\"note\">如果没有自动回来，请回到终端重新运行 start.bat。</div>"))
 
 def create_app(runtime: "Runtime") -> FastAPI:
     app = FastAPI(title="QSICK WebUI", docs_url=None, redoc_url=None)
@@ -401,6 +413,22 @@ def create_app(runtime: "Runtime") -> FastAPI:
             return denied
         asyncio.get_running_loop().call_later(0.8, runtime.request_shutdown, "webui")
         return HTMLResponse(_SHUTDOWN_PAGE, headers={"Cache-Control": "no-store"})
+
+    @app.post("/restart", response_class=HTMLResponse, include_in_schema=False)
+    async def restart(request: Request) -> Response:
+        """Restart QSICK from the topbar's power menu.
+
+        Same shape as `/shutdown`: answer first, then ask the owner to stop. The difference is the
+        `restart` flag, which `__main__.run()` reads after `stop()` has released every port, so the
+        new process can bind the same ones.
+        """
+        denied = guard(request)
+        if denied:
+            return denied
+        # `restart` 是仅限关键字参数，而 call_later 只能传位置参数，所以包一层。
+        stop = functools.partial(runtime.request_shutdown, "webui", restart=True)
+        asyncio.get_running_loop().call_later(0.8, stop)
+        return HTMLResponse(_RESTART_PAGE, headers={"Cache-Control": "no-store"})
 
     # ---------------------------------------------------------------- 安全与隐私
 

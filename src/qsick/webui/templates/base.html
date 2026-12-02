@@ -100,13 +100,30 @@
         </button>
       </form>
     {% endif %}
-    {# 最右侧的红色退出：关闭的是 QSICK 进程本身，不是登录会话；确认后走 POST /shutdown。 #}
-    <form method="post" action="/shutdown" class="quit-form"
-          onsubmit="return confirm('确定退出并关闭 QSICK？所有实例与协议端都会停止。')">
-      <button class="quit-btn" type="submit" title="退出并关闭 QSICK">
-        <svg aria-hidden="true"><use href="#i-power"/></svg><span>退出</span>
+    {# 电源菜单：所有实例与协议端都由这个进程托管，所以「退出」和「重启」是同一类动作，
+       合并到一个像 Windows 电源键一样的位置，点开再选，避免误触把整棵会话树关掉。 #}
+    <div class="power" id="powerWrap">
+      <button class="quit-btn" id="powerBtn" type="button" title="退出或重启 QSICK"
+              aria-haspopup="true" aria-expanded="false" aria-controls="powerMenu">
+        <svg aria-hidden="true"><use href="#i-power"/></svg><span>电源</span>
       </button>
-    </form>
+      <div class="power-menu" id="powerMenu" role="menu" aria-labelledby="powerBtn" hidden>
+        <form method="post" action="/shutdown" class="power-form power-danger"
+              onsubmit="return confirm('确定退出并关闭 QSICK？所有实例与协议端都会停止。')">
+          <button class="power-item" type="submit" role="menuitem">
+            <svg aria-hidden="true"><use href="#i-power"/></svg>
+            <span><b>退出</b><small>结束进程，停止所有实例与协议端</small></span>
+          </button>
+        </form>
+        <form method="post" action="/restart" class="power-form"
+              onsubmit="return confirm('确定重启 QSICK？所有实例会重新启动，QQ 需要重新登录。')">
+          <button class="power-item" type="submit" role="menuitem">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3.2-6.9"/><path d="M21 3v6h-6"/></svg>
+            <span><b>重启</b><small>停掉再按当前参数重新启动</small></span>
+          </button>
+        </form>
+      </div>
+    </div>
   </div>
 </header>
 

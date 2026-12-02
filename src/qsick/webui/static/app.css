@@ -251,8 +251,9 @@ code, pre, .mono { font-family: var(--mono); }
 .iconbtn:hover { color: var(--sky-strong); border-color: var(--sky); }
 .iconbtn svg { width: 15px; height: 15px; }
 
-/* 顶栏最右的「退出」：红底白字，和灰色的图标按钮区分开——它关闭的是进程，不是会话。 */
-.quit-form { display: inline-flex; margin: 0; }
+/* 顶栏最右的电源键：红底白字，和灰色的图标按钮区分开——它关闭的是进程，不是会话。
+   点开是一个滑出菜单（退出 / 重启），照 Windows 电源键的做法：先点开，再选动作。 */
+.power { position: relative; display: inline-flex; }
 .quit-btn {
   display: inline-flex; align-items: center; gap: 6px;
   height: 32px; padding: 0 12px; border-radius: 999px;
@@ -268,6 +269,43 @@ code, pre, .mono { font-family: var(--mono); }
   .quit-btn { width: 32px; padding: 0; justify-content: center; }
   .quit-btn span { display: none; }
 }
+
+/* 电源菜单：右对齐按钮下方，从上方滑入。用 opacity + transform 而不是 height，
+   这样菜单项的排版不会在动画里被压扁。 */
+.power-menu {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 70;
+  width: 258px; padding: 6px; border-radius: 12px;
+  border: 1px solid var(--line-strong); background: var(--panel-solid);
+  box-shadow: var(--shadow-lg);
+  display: grid; gap: 2px;
+  opacity: 0; transform: translateY(-8px) scale(.97); transform-origin: top right;
+  transition: opacity var(--dur) var(--ease-out), transform var(--dur) var(--ease-out);
+}
+.power-menu[hidden] { display: none; }
+.power-menu.open { opacity: 1; transform: translateY(0) scale(1); }
+.power-menu::before {
+  /* 按钮与菜单之间的 8px 空隙：鼠标从按钮移到菜单时不会因为离开按钮就收起。 */
+  content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px;
+}
+.power-item {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%;
+  padding: 9px 10px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  transition: background-color var(--dur) var(--ease-out);
+}
+.power-item:hover, .power-item:focus-visible { background: var(--sky-soft); outline: none; }
+.power-item svg {
+  width: 16px; height: 16px; flex: 0 0 16px; margin-top: 2px;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.power-item b { display: block; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.power-item small { display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+/* 退出是红色动作，悬停时给一点红；重启保持中性，避免两个动作长得一样。 */
+.power-danger .power-item:hover, .power-danger .power-item:focus-visible {
+  background: rgba(220, 38, 38, .09);
+}
+.power-form { margin: 0; }
 
 /* ------------------------------------------------------------------ pages */
 .page-head {
