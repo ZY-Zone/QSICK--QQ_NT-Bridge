@@ -49,7 +49,11 @@ async def _handle(ctx: Any, count: Any = None, timeout_ms: Any = None, doubt: An
     if doubt not in (None, ""):
         params["doubt"] = doubt in (True, "true", 1, "1")
     data = await call(ctx, "group.notices", params, "group notices")
-    notifies = [_row(item) for item in (data.get("notifies") or []) if isinstance(item, dict)]
+    # 只留 `type == 7`（需要管理员审批的加群申请）。内核的 `GroupNotifyMsgType` 里还有
+    # 11（成员主动退群）、12（取消管理员）等，那些是通知，不是可以审批的请求；
+    # NapCat 的 `GetGroupAddRequest` 同样是 `filter(notify => notify.type === 7)`。
+    notifies = [_row(item) for item in (data.get("notifies") or [])
+                if isinstance(item, dict) and item.get("type") == 7]
     return {
         "count": len(notifies),
         "doubt": bool(data.get("doubt")),

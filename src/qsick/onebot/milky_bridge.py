@@ -167,10 +167,17 @@ class MilkyBridge:
         reply = await self.runtime.invoke("get_group_notices",
                                           {"account": account, "count": 200, "doubt": filtered})
         data = reply.get("data") if isinstance(reply, dict) else None
-        row = next((item for item in ((data or {}).get("notifies") or [])
+        rows = (data or {}).get("notifies") or []
+        row = next((item for item in rows
                     if str(item.get("flag") or item.get("seq") or "") == wanted), None)
         if row is None:
             raise BridgeError(f"no pending group notification with seq {wanted}", -404)
+        # 11 = 成员退群、12 = 取消管理员：这些行只是通知，客户端不接受对它们的审批。
+        # 报"不是加群申请"比让内核回 `handle async message fail` 更接近真相。
+        if row.get("type") != 7:
+            raise BridgeError(
+                f"seq {wanted} is not a join request (kernel type {row.get('type')}); "
+                "only type 7 can be approved or refused", -400)
         params: dict[str, Any] = {
             "account": account,
             "flag": wanted,
@@ -465,10 +472,14 @@ class MilkyBridge:
             return result
         table = getattr(self.runtime, "_uid_to_uin", None)
         uin_of = (lambda uid: str(table.get(uid) or "")) if isinstance(table, dict) else (lambda uid: "")
-        states = {2: "accepted", 3: "rejected", 4: "ignored"}
+        # NapCat 的内核通知类型（`GroupNotifyMsgType`）里，只有 7 是"需要管理员审批的加群申请"：
+        # `GetGroupAddRequest` 也是 `filter(notify => notify.type === 7)`。11 = 成员主动退群、
+        # 12 = 取消管理员，都是通知而不是请求，既不能审批也不该出现在待处理列表里
+        # （实机：这类行 status 恒为 KINIT 0，审批被客户端拒绝）。
+        states = {1: "pending", 2: "accepted", 3: "rejected", 4: "ignored"}
         out: list[dict[str, Any]] = []
         for row in rows:
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) or row.get("type") != 7:
                 continue
             try:
                 seq = int(str(row.get("flag") or row.get("seq") or "0"))

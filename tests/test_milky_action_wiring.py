@@ -242,15 +242,28 @@ def test_group_decision_uses_the_notification_type_from_the_row():
     from qsick.onebot.milky_bridge import MilkyBridge
 
     runtime, calls = _decision_runtime([
-        {"flag": "77", "type": 11, "group_id": 9, "doubt": True, "user_id_uid": "u_x", "user_id": 5},
+        {"flag": "77", "type": 7, "group_id": 9, "doubt": True, "user_id_uid": "u_x", "user_id": 5},
     ])
     name, params = asyncio.run(MilkyBridge(runtime).prepare(
         "reject_group_request",
         {"account": "1", "notification_seq": 77, "is_filtered": True, "reason": "no"}))
     assert name == "set_group_add_request"
-    assert params == {"account": "1", "flag": "77", "approve": False, "type": 11,
+    assert params == {"account": "1", "flag": "77", "approve": False, "type": 7,
                       "group_id": 9, "doubt": True, "reason": "no"}
     assert calls[0][0] == "get_group_notices"
+
+
+def test_a_notification_that_is_not_a_join_request_is_refused_with_a_reason():
+    """11 = 成员退群、12 = 取消管理员：只是通知，不是可以审批的请求。"""
+    from qsick.onebot.milky_bridge import BridgeError, MilkyBridge
+
+    runtime, _ = _decision_runtime([
+        {"flag": "88", "type": 11, "group_id": 9, "doubt": False, "user_id_uid": "u_x"},
+    ])
+    with pytest.raises(BridgeError) as caught:
+        asyncio.run(MilkyBridge(runtime).prepare(
+            "accept_group_request", {"account": "1", "notification_seq": 88}))
+    assert "not a join request" in str(caught.value)
 
 
 def test_group_decision_refuses_when_the_notification_is_gone():
@@ -282,15 +295,28 @@ def test_group_decision_uses_the_notification_type_from_the_row():
     from qsick.onebot.milky_bridge import MilkyBridge
 
     runtime, calls = _decision_runtime([
-        {"flag": "77", "type": 11, "group_id": 9, "doubt": True, "user_id_uid": "u_x", "user_id": 5},
+        {"flag": "77", "type": 7, "group_id": 9, "doubt": True, "user_id_uid": "u_x", "user_id": 5},
     ])
     name, params = asyncio.run(MilkyBridge(runtime).prepare(
         "reject_group_request",
         {"account": "1", "notification_seq": 77, "is_filtered": True, "reason": "no"}))
     assert name == "set_group_add_request"
-    assert params == {"account": "1", "flag": "77", "approve": False, "type": 11,
+    assert params == {"account": "1", "flag": "77", "approve": False, "type": 7,
                       "group_id": 9, "doubt": True, "reason": "no"}
     assert calls[0][0] == "get_group_notices"
+
+
+def test_a_notification_that_is_not_a_join_request_is_refused_with_a_reason():
+    """11 = 成员退群、12 = 取消管理员：只是通知，不是可以审批的请求。"""
+    from qsick.onebot.milky_bridge import BridgeError, MilkyBridge
+
+    runtime, _ = _decision_runtime([
+        {"flag": "88", "type": 11, "group_id": 9, "doubt": False, "user_id_uid": "u_x"},
+    ])
+    with pytest.raises(BridgeError) as caught:
+        asyncio.run(MilkyBridge(runtime).prepare(
+            "accept_group_request", {"account": "1", "notification_seq": 88}))
+    assert "not a join request" in str(caught.value)
 
 
 def test_group_decision_refuses_when_the_notification_is_gone():
