@@ -226,3 +226,149 @@ test('received media reports failure as no path, never a guess', async () => {
   assert.equal(await preparer.downloadReceived({}, { id: 'e' }), null);
   assert.equal(await preparer.downloadReceived({ peer: { chatType: 2, peerUid: '1' }, msgId: '5' }, {}), null);
 });
+
+// ---------------------------------------------------------------- 语音（record）
+
+/** silk v3 的最小可识别头 + 一段填充，用来验证"已经是 silk 就直接用"。 */
+function silkFake(bytes = 6000) {
+  return Buffer.concat([Buffer.from('\x02#!SILK_V3', 'latin1'), Buffer.alloc(bytes)]);
+}
+
+test('silk input is staged as-is and builds a pttElement', async () => {
+  const file = path.join(root, 'tts.silk');
+  const body = silkFake();
+  await fsp.writeFile(file, body);
+  const { preparer, staged } = fixture();
+  const element = await preparer.prepareRecord({ path: file }, { peer: { chatType: 2 } }, 0);
+  assert.equal(element.elementType, 4);
+  assert.equal(element.pttElement.fileSize, String(body.length));
+  assert.match(element.pttElement.md5HexStr, /^[0-9a-f]{32}$/);
+  assert.equal(element.pttElement.formatType, 1);
+  assert.equal(element.pttElement.voiceType, 1);
+  // 没有 ffmpeg 的 silk 头可读，按体积估时长：6000 字节 ≈ 2 秒。
+  assert.equal(element.pttElement.duration, 2);
+  assert.ok(fs.existsSync(element.pttElement.filePath), 'staged silk should exist');
+  assert.equal(staged[0].elementType, 4, 'staged as PTT (4), not PIC/FILE');
+  assert.match(element.pttElement.fileName, /\.silk$/);
+  await preparer.release();
+});
+
+test('an explicit duration wins over the size estimate', async () => {
+  const file = path.join(root, 'tts2.silk');
+  await fsp.writeFile(file, silkFake(3000));
+  const { preparer } = fixture();
+  const element = await preparer.prepareRecord({ path: file, duration: 7 }, {}, 0);
+  assert.equal(element.pttElement.duration, 7);
+  await preparer.release();
+});
+
+test('non-silk input without an ntsilk encoder fails loudly instead of sending a broken voice', async () => {
+  const file = path.join(root, 'tts.mp3');
+  await fsp.writeFile(file, Buffer.from('ID3\x03\x00\x00\x00', 'latin1'));
+  const { preparer } = fixture();
+  await assert.rejects(
+    () => preparer.prepareRecord({ path: file }, {}, 0),
+    error => error.code === 'MEDIA_UNSUPPORTED' && /silk/.test(error.message));
+  await preparer.release();
+});
+
+// ---------------------------------------------------------------- 视频（video）
+
+test('video is staged under Ori and gets a Thumb sibling even when probing fails', async () => {
+  // ftyp 头足够让文件进流程；ffprobe/ffmpeg 读不动时应当降级为 0 元数据 + 空白封面，
+  // 而不是抛错——封面缺失会导致 QQ 直接拒发整条视频。
+  const file = path.join(root, 'clip.mp4');
+  await fsp.writeFile(file, Buffer.concat([
+    Buffer.from('\x00\x00\x00\x18ftypmp42', 'latin1'), Buffer.alloc(2048)]));
+  const { preparer, staged } = fixture();
+  const element = await preparer.prepareVideo({ path: file }, { peer: { chatType: 2 } }, 0);
+  assert.equal(element.elementType, 5);
+  assert.equal(element.videoElement.fileFormat, 2);
+  assert.match(element.videoElement.videoMd5, /^[0-9a-f]{32}$/);
+  assert.equal(staged[0].elementType, 5, 'staged as VIDEO (5)');
+  const thumbPath = element.videoElement.thumbPath.get(0);
+  assert.ok(thumbPath && fs.existsSync(thumbPath), 'thumbnail file should exist');
+  assert.ok(fs.statSync(thumbPath).size > 0);
+  await preparer.release();
+});
+
+// ---------------------------------------------------------------- 推荐联系人（contact）
+
+test('contact asks the native service for the card and returns an ark element', async () => {
+  const calls = [];
+  const session = {
+    getGroupService: () => ({
+      getGroupRecommendContactArkJson: async id => { calls.push(['group', id]); return { arkJson: '{"app":"group"}' }; },
+    }),
+    getUserService: () => ({
+      getBuddyRecommendContactArkJson: async (id, uid) => { calls.push(['qq', id, uid]); return { arkMsg: '{"app":"buddy"}' }; },
+    }),
+  };
+  const preparer = createMediaPreparer({ getSession: () => session });
+
+  const group = await preparer.prepareContact({ type: 'group', id: '12345' });
+  assert.equal(group.elementType, 10);
+  assert.equal(group.arkElement.bytesData, '{"app":"group"}');
+
+  const buddy = await preparer.prepareContact({ type: 'qq', id: 'u_abc' });
+  assert.equal(buddy.arkElement.bytesData, '{"app":"buddy"}');
+  assert.deepEqual(calls, [['group', '12345'], ['qq', 'u_abc', '']]);
+});
+
+test('contact fails loudly when the native service cannot produce a card', async () => {
+  const session = { getGroupService: () => ({ getGroupRecommendContactArkJson: async () => ({}) }) };
+  const preparer = createMediaPreparer({ getSession: () => session });
+  await assert.rejects(
+    () => preparer.prepareContact({ type: 'group', id: '1' }),
+    error => error.code === 'UNSUPPORTED');
+});
+
+// ---------------------------------------------------------------- 音乐卡片（music）
+
+test('music without a configured signer is refused, never sent unsigned', async () => {
+  const preparer = createMediaPreparer({ getSession: () => ({}) });
+  const saved = process.env.QSICK_MUSIC_SIGN_URL;
+  delete process.env.QSICK_MUSIC_SIGN_URL;
+  try {
+    await assert.rejects(
+      () => preparer.prepareMusic({ type: 'custom', url: 'https://x', image: 'https://y' }),
+      error => error.code === 'UNSUPPORTED' && /QSICK_MUSIC_SIGN_URL/.test(error.message));
+  } finally {
+    if (saved !== undefined) process.env.QSICK_MUSIC_SIGN_URL = saved;
+  }
+});
+
+test('music posts to the configured signer and sends the returned ark', async () => {
+  const preparer = createMediaPreparer({ getSession: () => ({}) });
+  const saved = process.env.QSICK_MUSIC_SIGN_URL;
+  const originalFetch = global.fetch;
+  const seen = [];
+  process.env.QSICK_MUSIC_SIGN_URL = 'https://signer.invalid/card';
+  global.fetch = async (url, init) => {
+    seen.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, text: async () => '{"app":"music"}' };
+  };
+  try {
+    const element = await preparer.prepareMusic({ type: 'custom', url: 'https://x', image: 'https://y', content: '歌手' });
+    assert.equal(element.elementType, 10);
+    assert.equal(element.arkElement.bytesData, '{"app":"music"}');
+    assert.equal(seen[0].body.singer, '歌手', 'content 改名成 singer，和签名服务的字段一致');
+  } finally {
+    global.fetch = originalFetch;
+    if (saved === undefined) delete process.env.QSICK_MUSIC_SIGN_URL;
+    else process.env.QSICK_MUSIC_SIGN_URL = saved;
+  }
+});
+
+test('contact accepts contact_type, the field from_onebot actually sets', async () => {
+  const calls = [];
+  const session = {
+    getGroupService: () => ({
+      getGroupRecommendContactArkJson: async id => { calls.push(id); return { arkJson: '{"app":"g"}' }; },
+    }),
+  };
+  const preparer = createMediaPreparer({ getSession: () => session });
+  const card = await preparer.prepareContact({ contact_type: 'group', id: '999' });
+  assert.equal(card.arkElement.bytesData, '{"app":"g"}');
+  assert.deepEqual(calls, ['999']);
+});

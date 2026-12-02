@@ -44,7 +44,7 @@ class CodecError extends Error {
 // The second is what an incoming merged forward looks like when the client sends the XML form.
 // Both are carried verbatim: the codec does not parse, validate or synthesise their contents,
 // because constructing a forward card is a decision for the caller, not for a transport.
-const SUPPORTED_SEND_TYPES = Object.freeze(['text', 'at', 'face', 'json', 'xml', 'multi_forward', 'reply', 'image', 'file']);
+const SUPPORTED_SEND_TYPES = Object.freeze(['text', 'at', 'face', 'json', 'xml', 'multi_forward', 'reply', 'image', 'file', 'record', 'video', 'dice', 'rps', 'mface', 'location', 'contact', 'music']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = value => typeof value === 'string' ? value : '';
 
@@ -312,9 +312,18 @@ function normalizeElement(raw, suppliedContext) {
   const context = contextOf(suppliedContext);
   if (!object(raw)) return unknown(raw, 'Element is not an object');
   const type = decimal(raw.elementType);
-  const field = { '1': 'textElement', '2': 'picElement', '3': 'fileElement', '4': 'pttElement', '5': 'videoElement', '6': 'faceElement', '7': 'replyElement', '10': 'arkElement', '11': 'marketFaceElement', '13': 'structLongMsgElement', '14': 'markdownElement', '16': 'multiForwardMsgElement', '17': 'inlineKeyboardElement' }[type];
+  const field = { '1': 'textElement', '2': 'picElement', '3': 'fileElement', '4': 'pttElement', '5': 'videoElement', '6': 'faceElement', '7': 'replyElement', '10': 'arkElement', '11': 'marketFaceElement', '13': 'structLongMsgElement', '14': 'markdownElement', '16': 'multiForwardMsgElement', '17': 'inlineKeyboardElement', '28': 'shareLocationElement' }[type];
   if (!field || !object(raw[field])) return unknown(raw, field ? `Missing ${field}` : 'Unsupported native element type');
   const body = raw[field];
+  if (type === '28') {
+    // 分享位置卡片：内核只带 text/ext 两个字段，没有经纬度。以前落在 unknown 里，
+    // 于是自己刚发出去的位置消息读回来是一段无法识别的原始数据。
+    if (typeof body.text !== 'string' && typeof body.ext !== 'string') return unknown(raw, 'Share-location element has neither text nor ext');
+    return {
+      elementType: 'location',
+      data: { text: typeof body.text === 'string' ? body.text : '', ext: typeof body.ext === 'string' ? body.ext : '' },
+    };
+  }
   if (type === '1') {
     if (typeof body.content !== 'string') return unknown(raw, 'Text content is not a string');
     const atType = decimal(body.atType ?? 0);
@@ -608,7 +617,81 @@ function prepareSend(element, index, context) {
     }
     result.elementType = 16;
     result.multiForwardMsgElement = { xmlContent: raw };
-  } else if (kind === 'image' || kind === 'file') {
+  } else if (kind === 'dice' || kind === 'rps') {
+    // 骰子/猜拳不是独立元素类型，就是一张"超级表情"：faceIndex 358/359、faceType=3(AniSticke)、
+    // 固定 packId=1、stickerId 33/34。以前见到 result_id 就报"不能作为普通表情发送"，
+    // 其实该走的是这条分支，而不是 face 分支。
+    result.elementType = 6;
+    result.faceElement = {
+      faceIndex: kind === 'dice' ? 358 : 359,
+      faceType: 3,
+      faceText: kind === 'dice' ? '[骰子]' : '[包剪锤]',
+      stickerId: kind === 'dice' ? '33' : '34',
+      stickerType: 2,
+      packId: '1',
+      sourceType: 1,
+    };
+  } else if (kind === 'mface') {
+    // 商城表情是独立的元素类型（11 / marketFaceElement），不是带贴纸三元组的 face——
+    // 之前按 face 发，QQ 直接回 1502（发送失败）。字段与 NapCat 的 mface 分支一致：
+    // emoji_package_id / emoji_id / key / summary（faceName）。
+    //
+    // `key` 是表情包下发的凭证，没有它的 emoji_id 只是一个数字，QQ 会拒绝；这里不编造，
+    // 缺了就明确报参数错误，让调用方知道要从接收到的表情里取 key。
+    const emojiId = data.emoji_id ?? data.sticker_id ?? data.id;
+    if (emojiId === undefined || emojiId === '') throw new CodecError('INVALID_MFACE', 'mface requires emoji_id', { index });
+    if (!data.key) throw new CodecError('INVALID_MFACE', 'mface requires key (taken from a received market-face element)', { index });
+    result.elementType = 11;
+    result.marketFaceElement = {
+      emojiPackageId: Number(data.emoji_package_id ?? data.pack_id ?? 0),
+      emojiId: String(emojiId),
+      key: String(data.key),
+      faceName: typeof data.summary === 'string' && data.summary ? data.summary : '[商城表情]',
+    };
+  } else if (kind === 'location') {
+    // 两种形态，按调用方给的信息选：
+    //   - 有经纬度 -> 拼 `com.tencent.map` 的 ark 卡片（和手机端发出来的同构，客户端会渲染
+    //     成真正的地图卡片，带地址和名称）；
+    //   - 没有经纬度 -> 退回 shareLocationElement（elementType 28），只有一段 text。
+    // 28 那条路发出来的不是手机端那种卡片，所以有坐标时优先走 ark。
+    const lat = data.lat ?? data.latitude;
+    const lng = data.lng ?? data.lon ?? data.longitude;
+    if (lat !== undefined && lng !== undefined) {
+      const name = typeof data.title === 'string' ? data.title : (typeof data.name === 'string' ? data.name : '');
+      const address = typeof data.content === 'string' ? data.content
+        : (typeof data.address === 'string' ? data.address : name);
+      const ark = {
+        app: 'com.tencent.map',
+        config: { autosize: false, ctime: Math.floor(Date.now() / 1000), forward: true, token: '', type: 'normal' },
+        desc: '',
+        from: 1,
+        meta: {
+          'Location.Search': {
+            address,
+            enum_relation_type: 0,
+            from: 'plusPanel',
+            from_account: Number(context.selfUin || 0),
+            id: '',
+            lat: String(lat),
+            lng: String(lng),
+            name: name || address,
+            uint64_peer_account: Number(context.peer && context.peer.peerUid) || 0,
+          },
+        },
+        prompt: `[位置]${name || address}`,
+        ver: '1.1.2.21',
+        view: 'LocationShare',
+      };
+      result.elementType = 10;
+      result.arkElement = { bytesData: JSON.stringify(ark), linkInfo: null, subElementType: null };
+    } else {
+      result.elementType = 28;
+      result.shareLocationElement = {
+        text: typeof data.text === 'string' ? data.text : '',
+        ext: typeof data.ext === 'string' ? data.ext : '',
+      };
+    }
+  } else if (kind === 'image' || kind === 'file' || kind === 'record' || kind === 'video' || kind === 'contact' || kind === 'music') {
     // Media needs real file access (size, md5, image dimensions) and native
     // rich-media staging, so the pure codec cannot build it alone. The host
     // injects an async preparer through context; without one this is unsupported
@@ -658,7 +741,11 @@ async function buildSendElements(elements, suppliedContext) {
   for (let index = 0; index < prepared.length; index++) {
     const media = prepared[index];
     if (!media || !media.__media) continue;
-    const hook = media.__media === 'image' ? context.prepareImage : context.prepareFile;
+    const hooks = {
+      image: 'prepareImage', record: 'prepareRecord', video: 'prepareVideo', file: 'prepareFile',
+      contact: 'prepareContact', music: 'prepareMusic',
+    };
+    const hook = context[hooks[media.__media]];
     if (typeof hook !== 'function') {
       throw new CodecError('UNSUPPORTED_ELEMENT', `Outgoing ${media.__media} requires a native media preparer`, { index, elementType: media.__media });
     }

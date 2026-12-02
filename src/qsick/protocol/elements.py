@@ -545,6 +545,12 @@ def from_onebot(segment: dict[str, Any]) -> Element:
     if etype == "reply":
         return Element("reply", {"message_id": data.get("id")})
     if etype == "image":
+        # 商城表情在接收侧被表达成 image 段（`key` + `emoji_id` + `emoji_package_id`），
+        # 因为 NapCat 的转换器就是这么做的、下游也认这个形状。要把收到的表情原样发回去，
+        # 只有这一组字段能证明它本来是表情，所以这里认出来就还原成 mface。
+        if data.get("key") and data.get("emoji_id"):
+            return Element("mface", {k: data[k] for k in
+                                     ("emoji_id", "emoji_package_id", "key", "summary") if k in data})
         return Element("image", _media_in(data))
     if etype == "record":
         return Element("record", _media_in(data))
@@ -573,6 +579,12 @@ def from_onebot(segment: dict[str, Any]) -> Element:
     if etype == "inline_keyboard":
         return Element("inline_keyboard", {"bot_appid": data.get("bot_appid"),
                                            "rows": data.get("rows") or []})
+    if etype == "mface":
+        # 发送方向：商城表情就是一张带贴纸三元组的超级表情，不需要上传媒体。
+        # 缺 emoji_id 时交给 codec 判错，这里不替调用方猜一个编号。
+        return Element("mface", {k: data[k] for k in
+                                 ("emoji_id", "sticker_id", "emoji_package_id", "pack_id", "key", "summary")
+                                 if k in data})
     # The two file-transfer variants are media with their own type, and are named in ONE_BOT_TYPES.
     # Both spellings are accepted here: `normalize` already aliases the old one, but a caller that builds an
     # Element by hand should not have to know which name is canonical.
@@ -584,8 +596,10 @@ def from_onebot(segment: dict[str, Any]) -> Element:
         return Element(
             "location",
             {
-                "lat": data.get("lat", 0),
-                "lon": data.get("lon", 0),
+                # 标准字段是 lat/lon；lng/longitude 是常见别名。缺省给 None 而不是 0：
+                # 0 是一个合法坐标，会被 codec 当成"有坐标"去拼卡片，结果定位到 (0,0)。
+                "lat": data.get("lat", data.get("latitude")),
+                "lon": data.get("lon", data.get("lng", data.get("longitude"))),
                 "title": data.get("title", ""),
                 "content": data.get("content", ""),
             },

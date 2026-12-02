@@ -278,6 +278,7 @@ const REQUIREMENTS = Object.freeze({
   'group.at_all_remain': ['Group', 'getGroupRemainAtTimes'],
   'group.shut_list': ['Group', 'getGroupShutUpMemberList', 'addKernelGroupListener', 'removeKernelGroupListener'],
   'user.status': ['Profile', 'getCoreAndBaseInfo'],
+  'fetch_custom_face': ['Msg', 'fetchFavEmojiList'],
   'friend.like': ['ProfileLike', 'setBuddyProfileLike'],
   'cache.clean': ['StorageClean', 'clearCacheDataByKeys'],
   'forward.get': ['Msg', 'getMultiMsg'],
@@ -1082,6 +1083,17 @@ function createActionDispatcher(options = {}) {
       const out = normalizeUser(r.detail.simpleInfo, r.detail.uid);
       if (String(out.uin) !== uin) badResult('Profile core UIN mismatch');
       return out;
+    }
+    if (op === 'fetch_custom_face') {
+      // 收藏表情列表：原生只有 `MsgService.fetchFavEmojiList(count)`，没有分页参数。
+      // 返回的就是 emojiInfoList 数组，元素里带 emojiId/emojiPackageId/md5 等。
+      const svc = service(s, 'Msg', ['fetchFavEmojiList']);
+      const requested = Number(p.count ?? 0);
+      // 原生签名是 4 个参数：('', num, backward, forceRefresh)，只传 num 会断言 argc==4 失败。
+      const reply = await svc.fetchFavEmojiList('', requested > 0 ? requested : 100, true, true);
+      const list = reply && Array.isArray(reply.emojiInfoList) ? reply.emojiInfoList : [];
+      // 必须返回对象：适配层的 PayloadAction 收到裸数组会判 invalid payload。
+      return { count: list.length, faces: list };
     }
     if (op === 'user.status') {
       const uin = id(p.user_id, 'user_id');

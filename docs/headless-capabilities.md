@@ -225,9 +225,31 @@ native 引用的回复、**图片**和**文件**。私聊必须解析出真实 `
 但受上面的滞后所限仍不可靠。正确方向是查清创建响应里 ID 的真实字段名
 （`kickMemberV2` 的 ack 形状就是这么查出来的）。细节见 [milky-live-test.md](milky-live-test.md)。
 
+## 富媒体发送
+
+`send_msg` / `send_private_msg` / `send_group_msg` 支持的消息段：
+
+| 段 | 状态 | 说明 |
+|---|---|---|
+| text / at / face / reply | 支持 | — |
+| image | 支持 | 内核在 `sendMsg` 时上传，`sub_type` 区分表情 |
+| file | 支持 | 群文件走 RichMedia，私聊走原路径 |
+| json / xml / multi_forward | 支持 | 原样透传 |
+| record（语音） | 支持 | 输入是 silk 时零转码；其它格式需 ffmpeg 带 `ntsilk_s16le`（`QSICK_FFMPEG`），否则报 `MEDIA_UNSUPPORTED` |
+| video | 支持 | ffprobe 读元数据、ffmpeg 抽封面（失败用 1×1 透明 PNG 兜底），封面放在 `Thumb` 兄弟目录 |
+| dice / rps | 支持 | 超级表情（faceIndex 358/359） |
+| mface | 支持 | 贴纸三元组，无需上传 |
+| location | 支持 | 有 `lat`/`lng` 时拼 `com.tencent.map` ark（实测与手机端同构）；`from_account`/`uint64_peer_account` 必须是真实账号，填 0 会定位到错误地点，`config.token` 可留空。无坐标时退回 `shareLocationElement`（仅 text） |
+| contact | 支持 | 问内核要卡片：`getBuddyRecommendContactArkJson` / `getGroupRecommendContactArkJson` |
+| music | 条件支持 | 卡片必须签名；不内置第三方签名服务，需设 `QSICK_MUSIC_SIGN_URL`，否则明确报不支持 |
+| mface | 条件支持 | `elementType 11` + `marketFaceElement`；`key` 必须由调用方提供（从收到的商城表情段里取），缺失时明确报 `INVALID_MFACE` |
+
+**不支持的段（NapCat 同样不支持发送）**：`poke`（它有独立接口，我们也有 `send_poke`）、
+`miniapp`、`onlinefile`、`flashtransfer` —— NapCat 的发送转换器对这些直接 `return undefined`；
+`markdown` 需要签名，`node` 需用 `send_forward_msg` 构造。
+
 ## 仍明确不支持
 
-- 语音/视频发送（需要 SILK 转码与缩略图）、转发消息构造、XML 发送、较新的商城表情发送。
 - 群头衔设置：原生服务没有该方法，仅存在不解析回复的 OIDB 包路径，无法确认成功。
 - 解散群、好友删除与备注：native 返回 void/unknown，或完成语义不明确。
 - 群签到：仅有不读回复的包路径，没有可确认的接口。

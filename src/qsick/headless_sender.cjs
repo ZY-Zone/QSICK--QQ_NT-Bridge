@@ -80,8 +80,10 @@ function createMessageSender({ getSession, getIdentity, codec, resolveUid, messa
         const peer = { chatType, peerUid: String(peerUid), guildId: '' };
         let elements;
         try { elements = await codec.buildSendElements(params.elements, {
-          resolveUid, chatType, peer, messageRefs,
-          prepareImage: media.prepareImage, prepareFile: media.prepareFile
+          resolveUid, chatType, peer, messageRefs, selfUin: getIdentity().uin,
+          prepareImage: media.prepareImage, prepareFile: media.prepareFile,
+          prepareRecord: media.prepareRecord, prepareVideo: media.prepareVideo,
+          prepareContact: media.prepareContact, prepareMusic: media.prepareMusic
         }); }
         catch (error) {
           if (error instanceof codec.CodecError) throw new ActionError(String(error.code).startsWith('UNSUPPORTED') || error.code === 'UID_RESOLUTION_REQUIRED' ? 'UNSUPPORTED' : 'INVALID_PARAMS', error.message);
