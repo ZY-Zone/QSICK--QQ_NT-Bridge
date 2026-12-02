@@ -157,3 +157,31 @@ def test_invitation_does_not_borrow_notification_sequence():
              "group_id": 3, "user_id": 2, "notification_seq": 99}
     assert convert(event)["data"]["invitation_seq"] == 0
     assert convert(event | {"invitation_seq": 88})["data"]["invitation_seq"] == 88
+
+
+def test_member_decrease_keeps_voluntary_leave_distinguishable_from_a_kick():
+    """规范里 operator_id 只在"被管理员踢出"时才有；主动退群必须缺省。"""
+    from protocols.milky.events import convert
+
+    def build_event(notice, data):
+        return convert({"post_type": "notice", "notice_type": notice, **data})
+
+    leave = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 7, "sub_type": "leave"})
+    assert leave["data"]["operator_id"] is None
+
+    kicked = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 9, "sub_type": "kick"})
+    assert kicked["data"]["operator_id"] == 9
+
+
+def test_member_decrease_keeps_voluntary_leave_distinguishable_from_a_kick():
+    """规范里 operator_id 只在"被管理员踢出"时才有；主动退群必须缺省。"""
+    from protocols.milky.events import convert
+
+    def build_event(notice, data):
+        return convert({"post_type": "notice", "notice_type": notice, **data})
+
+    leave = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 7, "sub_type": "leave"})
+    assert leave["data"]["operator_id"] is None
+
+    kicked = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 9, "sub_type": "kick"})
+    assert kicked["data"]["operator_id"] == 9

@@ -309,10 +309,14 @@ def _member_decrease(event: dict[str, Any]) -> dict[str, Any]:
         }
         return out
     out = _envelope("group_member_decrease", event)
+    # 规范里 `operator_id` 的含义是"管理员 QQ 号，如果是管理员踢出"，所以主动退群时必须缺省。
+    # 内部（OneBot）的惯例相反：退群时把 operator 填成退群者本人。直接透传会让每个主动退群
+    # 都看起来像"被他自己踢出"，客户端无法区分——这正是"退群/被踢分不出来"的根源。
+    sub_type = str(event.get("sub_type") or "")
     out["data"] = {
         "group_id": _uin(event.get("group_id")),
         "user_id": _uin(event.get("user_id")),
-        "operator_id": _uin_or_zero(event.get("operator_id")),
+        "operator_id": None if sub_type == "leave" else _uin_or_zero(event.get("operator_id")),
     }
     return out
 
