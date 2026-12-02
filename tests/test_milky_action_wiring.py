@@ -119,9 +119,11 @@ def test_unmapped_or_missing_capabilities_remain_rejected(api):
 def test_group_request_decisions_use_notification_seq_as_flag():
     # `notification_seq` 就是内核的 `seq`（OneBot 的 `flag`），不需要换算。
     name, body = resolve("accept_group_request",
-                         {"account": "1", "notification_seq": 42, "group_id": 7, "is_filtered": True})
+                         {"account": "1", "notification_seq": 42, "group_id": 7, "is_filtered": True,
+                          "notification_type": "join_request"})
     assert (name, body) == ("set_group_add_request",
-                            {"flag": "42", "approve": True, "group_id": 7, "doubt": True, "account": "1"})
+                            {"flag": "42", "approve": True, "type": 7, "group_id": 7, "doubt": True,
+                             "account": "1"})
 
     name, body = resolve("reject_group_request",
                          {"account": "1", "notification_seq": 42, "group_id": 7, "reason": "no"})
@@ -218,3 +220,83 @@ def test_group_notifications_are_reshaped_for_milky():
     # start_notification_seq 是"只看更旧的"，所以 110 那条还在，120 被跳过。
     older = bridge.group_notifications(result, {"start_notification_seq": 120, "limit": 20})["data"]["notifications"]
     assert [row["notification_seq"] for row in older] == [110]
+
+
+def _decision_runtime(rows):
+    calls = []
+
+    class Runtime:
+        _uid_to_uin = {}
+
+        async def invoke(self, name, params):
+            calls.append((name, dict(params)))
+            if name == "get_group_notices":
+                return {"status": "ok", "data": {"notifies": rows}}
+            return {"status": "ok", "data": {}}
+
+    return Runtime(), calls
+
+
+def test_group_decision_uses_the_notification_type_from_the_row():
+    """类型码必须取自通知行：实机里同一类入群申请既有 type=7 也有 type=11。"""
+    from qsick.onebot.milky_bridge import MilkyBridge
+
+    runtime, calls = _decision_runtime([
+        {"flag": "77", "type": 11, "group_id": 9, "doubt": True, "user_id_uid": "u_x", "user_id": 5},
+    ])
+    name, params = asyncio.run(MilkyBridge(runtime).prepare(
+        "reject_group_request",
+        {"account": "1", "notification_seq": 77, "is_filtered": True, "reason": "no"}))
+    assert name == "set_group_add_request"
+    assert params == {"account": "1", "flag": "77", "approve": False, "type": 11,
+                      "group_id": 9, "doubt": True, "reason": "no"}
+    assert calls[0][0] == "get_group_notices"
+
+
+def test_group_decision_refuses_when_the_notification_is_gone():
+    from qsick.onebot.milky_bridge import BridgeError, MilkyBridge
+
+    runtime, _ = _decision_runtime([])
+    with pytest.raises(BridgeError):
+        asyncio.run(MilkyBridge(runtime).prepare(
+            "accept_group_request", {"account": "1", "notification_seq": 77}))
+
+
+def _decision_runtime(rows):
+    calls = []
+
+    class Runtime:
+        _uid_to_uin = {}
+
+        async def invoke(self, name, params):
+            calls.append((name, dict(params)))
+            if name == "get_group_notices":
+                return {"status": "ok", "data": {"notifies": rows}}
+            return {"status": "ok", "data": {}}
+
+    return Runtime(), calls
+
+
+def test_group_decision_uses_the_notification_type_from_the_row():
+    """类型码必须取自通知行：实机里同一类入群申请既有 type=7 也有 type=11。"""
+    from qsick.onebot.milky_bridge import MilkyBridge
+
+    runtime, calls = _decision_runtime([
+        {"flag": "77", "type": 11, "group_id": 9, "doubt": True, "user_id_uid": "u_x", "user_id": 5},
+    ])
+    name, params = asyncio.run(MilkyBridge(runtime).prepare(
+        "reject_group_request",
+        {"account": "1", "notification_seq": 77, "is_filtered": True, "reason": "no"}))
+    assert name == "set_group_add_request"
+    assert params == {"account": "1", "flag": "77", "approve": False, "type": 11,
+                      "group_id": 9, "doubt": True, "reason": "no"}
+    assert calls[0][0] == "get_group_notices"
+
+
+def test_group_decision_refuses_when_the_notification_is_gone():
+    from qsick.onebot.milky_bridge import BridgeError, MilkyBridge
+
+    runtime, _ = _decision_runtime([])
+    with pytest.raises(BridgeError):
+        asyncio.run(MilkyBridge(runtime).prepare(
+            "accept_group_request", {"account": "1", "notification_seq": 77}))

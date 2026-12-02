@@ -31,6 +31,13 @@ _sent_seqs: "OrderedDict[tuple[str, str, str, int], int]" = OrderedDict()
 _sent_ids: "OrderedDict[int, tuple[str, str, str, int]]" = OrderedDict()
 
 
+#: 需要先回查通知行、再回传内核的四个审批 API。
+_GROUP_DECISIONS = frozenset({
+    "accept_group_request", "reject_group_request",
+    "accept_group_invitation", "reject_group_invitation",
+})
+
+
 def remember_sent(account: Any, kind: str, peer: Any, seq: Any, message_id: Any) -> None:
     """Record a send receipt's (seq, message ID) pair, if both are exact."""
     try:
@@ -142,6 +149,42 @@ def _positive(value: Any, field: str) -> int:
 class MilkyBridge:
     def __init__(self, runtime: Any) -> None:
         self.runtime = runtime
+
+    async def group_decision(self, api: str, body: dict[str, Any], account: str) -> tuple[str, dict[str, Any]]:
+        """群请求/邀请的同意与拒绝：按序列号回查真实通知行，再回传内核。
+
+        为什么不能只按 Milky 的 `notification_type` 硬编码类型码：实机里同一个入群申请既有
+        `type=7` 也有 `type=11`（见 `实测/20261202T153422`），后者的 `type` 给 7 会被客户端回
+        `handle async message fail`。所以类型码一律取自通知行本身；查不到就明确失败，不猜。
+        """
+        seq = body.get("notification_seq")
+        if seq in (None, ""):
+            seq = body.get("invitation_seq")
+        if seq in (None, ""):
+            raise BridgeError("notification_seq is required")
+        wanted = str(seq)
+        filtered = bool(body.get("is_filtered"))
+        reply = await self.runtime.invoke("get_group_notices",
+                                          {"account": account, "count": 200, "doubt": filtered})
+        data = reply.get("data") if isinstance(reply, dict) else None
+        row = next((item for item in ((data or {}).get("notifies") or [])
+                    if str(item.get("flag") or item.get("seq") or "") == wanted), None)
+        if row is None:
+            raise BridgeError(f"no pending group notification with seq {wanted}", -404)
+        params: dict[str, Any] = {
+            "account": account,
+            "flag": wanted,
+            "approve": api.startswith("accept"),
+        }
+        if row.get("type") not in (None, ""):
+            params["type"] = int(row["type"])
+        if row.get("group_id") not in (None, ""):
+            params["group_id"] = row["group_id"]
+        # 桶标记必须与通知所在桶一致，否则客户端去另一个列表里找这条通知。
+        params["doubt"] = bool(row.get("doubt"))
+        if not params["approve"] and body.get("reason"):
+            params["reason"] = str(body["reason"])
+        return "set_group_add_request", params
 
     def account(self, body: dict[str, Any]) -> str:
         active = getattr(self.runtime, "_active_accounts", None)
@@ -299,6 +342,8 @@ class MilkyBridge:
 
     async def prepare(self, api: str, body: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         account = body["account"]
+        if api in _GROUP_DECISIONS:
+            return await self.group_decision(api, body, account)
         if api == "get_forwarded_messages":
             fid = str(body.get("forward_id") or "")
             if not fid:
@@ -433,8 +478,9 @@ class MilkyBridge:
                 group = int(str(row.get("group_id") or "0"))
             except (TypeError, ValueError):
                 group = 0
+            # 载荷已经把申请人 uid 换成号码了（`user_id`）；运行时缓存只作兜底。
             try:
-                initiator = int(uin_of(str(row.get("user_id_uid") or "")) or 0)
+                initiator = int(row.get("user_id") or 0) or int(uin_of(str(row.get("user_id_uid") or "")) or 0)
             except (TypeError, ValueError):
                 initiator = 0
             try:

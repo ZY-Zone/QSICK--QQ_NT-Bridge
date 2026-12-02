@@ -261,13 +261,20 @@ def _group_notifications(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return "get_group_notices", body
 
 
+#: Milky 的通知类型枚举 -> 内核的通知类型码。
+#:
+#: `operateSysNotify` 的 `targetMsg.type` 必须是通知的真实类型码，给 0 时客户端直接回
+#: `handle async message fail`（实机验证：同一 seq 带 `type=7` 立刻成功，见
+#: `实测/20261202T153422`）。`join_request` 的类型码是 7（列表里所有入群申请都是 7）。
+#: `invited_join_request` 的真实码还没有实测数据，所以**不猜**——留空让调用方看明确失败。
+_KERNEL_NOTIFY_TYPE = {"join_request": 7}
+
+
 def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict[str, Any]]:
     """`accept/reject_group_request|invitation` -> `set_group_add_request`。
 
     序列号有两种叫法：入群申请用 `notification_seq`，邀请用 `invitation_seq`，两者都是内核的
-    `seq`，也就是 OneBot 的 `flag`。内核的 `operateSysNotify` 只要 `seq`，类型码缺省 0 时由它
-    自己按 seq 判定，所以这里**不传** Milky 的 `notification_type` 字符串枚举——那个枚举（
-    `join_request` / `invited_join_request`）不是内核的数值类型码。
+    `seq`，也就是 OneBot 的 `flag`。
     """
     seq = params.get("notification_seq")
     if seq in (None, ""):
@@ -275,6 +282,9 @@ def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict
     if seq in (None, ""):
         raise PartError("notification_seq is required")
     body: dict[str, Any] = {"flag": str(seq), "approve": approve}
+    kind = str(params.get("notification_type") or "").strip()
+    if kind in _KERNEL_NOTIFY_TYPE:
+        body["type"] = _KERNEL_NOTIFY_TYPE[kind]
     if params.get("group_id") is not None:
         body["group_id"] = params["group_id"]
     # `is_filtered` 决定客户端去哪个桶里找这条通知；给错桶就是"列表里有、却批不了"。

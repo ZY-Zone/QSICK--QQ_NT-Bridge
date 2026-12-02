@@ -607,6 +607,36 @@ function createActionDispatcher(options = {}) {
     return oidb.sendOidb(() => session_.getMsgService(), cmd, subCmd, body, timeoutMs, 'trpc', reserved);
   }
 
+  // OneBot notices need a QQ number, not a uid; Milky's `FriendRequest.initiator_id` does too.
+  // Invert the uin->uid fact cache first, then ask the profile cache once for every uid still
+  // missing. A failure here must not fail the listing: unresolved rows simply carry uin 0/empty.
+  const uinsOfUids = async (s, targets) => {
+    const wanted = [...new Set((targets || []).map((item) => String(item || '')).filter(Boolean))];
+    const found = new Map();
+    const missing = [];
+    for (const uidText of wanted) {
+      let hit = '';
+      for (const [cachedUin, cachedUid] of uidByUin.entries()) {
+        if (cachedUid === uidText && /^\d+$/.test(cachedUin)) { hit = cachedUin; break; }
+      }
+      if (hit) found.set(uidText, hit); else missing.push(uidText);
+    }
+    if (!missing.length) return found;
+    try {
+      const profile = service(s, 'Profile', ['getCoreAndBaseInfo']);
+      const info = await profile.getCoreAndBaseInfo('qsick', missing);
+      if (info instanceof Map) {
+        for (const uidText of missing) {
+          const uin = String((info.get(uidText) || {}).coreInfo?.uin || '');
+          if (/^\d+$/.test(uin)) { remember(uin, uidText); found.set(uidText, uin); }
+        }
+      }
+    } catch (error) {
+      // Profile is an enrichment, not a prerequisite for listing pending requests.
+    }
+    return found;
+  };
+
   function normalizeGroup(g) {
     if (!object(g) || typeof g.groupName !== 'string') badResult('Malformed group record');
     return { group_id: resultId(g.groupCode, 'groupCode'), group_name: g.groupName,
@@ -2830,45 +2860,16 @@ function createActionDispatcher(options = {}) {
           (data) => (data && String(data.reqId) === date ? data : undefined), deadlineMs, buddy);
         return Array.isArray(ret && ret.doubtList) ? ret.doubtList : [];
       };
-      // OneBot notices need a QQ number, not a uid; Milky's `FriendRequest.initiator_id` does too.
-      // Invert the uin->uid fact cache first, then ask the profile cache once for every uid still
-      // missing. A failure here must not fail the listing: unresolved rows simply carry uin 0/empty.
-      const uinsOfUids = async (targets) => {
-        const wanted = [...new Set((targets || []).map((item) => String(item || '')).filter(Boolean))];
-        const found = new Map();
-        const missing = [];
-        for (const uidText of wanted) {
-          let hit = '';
-          for (const [cachedUin, cachedUid] of uidByUin.entries()) {
-            if (cachedUid === uidText && /^\d+$/.test(cachedUin)) { hit = cachedUin; break; }
-          }
-          if (hit) found.set(uidText, hit); else missing.push(uidText);
-        }
-        if (!missing.length) return found;
-        try {
-          const profile = service(s, 'Profile', ['getCoreAndBaseInfo']);
-          const info = await profile.getCoreAndBaseInfo('qsick', missing);
-          if (info instanceof Map) {
-            for (const uidText of missing) {
-              const uin = String((info.get(uidText) || {}).coreInfo?.uin || '');
-              if (/^\d+$/.test(uin)) { remember(uin, uidText); found.set(uidText, uin); }
-            }
-          }
-        } catch (error) {
-          // Profile is an enrichment, not a prerequisite for listing pending requests.
-        }
-        return found;
-      };
-      const uinOfUid = async (target) => (await uinsOfUids([target])).get(String(target || '')) || '';
+      const uinOfUid = async (target) => (await uinsOfUids(s, [target])).get(String(target || '')) || '';
       if (op === 'friend.requests') {
         const rows = await pending();
-        const uins = await uinsOfUids(rows.map((item) => item && item.friendUid));
+        const uins = await uinsOfUids(s, rows.map((item) => item && item.friendUid));
         return { count: rows.length, requests: rows.map((item) => ({
           ...plain(item), friendUin: uins.get(String((item && item.friendUid) || '')) || '' })) };
       }
       if (op === 'friend.requests.doubt') {
         const rows = await doubts();
-        const uins = await uinsOfUids(rows.map((item) => item && item.uid));
+        const uins = await uinsOfUids(s, rows.map((item) => item && item.uid));
         return { count: rows.length, requests: rows.map((item) => ({
           ...plain(item), friendUin: uins.get(String((item && item.uid) || '')) || '' })) };
       }
@@ -3039,6 +3040,20 @@ function createActionDispatcher(options = {}) {
             doubt: Boolean(bucket.doubt),
           });
         }
+      }
+      // 申请人的 uid 在这里一次性换成 QQ 号。
+      //
+      // OneBot 的 `user_id` 与 Milky 的 `FriendRequest.initiator_id` 都是号码，而通知里只有 uid；
+      // 名称卡片（`nickname`）也不保证能反查。解析失败的行保持 0，不猜。
+      const wantedUids = [];
+      for (const row of rows) {
+        if (row.user_id_uid) wantedUids.push(row.user_id_uid);
+        if (row.inviter_uid) wantedUids.push(row.inviter_uid);
+      }
+      const uidToUin = await uinsOfUids(s, wantedUids);
+      for (const row of rows) {
+        row.user_id = Number(uidToUin.get(row.user_id_uid) || 0);
+        row.inviter_id = Number(uidToUin.get(row.inviter_uid) || 0);
       }
       return {
         // Kept for callers that read it: "at least one row needed the doubt bucket".
