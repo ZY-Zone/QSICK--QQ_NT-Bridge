@@ -425,8 +425,10 @@ def create_app(runtime: "Runtime") -> FastAPI:
         denied = guard(request)
         if denied:
             return denied
-        # `restart` 是仅限关键字参数，而 call_later 只能传位置参数，所以包一层。
-        stop = functools.partial(runtime.request_shutdown, "webui", restart=True)
+        # `restart` / `hidden` 是仅限关键字参数，而 call_later 只能传位置参数，所以包一层。
+        form = await request.form()
+        hidden = str(form.get("mode") or "") == "hidden"
+        stop = functools.partial(runtime.request_shutdown, "webui", restart=True, hidden=hidden)
         asyncio.get_running_loop().call_later(0.8, stop)
         return HTMLResponse(_RESTART_PAGE, headers={"Cache-Control": "no-store"})
 

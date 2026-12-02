@@ -70,18 +70,29 @@ async def run(config: RuntimeConfig, *, serve: bool = True) -> None:
         _relaunch()
 
 
-def _relaunch() -> None:
+def _relaunch(*, hidden: bool = False) -> None:
     """WebUI 的「重启」：等本进程停干净，再用同样的命令行拉起一份新的。
 
     必须放在 `stop()` 之后：`stop()` 关掉 uvicorn 与实例端口，新进程才能绑定同一批端口。
     用分离的子进程而不是 `os.execv`，是因为 Windows 上 execv 并不会真正替换进程映像，
     而且这样父进程可以先退出、让子进程独占控制台。
     """
-    argv = [sys.executable, "-m", "qsick", *sys.argv[1:]]
-    print("qsick: restarting " + " ".join(argv[1:]))
+    executable = sys.executable
+    # 隐藏窗口：用 pythonw.exe（没有控制台子系统），窗口不会闪一下再消失。
+    if hidden and os.name == "nt":
+        candidate = os.path.join(os.path.dirname(executable), "pythonw.exe")
+        if os.path.exists(candidate):
+            executable = candidate
+    argv = [executable, "-m", "qsick", *sys.argv[1:]]
+    print("qsick: restarting" + (" (hidden)" if hidden else " ") + " ".join(argv[1:]))
     flags = 0
     if os.name == "nt":
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        if hidden:
+            flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                     | getattr(subprocess, "DETACHED_PROCESS", 0))
+        else:
+            # 普通重启：给一个新控制台，日志能看见，关掉父进程也不影响它。
+            flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     try:
         subprocess.Popen(argv, creationflags=flags, close_fds=True)
     except OSError as exc:  # 拉不起来就如实报告，不要静默停在"以为重启了"的状态

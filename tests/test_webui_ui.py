@@ -425,12 +425,26 @@ async def test_the_power_menu_offers_restart_and_restart_keeps_the_process_alive
         assert 'action="/shutdown"' in page.text
         assert runtime.restart_requested is False
 
-        reply = await web.post("/restart")
+        reply = await web.post("/restart", data={"mode": "normal"})
         assert reply.status_code == 200
         assert "正在重启" in reply.text
 
     await asyncio.wait_for(runtime.wait(), timeout=5)
     assert runtime.restart_requested is True
+    assert runtime.restart_hidden is False
+
+
+async def test_the_power_menu_can_restart_without_a_console_window(runtime: Runtime):
+    """「隐藏窗口重启」= 用 pythonw 拉起，和 start.bat 的隐藏窗口启动是同一件事。"""
+    async with client(runtime) as web:
+        page = await web.get("/")
+        assert 'value="hidden"' in page.text
+
+        reply = await web.post("/restart", data={"mode": "hidden"})
+        assert reply.status_code == 200
+
+    await asyncio.wait_for(runtime.wait(), timeout=5)
+    assert runtime.restart_hidden is True
 
 
 async def test_the_power_menu_offers_restart_and_restart_keeps_the_process_alive(runtime: Runtime):
@@ -442,9 +456,23 @@ async def test_the_power_menu_offers_restart_and_restart_keeps_the_process_alive
         assert 'action="/shutdown"' in page.text
         assert runtime.restart_requested is False
 
-        reply = await web.post("/restart")
+        reply = await web.post("/restart", data={"mode": "normal"})
         assert reply.status_code == 200
         assert "正在重启" in reply.text
 
     await asyncio.wait_for(runtime.wait(), timeout=5)
     assert runtime.restart_requested is True
+    assert runtime.restart_hidden is False
+
+
+async def test_the_power_menu_can_restart_without_a_console_window(runtime: Runtime):
+    """「隐藏窗口重启」= 用 pythonw 拉起，和 start.bat 的隐藏窗口启动是同一件事。"""
+    async with client(runtime) as web:
+        page = await web.get("/")
+        assert 'value="hidden"' in page.text
+
+        reply = await web.post("/restart", data={"mode": "hidden"})
+        assert reply.status_code == 200
+
+    await asyncio.wait_for(runtime.wait(), timeout=5)
+    assert runtime.restart_hidden is True

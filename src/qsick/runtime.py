@@ -357,6 +357,8 @@ class Runtime:
         #: 停机后是否要由入口重新拉起自己（WebUI 的「重启」）。只由 `request_shutdown` 置位，
         #: `__main__.run()` 在 `stop()` 之后读它。
         self.restart_requested = False
+        #: 重启时是否以无窗口方式拉起（对应 start.bat 的「隐藏窗口启动」）。
+        self.restart_hidden = False
         self.last_event_at = 0.0
         self.events_seen = 0
         self.events_dropped = 0
@@ -1717,7 +1719,8 @@ class Runtime:
             except Exception as exc:  # noqa: BLE001 - the watcher must keep running
                 log.debug("session link sync failed", error=str(exc))
 
-    def request_shutdown(self, reason: str = "", *, restart: bool = False) -> None:
+    def request_shutdown(self, reason: str = "", *, restart: bool = False,
+                         hidden: bool = False) -> None:
         """Ask the process owner to stop: `wait()` returns and the launcher's finally runs `stop()`.
 
         The WebUI's red 退出 button posts here. Only the stop event is set -- teardown stays on
@@ -1729,6 +1732,7 @@ class Runtime:
         # 先记意图再置事件：`wait()` 一返回，入口就会去 stop() 并检查这个标记，
         # 两者之间没有别的同步点，晚一行就可能读到旧值。
         self.restart_requested = bool(restart)
+        self.restart_hidden = bool(restart) and bool(hidden)
         log.info("restart requested" if restart else "shutdown requested",
                  reason=reason or "unspecified")
         self._stopping.set()
