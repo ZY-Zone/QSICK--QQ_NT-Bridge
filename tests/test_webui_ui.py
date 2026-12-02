@@ -421,7 +421,8 @@ async def test_the_power_menu_offers_restart_and_restart_keeps_the_process_alive
     async with client(runtime) as web:
         page = await web.get("/")
         assert 'id="powerMenu"' in page.text
-        assert 'action="/restart"' in page.text
+        assert 'action="/restart?mode=normal"' in page.text
+        assert 'action="/restart-hidden"' in page.text
         assert 'action="/shutdown"' in page.text
         assert runtime.restart_requested is False
 
@@ -440,7 +441,8 @@ async def test_the_power_menu_can_restart_without_a_console_window(runtime: Runt
         page = await web.get("/")
         assert 'value="hidden"' in page.text
 
-        reply = await web.post("/restart", data={"mode": "hidden"})
+        # 模式走查询参数：表单体在浏览器里丢过一次，隐藏重启被判成了普通重启。
+        reply = await web.post("/restart-hidden")
         assert reply.status_code == 200
 
     await asyncio.wait_for(runtime.wait(), timeout=5)
@@ -452,7 +454,7 @@ async def test_the_power_menu_offers_restart_and_restart_keeps_the_process_alive
     async with client(runtime) as web:
         page = await web.get("/")
         assert 'id="powerMenu"' in page.text
-        assert 'action="/restart"' in page.text
+        assert 'action="/restart?mode=normal"' in page.text
         assert 'action="/shutdown"' in page.text
         assert runtime.restart_requested is False
 
@@ -476,3 +478,115 @@ async def test_the_power_menu_can_restart_without_a_console_window(runtime: Runt
 
     await asyncio.wait_for(runtime.wait(), timeout=5)
     assert runtime.restart_hidden is True
+
+
+async def test_get_on_the_power_urls_returns_to_the_overview(runtime: Runtime):
+    """POST 的结果页地址刷新时不能又看到一次"正在重启"。"""
+    async with client(runtime) as web:
+        for path in ("/restart", "/shutdown"):
+            reply = await web.get(path, follow_redirects=False)
+            assert reply.status_code == 303
+            assert reply.headers["location"] == "/"
+
+
+async def test_the_restart_page_returns_to_the_overview_by_itself(runtime: Runtime):
+    async with client(runtime) as web:
+        reply = await web.post("/restart", data={"mode": "normal"})
+        assert "location.replace" in reply.text
+        assert "fetch(\"/\"" in reply.text
+    await asyncio.wait_for(runtime.wait(), timeout=5)
+
+
+def test_restart_does_not_call_the_project_scripts(monkeypatch, tmp_path):
+    """重启自己实现：不碰 start.bat，也不再开浏览器。"""
+    from qsick import __main__ as entry
+
+    calls = []
+    monkeypatch.setattr(entry.subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw)))
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr(entry, "_project_root", lambda: tmp_path)
+    monkeypatch.setattr(entry, "_gui_interpreter", lambda: tmp_path / "pythonw.exe")
+    monkeypatch.setattr(entry.sys, "base_prefix", str(tmp_path))
+
+    entry._relaunch(hidden=True)
+    argv, kwargs = calls[0]
+    assert "start.bat" not in " ".join(argv)
+    assert argv[0].endswith("pythonw.exe")            # GUI 子系统，才不会有控制台
+    assert "'-m', 'qsick'" in argv[2] or "'-m','qsick'" in argv[2]
+    assert f"time.sleep({entry.DELAY_SECONDS})" in argv[2]
+    # 横幅照 start.bat（端口从环境变量取），但没有任何"打开浏览器"的动作
+    assert "QSICK_WEBUI_PORT" in argv[2] and "[QSICK] starting..." in argv[2]
+    assert "webbrowser" not in argv[2] and "http" not in argv[2].split("print('[QSICK] OneBot")[0].replace("http://127.0.0.1:%s/", "")
+    # 只要 DETACHED_PROCESS：带上 CREATE_NO_WINDOW 会变成"分配了控制台但不显示"，
+    # GetConsoleWindow() 仍非 0，Windows Terminal 照样出标签页。
+    assert kwargs["creationflags"] & getattr(entry.subprocess, "DETACHED_PROCESS", 0)
+    assert not kwargs["creationflags"] & getattr(entry.subprocess, "CREATE_NO_WINDOW", 0)
+
+    calls.clear()
+    entry._relaunch(hidden=False)
+    argv, kwargs = calls[0]
+    assert argv[0].endswith("python.exe")
+    assert kwargs["creationflags"] & getattr(entry.subprocess, "CREATE_NEW_CONSOLE", 0)
+    assert "stdout" not in kwargs                    # 日志留在新控制台里
+
+
+def test_the_entrypoint_passes_the_hidden_flag_to_the_relaunch(monkeypatch):
+    """这是真的踩过的坑：`_relaunch()` 不带参数，hidden 永远是 False，两种重启表现一致。"""
+    import asyncio
+    from qsick import __main__ as entry
+
+    seen = []
+    monkeypatch.setattr(entry, "_relaunch", lambda **kw: seen.append(kw))
+
+    class FakeRuntime:
+        restart_requested = True
+        restart_hidden = True
+
+        async def start(self, *, serve=True):
+            return None
+
+        async def wait(self):
+            return None
+
+        async def stop(self):
+            return None
+
+        def info(self):
+            return {"version": "0", "transport": "mock", "uin": 0,
+                    "onebot": {"host": "h", "port": 1, "http_path": "/", "ws_path": "/ws"},
+                    "webui": {"host": "h", "port": 2}}
+
+    monkeypatch.setattr(entry, "Runtime", lambda config: FakeRuntime())
+    asyncio.run(entry.run(object(), serve=False))
+    assert seen == [{"hidden": True}]
+
+
+def test_the_entrypoint_passes_the_hidden_flag_to_the_relaunch(monkeypatch):
+    """这是真的踩过的坑：`_relaunch()` 不带参数，hidden 永远是 False，两种重启表现一致。"""
+    import asyncio
+    from qsick import __main__ as entry
+
+    seen = []
+    monkeypatch.setattr(entry, "_relaunch", lambda **kw: seen.append(kw))
+
+    class FakeRuntime:
+        restart_requested = True
+        restart_hidden = True
+
+        async def start(self, *, serve=True):
+            return None
+
+        async def wait(self):
+            return None
+
+        async def stop(self):
+            return None
+
+        def info(self):
+            return {"version": "0", "transport": "mock", "uin": 0,
+                    "onebot": {"host": "h", "port": 1, "http_path": "/", "ws_path": "/ws"},
+                    "webui": {"host": "h", "port": 2}}
+
+    monkeypatch.setattr(entry, "Runtime", lambda config: FakeRuntime())
+    asyncio.run(entry.run(object(), serve=False))
+    assert seen == [{"hidden": True}]

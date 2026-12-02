@@ -8,6 +8,7 @@ in real htmx later is a one-line change.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import functools
 import hashlib
@@ -165,9 +166,39 @@ _SHUTDOWN_PAGE = """<!doctype html>
     <p>正在停止所有实例、协议端与 WebUI，进程会在几秒内结束。</p>
     <p>现在可以关闭这个页面了。</p>
     <div class="note">如果没有自动退出，请回到终端按 Ctrl+C。</div>
+    <!--CLOSE_WINDOW-->
   </div>
 </body>
 </html>
+"""
+
+#: 重启页：先试着关掉自己，关不掉再回总览。
+#:
+#: `window.close()` 只对脚本打开的窗口生效，普通标签页会被拒绝——那就退回到"服务回来就跳转"，
+#: 至少不会停在 `/restart` 上。
+_AUTO_RETURN = """<script>
+(function () {
+  setTimeout(function () { try { window.close(); } catch (e) {} }, 5000);
+  setTimeout(function () {
+    var timer = setInterval(function () {
+      fetch("/", {cache: "no-store"}).then(function (r) {
+        if (r.ok) { clearInterval(timer); location.replace("/"); }
+      }).catch(function () {});
+    }, 1500);
+  }, 6000);
+})();
+</script>
+"""
+
+#: 退出页：5 秒后尝试关窗，关不掉就把提示亮出来。
+_CLOSE_WINDOW = """<div class="note" id="power-note" hidden>浏览器不允许脚本关闭这个标签页，请手动关闭。</div>
+<script>
+setTimeout(function () { try { window.close(); } catch (e) {} }, 5000);
+setTimeout(function () {
+  var note = document.getElementById("power-note");
+  if (note) note.hidden = false;
+}, 6000);
+</script>
 """
 
 #: 重启页与退出页共用同一套样式，只换文案：避免两份几乎一样的 HTML 各自漂移。
@@ -179,7 +210,11 @@ _RESTART_PAGE = (_SHUTDOWN_PAGE
                  .replace("<p>现在可以关闭这个页面了。</p>",
                           "<p>几秒后刷新 <code>/</code> 即可回到 WebUI；重启后需要重新登录 QQ。</p>")
                  .replace("<div class=\"note\">如果没有自动退出，请回到终端按 Ctrl+C。</div>",
-                          "<div class=\"note\">如果没有自动回来，请回到终端重新运行 start.bat。</div>"))
+                          "<div class=\"note\">页面会自动回到总览；如果一直停在这里，请回到终端重新运行 start.bat。</div>")
+                 .replace("</body>", _AUTO_RETURN + "</body>"))
+
+#: 退出页的关窗脚本（_CLOSE_WINDOW 在上面，注入必须放在它之后）。
+_SHUTDOWN_PAGE = _SHUTDOWN_PAGE.replace("<!--CLOSE_WINDOW-->", _CLOSE_WINDOW)
 
 def create_app(runtime: "Runtime") -> FastAPI:
     app = FastAPI(title="QSICK WebUI", docs_url=None, redoc_url=None)
@@ -414,20 +449,50 @@ def create_app(runtime: "Runtime") -> FastAPI:
         asyncio.get_running_loop().call_later(0.8, runtime.request_shutdown, "webui")
         return HTMLResponse(_SHUTDOWN_PAGE, headers={"Cache-Control": "no-store"})
 
+    @app.get("/restart", include_in_schema=False)
+    @app.get("/shutdown", include_in_schema=False)
+    async def power_get() -> RedirectResponse:
+        """GET 这两个地址就回总览。
+
+        重启/退出都是 POST 的结果页，刷新或从历史里点回来时会落到这里；没有这条路由就是 405，
+        或者又看一遍"正在重启"。回到 `/` 才是使用者要的结果。
+        """
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/restart-hidden", response_class=HTMLResponse, include_in_schema=False)
+    async def restart_hidden(request: Request) -> Response:
+        """「隐藏窗口重启」的独立入口。
+
+        原来靠 `/restart?mode=hidden` 传模式，实测仍会按普通方式重启——请求链上任何一环没读到
+        参数，结果就是"点了隐藏、起来的是控制台版"。把意图写进**路径**最省事：路径不会丢。
+        """
+        denied = guard(request)
+        if denied:
+            return denied
+        stop = functools.partial(runtime.request_shutdown, "webui", restart=True, hidden=True)
+        asyncio.get_running_loop().call_later(0.8, stop)
+        return HTMLResponse(_RESTART_PAGE, headers={"Cache-Control": "no-store"})
+
     @app.post("/restart", response_class=HTMLResponse, include_in_schema=False)
-    async def restart(request: Request) -> Response:
+    async def restart(request: Request, mode: str = "") -> Response:
         """Restart QSICK from the topbar's power menu.
 
         Same shape as `/shutdown`: answer first, then ask the owner to stop. The difference is the
         `restart` flag, which `__main__.run()` reads after `stop()` has released every port, so the
         new process can bind the same ones.
+
+        模式优先取查询参数（`/restart?mode=hidden`）：表单体在部分浏览器/中间件下会被丢掉，
+        结果就是"点了隐藏重启、却按普通方式起来"。查询参数由框架直接解析，没有这个风险。
         """
         denied = guard(request)
         if denied:
             return denied
         # `restart` / `hidden` 是仅限关键字参数，而 call_later 只能传位置参数，所以包一层。
-        form = await request.form()
-        hidden = str(form.get("mode") or "") == "hidden"
+        form_mode = ""
+        if not mode:
+            with contextlib.suppress(Exception):
+                form_mode = str((await request.form()).get("mode") or "")
+        hidden = (mode or form_mode).strip().lower() == "hidden"
         stop = functools.partial(runtime.request_shutdown, "webui", restart=True, hidden=hidden)
         asyncio.get_running_loop().call_later(0.8, stop)
         return HTMLResponse(_RESTART_PAGE, headers={"Cache-Control": "no-store"})

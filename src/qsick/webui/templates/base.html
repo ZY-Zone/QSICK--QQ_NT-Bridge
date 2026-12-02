@@ -115,7 +115,7 @@
             <span><b>退出</b><small>结束进程，停止所有实例与协议端</small></span>
           </button>
         </form>
-        <form method="post" action="/restart" class="power-form"
+        <form method="post" action="/restart?mode=normal" class="power-form"
               onsubmit="return confirm('确定重启 QSICK？所有实例会重新启动，QQ 需要重新登录。')">
           <input type="hidden" name="mode" value="normal">
           <button class="power-item" type="submit" role="menuitem">
@@ -123,7 +123,7 @@
             <span><b>重启</b><small>带控制台窗口，日志可见</small></span>
           </button>
         </form>
-        <form method="post" action="/restart" class="power-form"
+        <form method="post" action="/restart-hidden" class="power-form"
               onsubmit="return confirm('确定以隐藏窗口方式重启 QSICK？所有实例会重新启动，QQ 需要重新登录。')">
           <input type="hidden" name="mode" value="hidden">
           <button class="power-item" type="submit" role="menuitem">
