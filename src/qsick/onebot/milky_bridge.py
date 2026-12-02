@@ -401,9 +401,88 @@ class MilkyBridge:
             limit = 20
         return {**result, "data": {"requests": out[:max(1, min(200, limit))]}}
 
+    def group_notifications(self, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+        """内部待处理群通知 -> Milky `GroupNotification[]`（`type=join_request`）。
+
+        内核行的 `flag` 就是 Milky 要的 `notification_seq`，`doubt` 就是 `is_filtered`，所以这里
+        只做形状映射，不换标识。
+
+        `state` 由内核的 `status` 数值推得：2 已同意 / 3 已拒绝 / 4 已忽略，其余（含 0、1）按
+        "待处理"。原始数值同时以 `status` 保留，映射错了调用方还能自己判断。`nt_type` 是内核的
+        通知类型码（7 = 需要管理员审批的入群申请），Milky 的枚举里没有对应项，故原样透出而不是
+        硬塞进 `type`。
+        """
+        if result.get("status") == "failed":
+            return result
+        data = result.get("data")
+        rows = data.get("notifies") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return result
+        table = getattr(self.runtime, "_uid_to_uin", None)
+        uin_of = (lambda uid: str(table.get(uid) or "")) if isinstance(table, dict) else (lambda uid: "")
+        states = {2: "accepted", 3: "rejected", 4: "ignored"}
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                seq = int(str(row.get("flag") or row.get("seq") or "0"))
+            except (TypeError, ValueError):
+                seq = 0
+            try:
+                group = int(str(row.get("group_id") or "0"))
+            except (TypeError, ValueError):
+                group = 0
+            try:
+                initiator = int(uin_of(str(row.get("user_id_uid") or "")) or 0)
+            except (TypeError, ValueError):
+                initiator = 0
+            try:
+                status = int(row.get("status") or 0)
+            except (TypeError, ValueError):
+                status = 0
+            out.append({
+                "type": "join_request",
+                "group_id": group,
+                "notification_seq": seq,
+                "is_filtered": bool(row.get("doubt")),
+                "initiator_id": initiator,
+                "state": states.get(status, "pending"),
+                "comment": str(row.get("comment") or ""),
+                # 以下字段不在规范里，保留给排查与后续映射用。
+                "status": status,
+                "nt_type": row.get("type", 0),
+                "group_name": str(row.get("group_name") or ""),
+                "initiator_uid": str(row.get("user_id_uid") or ""),
+                "nickname": str(row.get("nickname") or ""),
+                "inviter_uid": str(row.get("inviter_uid") or ""),
+                "action_time": row.get("action_time", ""),
+            })
+        out.sort(key=lambda item: item["notification_seq"], reverse=True)
+        start = params.get("start_notification_seq")
+        if start not in (None, ""):
+            try:
+                cursor = int(start)
+            except (TypeError, ValueError):
+                cursor = 0
+            out = [item for item in out if item["notification_seq"] < cursor]
+        try:
+            limit = int(params.get("limit", 20))
+        except (TypeError, ValueError):
+            limit = 20
+        limit = max(1, min(200, limit))
+        page = out[:limit]
+        return {**result, "data": {
+            "notifications": page,
+            # 没有续页时给 null，而不是让调用方拿最后一条的序号去再问一次。
+            "next_notification_seq": page[-1]["notification_seq"] if len(out) > limit else None,
+        }}
+
     async def enrich(self, api: str, params: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         if api == "get_friend_requests":
             return self.friend_requests(result, params)
+        if api == "get_group_notifications":
+            return self.group_notifications(result, params)
         if api not in ("send_private_message", "send_group_message") or result.get("status") == "failed":
             return result
         data = result.get("data")

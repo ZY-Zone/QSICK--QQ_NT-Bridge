@@ -1073,3 +1073,28 @@ test('pending lists resolve uids to uins in one profile batch', async () => {
   // The first lookup learns the fact, so the filtered bucket reuses it without another batch.
   assert.deepEqual(batches, [[U]]);
 });
+
+test('action names that only differ in spelling resolve to the implemented op', async () => {
+  // 动作侧有两处名字与载荷 op 拼写不同，缺映射时调用恒定失败：
+  //   recent.contacts  <- get_recent_contact
+  //   get_group_files  <- upload_group_file / create_group_file_folder（查目标目录用）
+  const d = fixture({});
+  const { aliases } = d.capabilities();
+  assert.equal(aliases['recent.contacts'], 'recent.list');
+  assert.equal(aliases['get_group_files'], 'group.file.list');
+  // 目录参数要能从 `parent_folder_id` 折成 `folder_id`，否则列的是根目录。
+  const folders = [];
+  // 完成页是通过 Msg 服务的监听器回来的，不是 RichMedia 上的。
+  const msg = eventGroup();
+  msg.addKernelMsgListener = msg.addKernelGroupListener;
+  msg.removeKernelMsgListener = msg.removeKernelGroupListener;
+  const richMedia = eventGroup({
+    getGroupFileList(groupId, options) {
+      folders.push({ groupId, ...options });
+      msg.emit('onGroupFileInfoUpdate', { retCode: 0, isEnd: true, item: [], groupItem: [] });
+    },
+  });
+  const list = fixture({ RichMedia: richMedia, Msg: msg });
+  await list.execute('get_group_files', { group_id: 456, parent_folder_id: 'folder-1' });
+  assert.equal(folders[0].folderId, 'folder-1');
+});

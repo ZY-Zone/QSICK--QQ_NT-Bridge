@@ -178,6 +178,12 @@ const ALIASES = Object.freeze({
   'group.files.root': 'group.file.list',
   'group.files.folder': 'group.file.list',
   'group.files.create_folder': 'group.folder.create',
+  // `upload_group_file` and `create_group_file_folder`查同目录是否已有同名项时用的是这个裸名字，
+  // 而载荷的 op 叫 `group.file.list`，于是两个动作每次都先吃一个 Unsupported operation（被
+  // 宽泛的 except 吞掉，表现为"上传成功但没进目录"）。名字只是拼写差异，映射到同一个实现。
+  get_group_files: 'group.file.list',
+  // 最近会话：动作侧叫 `recent.contacts`，载荷的 op 是 `recent.list`。缺这一条时该动作恒定失败。
+  'recent.contacts': 'recent.list',
   // Folder-level names map to the folder ops that exist.
   delete_group_file_folder: 'group.folder.delete',
   rename_group_file_folder: 'group.folder.rename',
@@ -3614,7 +3620,7 @@ function createActionDispatcher(options = {}) {
       folder_name: ['name'],
     },
     'group.file.list': {
-      folder_id: ['folder'],
+      folder_id: ['folder', 'parent_folder_id'],
       file_count: ['count', 'limit'],
     },
     'group.files.root': {

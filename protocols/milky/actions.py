@@ -243,6 +243,58 @@ def _reject_friend(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return _friend_decision(params, approve=False)
 
 
+def _group_notifications(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """`get_group_notifications` -> 内核的待处理群通知列表。
+
+    `is_filtered` 在内核里是两个桶（`doubt`），不传就是两边都查——与 Milky 的"默认 false"不完全
+    一致，所以显式传 `doubt`，避免默认值静默变成"两桶混合"。`limit` 给内核当 `count`；
+    分页游标 `start_notification_seq` 内核没有对应参数，切片留在回包层做。
+    """
+    body: dict[str, Any] = {"doubt": bool(params.get("is_filtered", False))}
+    try:
+        limit = int(params.get("limit", 20))
+    except (TypeError, ValueError):
+        limit = 20
+    body["count"] = max(1, min(200, limit))
+    if params.get("account") is not None:
+        body["account"] = params["account"]
+    return "get_group_notices", body
+
+
+def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict[str, Any]]:
+    """`accept/reject_group_request|invitation` -> `set_group_add_request`。
+
+    序列号有两种叫法：入群申请用 `notification_seq`，邀请用 `invitation_seq`，两者都是内核的
+    `seq`，也就是 OneBot 的 `flag`。内核的 `operateSysNotify` 只要 `seq`，类型码缺省 0 时由它
+    自己按 seq 判定，所以这里**不传** Milky 的 `notification_type` 字符串枚举——那个枚举（
+    `join_request` / `invited_join_request`）不是内核的数值类型码。
+    """
+    seq = params.get("notification_seq")
+    if seq in (None, ""):
+        seq = params.get("invitation_seq")
+    if seq in (None, ""):
+        raise PartError("notification_seq is required")
+    body: dict[str, Any] = {"flag": str(seq), "approve": approve}
+    if params.get("group_id") is not None:
+        body["group_id"] = params["group_id"]
+    # `is_filtered` 决定客户端去哪个桶里找这条通知；给错桶就是"列表里有、却批不了"。
+    if params.get("is_filtered") is not None:
+        body["doubt"] = bool(params.get("is_filtered"))
+    if not approve and params.get("reason"):
+        body["reason"] = str(params["reason"])
+    if params.get("account") is not None:
+        body["account"] = params["account"]
+    return "set_group_add_request", body
+
+
+def _accept_group_request(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return _group_decision(params, approve=True)
+
+
+def _reject_group_request(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return _group_decision(params, approve=False)
+
+
 #: Milky API -> 解析函数。函数返回 `(内部动作名, 内部参数)`。
 DYNAMIC: dict[str, Callable[[dict[str, Any]], tuple[str, dict[str, Any]]]] = {
     "get_friend_requests": _friend_requests,
@@ -253,6 +305,11 @@ DYNAMIC: dict[str, Callable[[dict[str, Any]], tuple[str, dict[str, Any]]]] = {
     "get_resource_temp_url": _resource_url,
     "get_group_files": _group_files,
     "set_group_essence_message": _essence,
+    "get_group_notifications": _group_notifications,
+    "accept_group_request": _accept_group_request,
+    "reject_group_request": _reject_group_request,
+    "accept_group_invitation": _accept_group_request,
+    "reject_group_invitation": _reject_group_request,
 }
 
 
@@ -301,15 +358,11 @@ _DROP_WHEN_NONE = ("duration", "reason", "card", "special_title", "folder_id",
 
 #: 这些 API 有内部动作名，但两边的**参数模型**不是同一个东西，硬翻会让动作作用在错的对象上。
 #:
-#: 典型是请求处理：Milky 用 `notification_seq` + `initiator_uid`，内部用 OneBot 的 `flag`——
-#: 一个不透明的字符串，由平台在推送时生成。两者之间没有换算关系，只能等某一侧的映射表。
-NEEDS_TRANSLATION: dict[str, str] = {
-    "accept_group_request": "Milky 用 notification_seq，内部用 flag，没有换算关系",
-    "reject_group_request": "同上：notification_seq 与 flag 不是同一个东西",
-    "accept_group_invitation": "同上",
-    "reject_group_invitation": "同上",
-    "get_group_notifications": "返回值形状不同：内部按 flag 组织，Milky 要 notification_seq",
-}
+#: 群请求这一组**曾经**在这里，理由是"Milky 用 `notification_seq`，内部用 `flag`，两者没有换算关系"。
+#: 那个判断是错的：内核通知对象的 `seq` 就是 OneBot 的 `flag`（`group.notices` 回包里的
+#: `flag`/`seq` 是同一个字符串），所以 `notification_seq` 可以原样当 `flag` 回传。它们现在走
+#: `DYNAMIC`，见下面的 `_group_notifications` 与 `_group_decision`。
+NEEDS_TRANSLATION: dict[str, str] = {}
 
 
 # ------------------------------------------------------- 连动作名都没有的

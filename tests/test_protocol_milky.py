@@ -142,16 +142,24 @@ class TestActions:
         # 失败信息要说清是"QQ 侧没有接口"，不是"协议层不认识这个 API"。
         assert "置顶" in str(caught.value)
 
-    def test_a_parameter_model_mismatch_says_so(self, milky):
-        """Milky 用 notification_seq，内部用 OneBot 的 flag——两者没有换算关系。
+    def test_group_requests_use_the_kernel_sequence_directly(self, milky):
+        """`notification_seq` 与 OneBot 的 `flag` 是同一个东西（内核的 `seq`），不需要换算。
 
-        这一类与"根本没有接口"是两种缺口，失败信息要能区分，否则没法判断下一步做什么。
+        这条曾经被记成"参数模型不通用、只能明确失败"——那个判断是错的：`group.notices` 回包里
+        `flag` 与 `seq` 同值，所以 Milky 的序列号可以原样回传给 `operateSysNotify`。
         """
-        from protocols.milky.actions import UnknownAction
+        action, params = milky.decode_action(
+            "accept_group_request", {"group_id": 1, "notification_seq": 5, "is_filtered": False})
+        assert action == "set_group_add_request"
+        assert params["flag"] == "5"
+        assert params["approve"] is True
+        assert params["doubt"] is False
 
-        with pytest.raises(UnknownAction) as caught:
-            milky.decode_action("accept_group_request", {"group_id": 1, "notification_seq": 5})
-        assert "flag" in str(caught.value)
+    def test_a_group_decision_without_a_sequence_is_refused(self, milky):
+        from protocols.base import PartError
+
+        with pytest.raises(PartError):
+            milky.decode_action("accept_group_request", {"group_id": 1})
 
     def test_an_api_outside_the_spec_is_refused(self, milky):
         from protocols.milky.actions import UnknownAction
@@ -339,6 +347,13 @@ def _dynamic_targets() -> set[str]:
         "accept_friend_request": [{"initiator_uid": "u_x", "is_filtered": False},
                                   {"initiator_uid": "u_x", "is_filtered": True}],
         "reject_friend_request": [{"initiator_uid": "u_x"}],
+        "get_group_notifications": [{"is_filtered": False}],
+        # 群请求的四个审批：`notification_seq` 就是内核的 `seq`（OneBot 的 `flag`），
+        # 所以探针只需要一个序列号；邀请用 `invitation_seq`。
+        "accept_group_request": [{"notification_seq": 1}],
+        "reject_group_request": [{"notification_seq": 1}],
+        "accept_group_invitation": [{"invitation_seq": 1}],
+        "reject_group_invitation": [{"invitation_seq": 1}],
     }
     targets: set[str] = set()
     for api, resolver in DYNAMIC.items():

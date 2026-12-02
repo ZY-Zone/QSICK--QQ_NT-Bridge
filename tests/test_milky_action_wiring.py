@@ -110,12 +110,48 @@ def test_mark_read_does_not_relabel_sequence():
     assert body["message_seq"] == 42
 
 
-@pytest.mark.parametrize("api", ["accept_group_request", "reject_group_request",
-                                 "accept_group_invitation", "reject_group_invitation",
-                                 "persist_group_file"])
+@pytest.mark.parametrize("api", ["persist_group_file", "set_peer_pin"])
 def test_unmapped_or_missing_capabilities_remain_rejected(api):
     with pytest.raises(UnknownAction):
         resolve(api, {"notification_seq": 42, "initiator_uid": "u_test"})
+
+
+def test_group_request_decisions_use_notification_seq_as_flag():
+    # `notification_seq` 就是内核的 `seq`（OneBot 的 `flag`），不需要换算。
+    name, body = resolve("accept_group_request",
+                         {"account": "1", "notification_seq": 42, "group_id": 7, "is_filtered": True})
+    assert (name, body) == ("set_group_add_request",
+                            {"flag": "42", "approve": True, "group_id": 7, "doubt": True, "account": "1"})
+
+    name, body = resolve("reject_group_request",
+                         {"account": "1", "notification_seq": 42, "group_id": 7, "reason": "no"})
+    assert name == "set_group_add_request"
+    assert body["approve"] is False
+    assert body["reason"] == "no"
+
+
+def test_group_invitation_decisions_read_invitation_seq():
+    name, body = resolve("accept_group_invitation", {"account": "1", "group_id": 7, "invitation_seq": 9})
+    assert (name, body["flag"], body["approve"]) == ("set_group_add_request", "9", True)
+
+    name, body = resolve("reject_group_invitation", {"account": "1", "group_id": 7, "invitation_seq": 9})
+    assert body["approve"] is False
+
+
+def test_group_request_decision_requires_a_sequence():
+    with pytest.raises(Exception):
+        resolve("accept_group_request", {"account": "1", "group_id": 7})
+
+
+def test_group_notifications_pin_the_bucket_and_carry_the_limit():
+    name, body = resolve("get_group_notifications", {"account": "1", "is_filtered": True, "limit": 5})
+    assert (name, body) == ("get_group_notices", {"doubt": True, "count": 5, "account": "1"})
+
+
+def test_group_notifications_default_to_the_unfiltered_bucket():
+    _, body = resolve("get_group_notifications", {"account": "1"})
+    assert body["doubt"] is False
+    assert body["count"] == 20
 
 
 def test_friend_request_decisions_map_initiator_uid_without_translation():
@@ -147,3 +183,38 @@ def test_missing_initiator_uid_is_a_bad_request_not_a_guess():
     from protocols.base import PartError
     with pytest.raises(PartError):
         resolve("accept_friend_request", {"account": "1"})
+
+
+def _notice(flag, status, doubt=True, uid="u_x", group=555):
+    return {"flag": flag, "seq": flag, "type": 7, "status": status, "group_id": group,
+            "group_name": "G", "user_id_uid": uid, "nickname": "n", "inviter_uid": "",
+            "inviter_nickname": "", "comment": "hi", "action_time": "", "doubt": doubt}
+
+
+def test_group_notifications_are_reshaped_for_milky():
+    from qsick.onebot.milky_bridge import MilkyBridge
+
+    bridge = MilkyBridge(SimpleNamespace(_uid_to_uin={"u_x": 12345}))
+    result = {"status": "ok", "data": {"count": 2, "doubt": True,
+                                       "notifies": [_notice("110", 0), _notice("120", 3, uid="u_unknown")]}}
+    out = bridge.group_notifications(result, {"limit": 1})
+    page = out["data"]["notifications"]
+    # 序号降序：120 在前，切片只取第一条，并给出续页游标。
+    assert [row["notification_seq"] for row in page] == [120]
+    assert out["data"]["next_notification_seq"] == 120
+    assert page[0]["type"] == "join_request"
+    assert page[0]["state"] == "rejected"
+    assert page[0]["is_filtered"] is True
+    assert page[0]["group_id"] == 555
+    # uid 解析不到时给 0，而不是拿 uid 冒充 QQ 号。
+    assert page[0]["initiator_id"] == 0
+
+    full = bridge.group_notifications(result, {"limit": 20})["data"]["notifications"]
+    assert [row["notification_seq"] for row in full] == [120, 110]
+    assert full[1]["initiator_id"] == 12345
+    assert full[1]["state"] == "pending"
+    assert bridge.group_notifications(result, {"limit": 20})["data"]["next_notification_seq"] is None
+
+    # start_notification_seq 是"只看更旧的"，所以 110 那条还在，120 被跳过。
+    older = bridge.group_notifications(result, {"start_notification_seq": 120, "limit": 20})["data"]["notifications"]
+    assert [row["notification_seq"] for row in older] == [110]
