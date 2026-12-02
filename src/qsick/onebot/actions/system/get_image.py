@@ -3,14 +3,19 @@
 The standard returns a local file path. QSICK asks the host to download the
 element, which confirms through QQ's own completion event; when the caller only
 supplies a bare file identifier there is no element to download, so the response
-falls back to a URL with an explicit note instead of a fabricated path.
+falls back to a URL instead of a fabricated path.
+
+那一步以前是调载荷的 `media.url`，而它只实现语音，于是"只给 file_id"必然失败
+（`media.url handles voice only`）。图片的取址逻辑事件路径一直在用（按 appid/fileid
+重铸 rkey），现在这里也走同一条：先跨库反查会话，再本地取址。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from qsick.onebot.actions.base import Action, ActionError, call, media_info
+from qsick.onebot.actions.base import Action, ActionError, call
+from qsick.onebot.actions.media_resolve import resolve_identifier
 from qsick.onebot.media_fetch import download_target
 
 WHERE = "get image"
@@ -48,8 +53,11 @@ async def _handle(
             raise
     if not identifier:
         raise ActionError(f"{WHERE}: requires file/file_id, or message_id+element_id+chat")
-    info = await media_info(ctx, KIND, identifier)
-    return {**info, "note": "remote URL only; no local element was downloaded"}
+    try:
+        return await resolve_identifier(ctx, KIND, identifier,
+                                        chat_type=chat_type, chat_id=chat_id)
+    except LookupError as exc:
+        raise ActionError(f"{WHERE}: {exc}") from exc
 
 
 class GetImageAction(Action):

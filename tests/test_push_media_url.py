@@ -124,7 +124,7 @@ def test_an_event_republishes_an_image_with_a_fresh_rkey():
     ])
     [image] = event["message"]
     assert image["data"]["url"] == \
-        "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=FRESH"
+        "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=FRESH&spec=0"
     assert rkey.scopes == ["group"]
     assert transport.ops == [], "图片不该问载荷"
 

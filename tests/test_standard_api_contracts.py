@@ -85,13 +85,35 @@ async def test_get_image_prefers_downloaded_path_and_never_fakes_a_transcode():
 
 
 async def test_get_image_without_element_falls_back_to_url_and_says_so():
-    async def media(op, params, *, timeout=None):
-        assert op == "media.url"
-        return ok({"url": "https://example.invalid/x", "expires_in": 60})
+    # 以前这条断言的是"回退去调载荷的 media.url"，而那个 op 只实现语音 —— 假的 media.url
+    # 让它看起来能用，真机上只会得到 `media.url handles voice only`。现在回退走本地取址
+    # （跨库反查会话 + rkey 重铸），所以 ctx 需要 media 解析器。
+    class Resolver:
+        async def url_for(self, element, *, scope="group", account="", peer=None):
+            assert element.data["file_id"] == "abc"
+            assert scope == "group" and peer == 2169010946
+            return "https://example.invalid/x"
 
-    result = await image_handle(SimpleNamespace(call=media), file_id="abc")
+    class Store:
+        def __len__(self):
+            return 0
+
+        def find_media_owner(self, identifier, *, limit=50):
+            return None
+
+    ctx = SimpleNamespace(call=None, media=Resolver(), store=Store(), account="3905548034")
+    result = await image_handle(ctx, file_id="abc", chat_type="group", chat_id=2169010946)
     assert result["url"] == "https://example.invalid/x"
     assert "no local element was downloaded" in result["note"]
 
-    with pytest.raises(ActionError):
-        await image_handle(SimpleNamespace(call=media))
+    # 反查不到、又没给会话时不能猜：明确要求 chat_type + chat_id
+    with pytest.raises(ActionError) as caught:
+        await image_handle(SimpleNamespace(call=None, media=Resolver(), store=Store()),
+                           file_id="abc")
+    assert "chat_type and chat_id" in str(caught.value)
+
+    # 有会话但没有解析器（旧式 ctx）时也要明确失败，而不是抛 AttributeError
+    with pytest.raises(ActionError) as caught:
+        await image_handle(SimpleNamespace(call=None), file_id="abc",
+                           chat_type="group", chat_id=1)
+    assert "media resolver" in str(caught.value)

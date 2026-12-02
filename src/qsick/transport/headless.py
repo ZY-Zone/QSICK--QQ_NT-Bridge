@@ -436,7 +436,8 @@ class HeadlessTransport(Transport):
                        "friend.statuses": "friends", "get_friend_status_list": "friends",
                        "friend.relations": "friends", "get_friend_relation_list": "friends",
                        "forward.get": "message", "get_forward_msg": "message",
-                       "recent.list": "contacts", "get_recent_contact": "contacts",
+                       "recent.list": "contacts", "recent.contacts": "contacts",
+                       "get_recent_contact": "contacts",
                        "get_recent_contact_list": "contacts",
                        "message.reactions": "reactions", "get_msg_reaction": "reactions",
                        "get_msg_emoji_likes": "reactions"}

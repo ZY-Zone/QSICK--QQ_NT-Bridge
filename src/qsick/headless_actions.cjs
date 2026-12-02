@@ -229,6 +229,13 @@ const UNRESOLVED = Object.freeze({
   'online.clients': 'Local OneBot action returns an empty placeholder; no verified complete native device-list contract',
   'model.show': 'Local OneBot model action returns a hardcoded placeholder, not native model data',
   'friend.online': 'UserStatus defines numeric codes but no online/offline enum; use friend.statuses for exact cached codes',
+  // 单向好友（NapCat 的 `get_unidirectional_friend_list`）走的是**自定义命令名**
+  // `MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0`，不是 `OidbSvc[TrpcTcp].0x…` 那种标准形态。
+  // 现有的 OIDB 通道按 command/sub_command 自己拼名字，拼不出这个服务前缀；请求体还是
+  // 「proto 里套 JSON 字符串」的非常规形状。两条都要先有通道支持才谈得上实现，所以这里如实
+  // 拒绝，而不是返回一个空列表让调用方以为"没有单向好友"。
+  'friend.unidirectional': 'Requires the MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0 command (custom '
+    + 'service prefix the OIDB channel cannot spell) with a JSON-in-protobuf body; not implemented',
   // Cookies and credentials are not kernel calls.
   //
   // The OneBot actions do not use this op any more: `get_cookies` / `get_credentials` /
@@ -443,6 +450,9 @@ const REQUIREMENTS = Object.freeze({
   'media.url': ['Msg', 'sendSsoCmdReqByContend'],
   'recent.list': ['RecentContact', 'getRecentContactListSnapShot'],
   'message.reactions': ['Msg', 'getMsgEmojiLikesList'],
+  // 闪传（文件集）：两步都走内核服务，不是 OIDB。
+  'flash.list': ['FlashTransfer', 'getFileList'],
+  'flash.file_url': ['FlashTransfer', 'getFileList', 'startFileTransferUrl'],
   // Setting a reaction, as opposed to listing the ones on a message.
   //
   // Signature measured against a live session by calling the method directly:
@@ -1245,6 +1255,9 @@ function createActionDispatcher(options = {}) {
       // `group_id` up front would reject the private case before its own branch could look at it.
       'poke.send',
       'upload_private_file', 'private.file.download_url',
+      // 闪传按 `file_set_id` 寻址，既不是群也不是私聊；不豁免会在到达自己的分支前
+      // 先被 group_id 预检拒掉（实测：`group_id must be a positive canonical decimal ID`）。
+      'flash.list', 'flash.file_url',
       'emoji.favorites', 'emoji.favorite.add', 'emoji.favorite.remove',
       // Destination is resolved by the handler from group_id OR user_id.
       'forward.send',
@@ -2046,6 +2059,95 @@ function createActionDispatcher(options = {}) {
         cookie: typeof response.cookie === 'string' ? response.cookie : '',
         is_last_page: response.isLastPage === true,
         is_first_page: response.isFirstPage === true,
+      };
+    }
+    if (op === 'flash.list' || op === 'flash.file_url') {
+      // 闪传（文件集）。两步都是**内核服务方法**，不是 OIDB：
+      //   getFileList({seq, fileSetId, isUseCache, sceneType, reqInfos:[...]}) -> { rsp: { result,
+      //     errMsg, fileLists: [{ fileList: [...] }] } }
+      //   对选中的**文件对象**调 startFileTransferUrl -> { url }
+      //
+      // 两条都是 NapCat 的形状（`apis/flash.ts: getFileListBySetId` / `getFileTransUrl`），
+      // `sceneType = 1` 与 `count = 18` 在它那里是硬编码的，这里照抄并注明。
+      //
+      // 关键：`startFileTransferUrl` 只收一个参数，且必须是 fileList 里的**对象**。
+      // 实测传字符串会一直挂着不返回（`argc == 1` 断言只在零参时触发），所以不能把
+      // fileset id 直接递进去——必须先把文件列出来挑出那一条。
+      const fileSetId = text(p.file_set_id ?? p.fileset_id ?? p.id, 'file_set_id', false) || '';
+      if (!fileSetId) invalid('file_set_id is required');
+      const flash = service(s, 'FlashTransfer', REQUIREMENTS[op].slice(1));
+      const listed = await flash.getFileList({
+        seq: 0,
+        fileSetId,
+        isUseCache: false,
+        sceneType: 1,
+        reqInfos: [{
+          count: p.count === undefined ? 18 : integer(p.count, 'count', 1, 200),
+          paginationInfo: {},
+          parentId: '',
+          reqIndexPath: '',
+          reqDepth: 1,
+          filterCondition: { fileCategory: 0, filterType: 0 },
+          sortConditions: [{ sortField: 0, sortOrder: 0 }],
+          isNeedPhysicalInfoReady: false,
+        }],
+      });
+      if (session() !== s) fail('NOT_READY', 'QQNT session changed during flash file lookup');
+      const rsp = object(listed) && object(listed.rsp) ? listed.rsp : null;
+      if (!rsp) badResult('Flash file list response is missing its rsp payload');
+      if (Number(rsp.result) !== 0) {
+        fail('SERVICE_ERROR', String(rsp.errMsg || 'Flash file set could not be listed'),
+          { serviceCode: Number(rsp.result) || null, file_set_id: fileSetId });
+      }
+      const folders = Array.isArray(rsp.fileLists) ? rsp.fileLists : [];
+      const files = [];
+      for (const folder of folders) {
+        const rows = object(folder) && Array.isArray(folder.fileList) ? folder.fileList : [];
+        for (const row of rows) {
+          if (object(row)) files.push(row);
+        }
+      }
+      if (op === 'flash.list') {
+        return {
+          file_set_id: fileSetId,
+          files: files.map(row => ({
+            name: typeof row.name === 'string' ? row.name : '',
+            size: Number(row.fileSize ?? row.size ?? 0) || 0,
+            file_id: typeof row.fileId === 'string' ? row.fileId : '',
+            folder_id: typeof row.parentId === 'string' ? row.parentId : '',
+          })),
+          count: files.length,
+        };
+      }
+
+      const fileName = p.file_name === undefined ? '' : text(p.file_name, 'file_name');
+      const fileIndex = p.file_index === undefined ? -1
+        : integer(p.file_index, 'file_index', 0, 100000);
+      let target;
+      if (fileName || fileIndex >= 0) {
+        target = files.find((row, index) => (fileName && row.name === fileName)
+          || (fileIndex >= 0 && index === fileIndex));
+        if (!target) {
+          fail('NOT_FOUND',
+            `No file in set ${fileSetId} matches ${fileName ? `name=${fileName}` : `index=${fileIndex}`}`,
+            { file_set_id: fileSetId, available: files.length });
+        }
+      } else if (files.length === 1) {
+        // 只有一个文件时不必让调用方再报一次名字。
+        target = files[0];
+      } else {
+        fail('INVALID_PARAMS',
+          `The set holds ${files.length} files; pass file_name or file_index to pick one`,
+          { file_set_id: fileSetId, names: files.slice(0, 12).map(row => row.name) });
+      }
+      const answer = await flash.startFileTransferUrl(target);
+      if (session() !== s) fail('NOT_READY', 'QQNT session changed during flash transfer URL');
+      const url = object(answer) && typeof answer.url === 'string' ? answer.url : '';
+      if (!url) fail('SERVICE_ERROR', 'Flash transfer returned no url', { file_set_id: fileSetId });
+      return {
+        file_set_id: fileSetId,
+        url,
+        file_name: typeof target.name === 'string' ? target.name : '',
       };
     }
     if (op === 'recent.list') {

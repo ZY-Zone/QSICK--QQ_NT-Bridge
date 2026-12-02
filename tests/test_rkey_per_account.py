@@ -96,7 +96,11 @@ class TestMediaUsesTheMessagesAccount:
         manager = RKeyManager(transport)
         resolver = MediaResolver(transport, manager)
 
-        element = type("Element", (), {"type": "image", "data": {"file_id": "abc"}})()
+        # 真实的 NTV2 fileid 形态（`Eh` 开头的长串）。随便编一个短 id 现在会被拒绝：
+        # 拿它拼 `/download?appid=…` 得到的是必然 400 的地址，所以那种 id 走 md5 或报错。
+        ntv2 = ("EhSiJMS6ssbGco3xp0GaEFNXjUclqBiVEiD_Ciif5ZSSjLSYAzIEcHJvZFCAvaM"
+                "BWhACs0Kg9rKz7KDuVMWUImJKegJDHIIBAm5q")
+        element = type("Element", (), {"type": "image", "data": {"file_id": ntv2}})()
         # No payload-side URL, so the rkey path is what runs.
         # `peer` and `account` are both part of the signature now: a voice URL cannot be asked for
         # without the chat, and the payload request must name the account.

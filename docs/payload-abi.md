@@ -79,9 +79,14 @@ core 会上报 `retcode = 1502`。
 | `poke.send` | `{user_id, group_id}` | `{}` |
 | `rkey` | — | `[{rkey, type, ttl, create_time}]` |
 | `media.url` | `{kind, file_id, ...}` | `{url, expires_in}` |
+| `flash.list` | `{file_set_id, count?}` | `{file_set_id, files:[{name,size,file_id,folder_id}], count}` |
+| `flash.file_url` | `{file_set_id, file_name?, file_index?}` | `{file_set_id, url, file_name}` |
 | `forward.get` | `{res_id}` | `{messages:[...]}` |
 | `raw.call` | `{cmd, body_hex}` | `{status, body_hex}` |
 | `oidb.call` | `{command, sub_command, body_hex}` | `{status, body_hex}` |
+
+`media.url` 目前只实现语音（`kind=record`）：图片走本地 rkey 重铸、文件走
+`group.file.download` / `private.file.download_url`、闪传走 `flash.*`，都不经过它。
 
 未知的 op 必须回复 `status != 0` 并附带一条消息；core 会把它映射为 `retcode 1502`
 并继续运行。

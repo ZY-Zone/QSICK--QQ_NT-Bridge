@@ -1098,3 +1098,73 @@ test('action names that only differ in spelling resolve to the implemented op', 
   await list.execute('get_group_files', { group_id: 456, parent_folder_id: 'folder-1' });
   assert.equal(folders[0].folderId, 'folder-1');
 });
+
+test('flash.file_url lists the set, then asks for the URL of the file object', async () => {
+  // startFileTransferUrl 只收一个参数，且必须是 fileList 里的**对象**；传字符串会一直挂着。
+  const calls = [];
+  const flash = {
+    async getFileList(request) {
+      calls.push(['list', request]);
+      return { rsp: { result: 0, errMsg: '', fileLists: [{ fileList: [
+        { name: 'a.png', fileSize: 100 }, { name: 'b.png', fileSize: 200 }] }] } };
+    },
+    async startFileTransferUrl(file) {
+      calls.push(['url', file]);
+      return { url: 'https://flash.invalid/b.png' };
+    },
+  };
+  const d = fixture({ FlashTransfer: flash });
+  const data = await d.execute('flash.file_url', { file_set_id: 'set-1', file_name: 'b.png' });
+  assert.equal(data.url, 'https://flash.invalid/b.png');
+  assert.equal(data.file_name, 'b.png');
+  assert.equal(calls[0][0], 'list');
+  assert.equal(calls[0][1].fileSetId, 'set-1');
+  assert.equal(calls[1][0], 'url');
+  assert.equal(typeof calls[1][1], 'object', '必须把文件对象递进去，不是 id');
+  assert.equal(calls[1][1].name, 'b.png');
+});
+
+test('flash.file_url picks the only file automatically, and refuses to guess among several', async () => {
+  const make = files => ({
+    async getFileList() { return { rsp: { result: 0, fileLists: [{ fileList: files }] } }; },
+    async startFileTransferUrl(file) { return { url: `https://flash.invalid/${file.name}` }; },
+  });
+  assert.equal((await fixture({ FlashTransfer: make([{ name: 'only.png' }]) })
+    .execute('flash.file_url', { file_set_id: 's' })).url, 'https://flash.invalid/only.png');
+
+  await rejects(fixture({ FlashTransfer: make([{ name: 'a' }, { name: 'b' }]) })
+    .execute('flash.file_url', { file_set_id: 's' }), 'INVALID_PARAMS');
+  await rejects(fixture({ FlashTransfer: make([{ name: 'a' }]) })
+    .execute('flash.file_url', { file_set_id: 's', file_name: 'missing.png' }), 'NOT_FOUND');
+});
+
+test('flash.list reports the files without asking for a transfer URL', async () => {
+  let asked = 0;
+  const flash = {
+    async getFileList() { return { rsp: { result: 0, fileLists: [{ fileList: [{ name: 'x', fileSize: 7 }] }] } }; },
+    async startFileTransferUrl() { asked += 1; return { url: 'nope' }; },
+  };
+  const data = await fixture({ FlashTransfer: flash }).execute('flash.list', { file_set_id: 's' });
+  assert.deepEqual(data.files, [{ name: 'x', size: 7, file_id: '', folder_id: '' }]);
+  assert.equal(asked, 0, '列文件不该触发取地址');
+});
+
+test('a flash set the server refuses is reported, not turned into an empty list', async () => {
+  const flash = {
+    async getFileList() { return { rsp: { result: 4, errMsg: 'not found', fileLists: [] } }; },
+    async startFileTransferUrl() { return { url: '' }; },
+  };
+  await rejects(fixture({ FlashTransfer: flash }).execute('flash.list', { file_set_id: 's' }),
+    'SERVICE_ERROR');
+});
+
+test('friend.unidirectional is refused with the reason instead of an empty list', async () => {
+  // 它要走自定义命令名 MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0，现有 OIDB 通道拼不出来。
+  // 返回 [] 会让调用方以为"没有单向好友"，所以必须明确拒绝。
+  await assert.rejects(fixture({ FlashTransfer: {} }).execute('friend.unidirectional'), (error) => {
+    assert.ok(error instanceof ActionError);
+    assert.equal(error.code, 'UNSUPPORTED');
+    assert.match(error.message, /MQUpdateSvc/);
+    return true;
+  });
+});

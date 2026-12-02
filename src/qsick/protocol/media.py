@@ -10,6 +10,7 @@ Order of preference:
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 from ..log import get_logger
@@ -26,6 +27,8 @@ FILE_URL_EVENT_BUDGET = 1.5
 
 APPID_PRIVATE = "1406"
 APPID_GROUP = "1407"
+
+_MD5_HEX = re.compile(r"^[0-9a-fA-F]{32}$")
 
 
 class MediaResolver:
@@ -95,24 +98,43 @@ class MediaResolver:
 
     async def _image_url(self, element: Element, scope: str, account: str = "") -> str | None:
         appid, file_id = self._image_target(element, scope)
-        if not file_id:
-            return None
-        # 用哪个 rkey 由 appid 决定，不由当前消息落在哪个会话决定：一张从私聊转发进群的图片，
-        # 地址仍写着 1406，拿群 rkey 去签它服务器会拒。
-        key_scope = "group" if appid == APPID_GROUP else "private"
-        rkey = await self._rkey.get(key_scope, account)
-        if not rkey:
-            log.debug("image has no rkey yet; keeping the stored url", file_id=str(file_id)[:16])
-            return None
-        return f"{IMAGE_HOST}/download?appid={appid}&fileid={file_id}&rkey={rkey}"
+        if appid and file_id and _MD5_HEX.match(file_id):
+            # `fileid` 本身是 md5（32 位 hex）时，`/download` **一律** 400——同一枚新取的
+            # rkey 配上带 `spec=0` 的地址也一样。这类图片只能走 md5 直链。
+            #
+            # 实测矩阵（两枚 rkey × 有无 spec=0 都试过）：
+            #   fileid=Eh…（NTV2） /download+spec=0 -> 200，字节与 file_size 一致
+            #   fileid=<md5>      /download+spec=0 -> 400
+            #   fileid=<md5>      gchatpic_new     -> 命中时 200，未命中 404（CDN 侧已无此图）
+            # 所以 md5 形态不是"不可用"，而是"要换一条路"。
+            return f"{IMAGE_HOST}/gchatpic_new/0/0-0-{file_id.upper()}/0"
+        if appid and file_id:
+            # 用哪个 rkey 由 appid 决定，不由当前消息落在哪个会话决定：一张从私聊转发进群的图片，
+            # 地址仍写着 1406，拿群 rkey 去签它服务器会拒。
+            key_scope = "group" if appid == APPID_GROUP else "private"
+            rkey = await self._rkey.get(key_scope, account)
+            if rkey:
+                # `&spec=0` 不是可选项。实测同一枚 NTV2 fileid、同一枚新取的 group rkey：
+                #   不带 spec  -> HTTP 400
+                #   带  spec=0 -> HTTP 200，字节数与元素 file_size 完全一致
+                # NapCat 拼的也是这个形状（`apis/file.ts:getImageUrlFromParsedUrl`）。
+                # 少了它，所有重铸出来的图片地址都会 400——看起来像"图片过期"，
+                # 其实是地址不完整。
+                return f"{IMAGE_HOST}/download?appid={appid}&fileid={file_id}&rkey={rkey}&spec=0"
+            log.debug("image has no rkey yet; trying the md5 route", file_id=str(file_id)[:16])
+        # 没有 file_id（或没有 rkey 可用）时，md5 是最后的兜底：不需要 rkey。
+        md5 = self._image_md5(element)
+        if md5:
+            return f"{IMAGE_HOST}/gchatpic_new/0/0-0-{md5}/0"
+        return None
 
     @staticmethod
     def _image_target(element: Element, scope: str) -> tuple[str, str]:
         """重铸时该用的 appid 与 fileid。
 
         元素自带的地址是权威来源：它是服务器当初签发这张图片时给的 appid（1406 私聊 /
-        1407 群），而 `fileid` 就是下载接口要的那个标识。实测两者与元素上的 `file_id`
-        完全一致，所以先取地址里的值，再退回元素字段与 scope 默认值。
+        1407 群），而 `fileid` 就是下载接口要的那个标识。两者与元素上的 `file_id` 实测一致
+        （包括 md5 形态的 fileid 也是这样），所以先取地址里的值，再退回元素字段与 scope 默认值。
         """
         stored = str(element.data.get("url") or "")
         identity = image_identity(stored)
@@ -122,6 +144,16 @@ class MediaResolver:
                     (APPID_GROUP if scope == "group" else APPID_PRIVATE))
         file_id = str(element.data.get("file_id") or element.data.get("file") or "")
         return appid, file_id
+
+    @staticmethod
+    def _image_md5(element: Element) -> str:
+        """这张图片的 md5（大写），没有就返回空串。"""
+        for key in ("md5", "md5_hex", "file_md5"):
+            value = str(element.data.get(key) or "").strip()
+            if _MD5_HEX.match(value):
+                return value.upper()
+        file_id = str(element.data.get("file_id") or "").strip()
+        return file_id.upper() if _MD5_HEX.match(file_id) else ""
 
     async def _file_url(self, element: Element, scope: str, peer: Any = None,
                         account: str = "") -> str | None:

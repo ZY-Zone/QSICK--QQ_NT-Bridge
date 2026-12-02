@@ -1136,6 +1136,20 @@
           "required": false,
           "default": null,
           "desc": ""
+        },
+        {
+          "name": "chat_type",
+          "kind": "str",
+          "required": false,
+          "default": "",
+          "desc": "会话类型 group/private；标识符不在消息缓存时必须提供"
+        },
+        {
+          "name": "chat_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "群号或对方 QQ 号；与 chat_type 一起使用"
         }
       ],
       "wire": "core"
@@ -1179,6 +1193,13 @@
           "required": false,
           "default": 20,
           "desc": ""
+        },
+        {
+          "name": "file_set_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "闪传文件集 id"
         }
       ],
       "wire": "core"
@@ -1198,6 +1219,20 @@
           "required": true,
           "default": null,
           "desc": ""
+        },
+        {
+          "name": "file_name",
+          "kind": "str",
+          "required": false,
+          "default": "",
+          "desc": "文件集里有多个文件时用它指定（与 file_index 二选一）"
+        },
+        {
+          "name": "file_index",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "按序号指定（从 0 开始）"
         }
       ],
       "wire": "core"
@@ -1754,6 +1789,20 @@
           "required": false,
           "default": null,
           "desc": ""
+        },
+        {
+          "name": "chat_type",
+          "kind": "str",
+          "required": false,
+          "default": "",
+          "desc": "会话类型 group/private；标识符不在消息缓存时必须提供"
+        },
+        {
+          "name": "chat_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "群号或对方 QQ 号；与 chat_type 一起使用"
         }
       ],
       "wire": "core"

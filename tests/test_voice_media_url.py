@@ -284,7 +284,7 @@ def test_an_image_is_signed_locally_instead_of_asking_the_payload():
         "file_id": "FID",
         "url": "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=OLD"})
     url = asyncio.run(resolver.url_for(element, scope="group", account=ACCOUNTS.account))
-    assert url == "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=FRESH"
+    assert url == "https://gchat.qpic.cn/download?appid=1407&fileid=FID&rkey=FRESH&spec=0"
     assert rkey.scopes == ["group"]
 
 
@@ -438,3 +438,72 @@ def test_a_file_that_already_carries_a_download_url_costs_nothing():
                                          "download_url": "https://known/a.zip"})
     assert asyncio.run(resolver.url_for(element, scope="group", peer=1)) == "https://known/a.zip"
     assert transport.calls == []
+
+
+def test_an_image_without_a_file_id_falls_back_to_the_md5_route():
+    """没有 file_id、也没有可解析地址时才走 md5 直链。
+
+    注意反过来不成立：`file_id` 长得像 md5 **不能**当作"不可用"——实测这批群图的
+    `fileid` 本来就是 md5 形态，是服务器签发的标识，丢掉它等于丢掉唯一能用的身份。
+    """
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    md5 = "9167cf0a4005a0428f11f0bd7f751ebe"
+    rkey = _RecordingRKey()
+    resolver = MediaResolver(_NoPayload(), rkey)
+    url = asyncio.run(resolver.url_for(Element(type="image", data={"md5": md5}),
+                                       scope="group", account="3905548034"))
+    assert url == f"https://gchat.qpic.cn/gchatpic_new/0/0-0-{md5.upper()}/0"
+    assert rkey.scopes == [], "没有 fileid 可签，md5 直链不需要 rkey"
+
+
+def test_an_md5_shaped_file_id_uses_the_md5_route_instead_of_download():
+    """`fileid` 是 md5 时 `/download` 一律 400，只能走 md5 直链。
+
+    实测矩阵（两枚 rkey × 有无 `spec=0` 都试过）：
+        fileid=Eh…（NTV2）  /download+spec=0 -> 200，字节与 file_size 一致
+        fileid=<md5>        /download+spec=0 -> 400
+        fileid=<md5>        gchatpic_new     -> 命中 200，未命中 404
+    所以 md5 形态不是"不可用"，而是"要换一条路"。
+    """
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    md5ish = "9167cf0a4005a0428f11f0bd7f751ebe"
+    rkey = _RecordingRKey()
+    resolver = MediaResolver(_NoPayload(), rkey)
+    url = asyncio.run(resolver.url_for(Element(type="image", data={"file_id": md5ish}),
+                                       scope="group", account="3905548034"))
+    assert url == f"https://gchat.qpic.cn/gchatpic_new/0/0-0-{md5ish.upper()}/0"
+    assert rkey.scopes == [], "md5 直链不需要 rkey"
+
+
+def test_an_image_with_neither_a_file_id_nor_an_md5_has_no_url():
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    resolver = MediaResolver(_NoPayload(), _RecordingRKey())
+    assert asyncio.run(resolver.url_for(Element(type="image", data={}), scope="group")) is None
+
+
+def test_an_ntv2_image_still_prefers_the_rkey_route():
+    import asyncio
+
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    ntv2 = ("EhSiJMS6ssbGco3xp0GaEFNXjUclqBiVEiD_Ciif5ZSSjLSYAzIEcHJvZFCAvaMB"
+            "WhACs0Kg9rKz7KDuVMWUImJKegJDHIIBAm5q")
+    rkey = _RecordingRKey()
+    resolver = MediaResolver(_NoPayload(), rkey)
+    url = asyncio.run(resolver.url_for(Element(type="image", data={"file_id": ntv2}),
+                                       scope="group", account="3905548034"))
+    assert url == f"https://gchat.qpic.cn/download?appid=1407&fileid={ntv2}&rkey=FRESH&spec=0"
+    assert rkey.scopes == ["group"]

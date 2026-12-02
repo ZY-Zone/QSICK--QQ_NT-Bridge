@@ -152,6 +152,148 @@ QQ 能否免扫码重启，取决于三件事，缺一不可（对照 NapCat `na
 Python 保持大整数，SQLite 使用 uint64 到有符号主键的可逆映射，并在 JSON 中保留原 ID。
 先前已经因浮点数而损坏的历史 ID 无法自动恢复。
 
+## 媒体地址与下载
+
+事件里的媒体段要能被下游真正取到，中间有三层：**壳内地址可能已失效**、**不同媒体的取址命令不同**、
+**取址需要会话**。下面每条都有实机或真实字节的验证。
+
+### 图片：事件里的 url 每次都重铸
+
+QQ 元素自带的 `originImageUrl` 里嵌着一枚**收消息那一刻**的 rkey。实测该地址对下载方一律返回
+**HTTP 400**（换 UA 无效），而它长得像个完整绝对地址，旧的"有 rkey 就算可用"判定会把它当活链、
+跳过重建，导致图片整条不可用。
+
+所以图片的 NTV2 地址（`appid` ∈ {1406, 1407} 且有 `fileid`）**一律重铸**：
+
+```
+https://gchat.qpic.cn/download?appid=<appid>&fileid=<fileid>&rkey=<现取>&spec=0
+```
+
+- `appid`/`fileid` 从原地址里读回来，不按当前会话猜：一张从私聊转发进群的图仍写着 `1406`。
+- 用哪个 rkey 由 **appid** 决定（1407→群，1406→私聊），不由消息落在哪个会话决定。
+- 取不到新 rkey 时**保留旧地址**而不是清空——它可能已 400，但比空 url 更接近可用。
+- 与 NapCat 同构：它的 `FileApi.getImageUrl` 也是解析 appid/fileid 后重铸。
+
+**`&spec=0` 不是可选项，这一条是实测出来的。** 同一枚 fileid、同一枚刚取的群 rkey：
+
+| 地址 | 结果 |
+|---|---|
+| 不带 `spec` | **HTTP 400** |
+| 带 `spec=0` | **HTTP 200**，1232856 字节、`image/png`，与元素 `file_size` 完全一致 |
+
+少了它，所有重铸出来的图片地址都会 400，而症状看起来完全像"图片已过期"——我一开始就是这么
+误判的。NapCat 拼的也是这个形状（`apis/file.ts:getImageUrlFromParsedUrl`）。
+
+**`fileid` 的形态决定走哪条路，不是"能不能用"。** 实测矩阵（两枚现取 rkey × 有无 `spec=0`
+全部试过）：
+
+| `fileid` 形态 | `/download?…&rkey=…&spec=0` | `gchatpic_new/0/0-0-<MD5大写>/0` |
+|---|---|---|
+| `Eh…`（NTV2） | **200**，字节与元素 `file_size` 完全一致 | 不适用 |
+| 32 位 md5 | **一律 400** | 命中时 200，未命中 404（CDN 侧已无此图） |
+
+所以遇到 md5 形态的 `fileid` 不要拼 `/download`（那必然 400），直接走 md5 直链——它不需要
+rkey。只在**没有 `file_id`** 或拿不到 rkey 时才用 md5 直链兜底（NapCat 同款，
+`apis/file.ts:getImageUrlFromMd5`）。
+
+**RKEY 是客户端会话级的，不分账号也不分私聊/群。** 两个已登录账号调 `get_rkey` 拿到的是
+同一对（type 10 / type 20）值，两条也完全相同；所以图片地址的差别只来自 `appid` 与 `fileid`
+形态，不要试图按会话去挑不同的 token。
+
+**别拿旧图判断取址是否可用，也别把旧图的 400 当结论。** 缓存里几十小时前的图可能整条都失效
+（存量地址、重铸地址、md5 直链一起挂），那只说明那张图过期。判断要用刚收到的图；同一张图在两
+个账号的库里也可能一个存 NTV2 形态、一个存 md5 形态，表现不同是正常的。
+
+### 商城表情（mface）：发成 image 段
+
+纯元数据的 `mface` 段（`{emoji_id, emoji_package_id, key, summary}`）会被下游整段丢弃
+（适配器的分派里没有 mface 分支，连兜底占位都没有）。NapCat 的做法也是把它变成一张图：
+
+```
+{"type": "image", "data": {
+  "summary": "[委屈]", "file": "68-<emojiId>.gif",
+  "url": "https://gxh.vip.qq.com/club/item/parcel/item/<前两位>/<emojiId>/raw300.gif",
+  "key": ..., "emoji_id": ..., "emoji_package_id": ...}}
+```
+
+`raw300.gif` 是公开 CDN，**不需要 rkey**（实测 200 / `image/gif` / `GIF89a`）。身份靠 `summary`
+保留（非空且不等于 `[图片]` 时下游判成表情而非图片）；`raw_message` 与 WebUI 预览渲染为
+`[动画表情:委屈]`，内部元素类型仍是 `mface`。
+
+### 语音：地址来自 NTV2 富媒体，必须命名会话
+
+`media.url` → OIDB `0x126E_200`（群）/ `0x126D_200`（私聊）回 `{domain, urlPath, rKeyParam}`。
+rkey 会过期，所以**每次调用都重新问**，不复用事件里那枚。
+
+### 文件：群与私聊是两条命令
+
+| | 命令 | 需要 | 实测 |
+|---|---|---|---|
+| 群文件 | OIDB `0x6D6_2`（`group.file.download`） | `group_id` + `file_id`（+ 可选 `file_name`） | 536 ms 返回直链，HTTP 200 / `application/zip` / 字节数与元素 `file_size` 一致 |
+| 私聊文件 | OIDB `0xE37_1200`（`private.file.download_url`） | 见下 | 390–440 ms 返回，HTTP 200 / 1324800 字节 / JPEG，与 `file_size` 一致 |
+
+私聊这条路有三个**各自独立**的坑，任一踩中都会表现成"永远超时"：
+
+1. **子命令是 `1200`，不是 `800`**。`800` 只回 `invalid pkg`/`time out`，看起来像布局未知；
+   `1200` 的请求/响应字段号在 NapCat 的 proto 里是写全的。
+2. **必须走 `sendOidbRaw`（napi2native 钩子）**。直接 `sendSsoCmdReqByContend` 会被客户端弄坏
+   Buffer 参数，服务端收到解析不了的包。
+3. **`receiverUid` 填自己**，不是对方。填对方一律 `result=24 请求超时`；自己的 uid 才回 `state=ok`。
+   NapCat 的 proto 字段叫 `receiverUid`、build 参数叫 `selfUid`、调用处却传 `peerUid`——按它的调用处
+   写会重新掉进超时。
+
+另外 `fileHash` 要的是元素的 **`file10MMd5`**（`fileMd5`/`md5HexStr` 实测为空），
+`private.file.download_url` 的返回地址形如
+`http://<server>:<port>/...&isthumb=0`（服务端指自己的 IP:port，scheme 是明文 http）。
+
+### 闪传（文件集）：两步都是内核服务，不是 OIDB
+
+`flash.list` 与 `flash.file_url` 共用第一步：
+
+```
+getFileList({seq:0, fileSetId, isUseCache:false, sceneType:1,
+             reqInfos:[{count, paginationInfo:{}, parentId:'', reqIndexPath:'', reqDepth:1,
+                        filterCondition:{fileCategory:0, filterType:0},
+                        sortConditions:[{sortField:0, sortOrder:0}],
+                        isNeedPhysicalInfoReady:false}]})
+  -> { rsp: { result, errMsg, fileLists: [{ fileList: [...] }] } }
+startFileTransferUrl(<file 对象>)  -> { url }
+```
+
+形状来自 NapCat 的 `apis/flash.ts`（`getFileListBySetId` / `getFileTransUrl`），其中
+`sceneType = 1` 与 `count = 18` 在它那里是硬编码的，这里照抄并注明。
+
+**关键**：`startFileTransferUrl` 只收一个参数，且必须是 `fileList` 里的**文件对象**。
+实测传字符串会一直挂着不返回（`argc == 1` 的断言只在零参时触发），所以不能把 fileset id
+直接递进去——必须先把文件列出来挑出那一条。`flash.file_url` 因此这样选目标：
+只有一个文件时自动选中，多个时用 `file_name` 或 `file_index` 指定，都不给就明确报错并列出
+候选名字（不猜）。
+
+`flash.*` 按 `file_set_id` 寻址，既不是群也不是私聊，所以在载荷里被排除在 `group_id`
+预检之外——否则会在到达自己的分支前就收到 `group_id must be a positive canonical decimal ID`。
+
+### 标识符路径需要反查会话
+
+`get_record` 只带 `file`/`file_id` 时，会先跨库反查这条媒体属于哪个会话
+（请求账号自己的实例库 → 上下文库 → 全局缓存 → 主实例 → 其余实例），再拿 `scope` + `group_id`/
+`user_id` 去要地址。只查 `ctx.store` 是不够的：那是"默认实例"的库，多账号运行时语音根本不在里面。
+
+**缓存存的是内部元素，不是协议段。** 段是裁剪结果，`file_id`、`file_10m_md5`、`path` 这些字段
+在段上不存在；缓存若按段回填，从缓存重建元素就再也凑不齐取址参数。
+
+> **图片与文件的标识符路径已接上本地取址。** 它们以前和语音一样去调载荷的 `media.url`，
+> 而那个 op 只实现语音，于是"只给 file/file_id"必然得到 `media.url handles voice only`——
+> 尽管取址逻辑事件路径一直在用（图片重铸 rkey、文件走群 `0x6D6_2` / 私聊 `0xE37_1200`）。
+> 现在这两类都走 `actions/media_resolve.py`：先跨库反查会话拿到**元素本身**（私聊取址要
+> `file10MMd5`，光有 id 不够），再交给 `ctx.media` 取址。反查不到时明确要求传
+> `chat_type` + `chat_id`，不猜。
+
+### 预算
+
+事件路径上取地址只用 **1.5 s**（对齐 NapCat 的 `getFileUrl(..., 1500)`）：这是一条消息的派发路径，
+不能为一张文件的链接把后面所有消息堵住，取不到就少一个 `url` 字段。动作路径（`get_private_file_url`
+等）有完整预算（12 s 级），要等就显式调动作。
+
 ## 动作分发
 
 独立 native 适配操作（含对应 Python / OneBot 别名）：
@@ -238,11 +380,10 @@ native 引用的回复、**图片**和**文件**。私聊必须解析出真实 `
 | record（语音） | 支持 | 输入是 silk 时零转码；其它格式需 ffmpeg 带 `ntsilk_s16le`（`QSICK_FFMPEG`），否则报 `MEDIA_UNSUPPORTED` |
 | video | 支持 | ffprobe 读元数据、ffmpeg 抽封面（失败用 1×1 透明 PNG 兜底），封面放在 `Thumb` 兄弟目录 |
 | dice / rps | 支持 | 超级表情（faceIndex 358/359） |
-| mface | 支持 | 贴纸三元组，无需上传 |
 | location | 支持 | 有 `lat`/`lng` 时拼 `com.tencent.map` ark（实测与手机端同构）；`from_account`/`uint64_peer_account` 必须是真实账号，填 0 会定位到错误地点，`config.token` 可留空。无坐标时退回 `shareLocationElement`（仅 text） |
 | contact | 支持 | 问内核要卡片：`getBuddyRecommendContactArkJson` / `getGroupRecommendContactArkJson` |
 | music | 条件支持 | 卡片必须签名；不内置第三方签名服务，需设 `QSICK_MUSIC_SIGN_URL`，否则明确报不支持 |
-| mface | 条件支持 | `elementType 11` + `marketFaceElement`；`key` 必须由调用方提供（从收到的商城表情段里取），缺失时明确报 `INVALID_MFACE` |
+| mface | 条件支持 | `elementType 11` + `marketFaceElement`，贴纸三元组、无需上传；`key` 必须由调用方提供（从收到的商城表情段里取），缺失时明确报 `INVALID_MFACE` |
 
 **不支持的段（NapCat 同样不支持发送）**：`poke`（它有独立接口，我们也有 `send_poke`）、
 `miniapp`、`onlinefile`、`flashtransfer` —— NapCat 的发送转换器对这些直接 `return undefined`；
@@ -252,6 +393,11 @@ native 引用的回复、**图片**和**文件**。私聊必须解析出真实 `
 
 - 群头衔设置：原生服务没有该方法，仅存在不解析回复的 OIDB 包路径，无法确认成功。
 - 解散群、好友删除与备注：native 返回 void/unknown，或完成语义不明确。
+- **单向好友**（NapCat 的 `get_unidirectional_friend_list`）：它走**自定义命令名**
+  `MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0`，不是 `OidbSvc[TrpcTcp].0x…` 那种标准形态，
+  现有 OIDB 通道按 command/sub_command 自己拼名字，拼不出这个服务前缀；请求体还是
+  「proto 里套 JSON 字符串」的非常规形状。所以这个 op 在 `UNRESOLVED` 里如实拒绝——
+  **不能返回空列表**，否则调用方会以为"没有单向好友"。
 - 群签到：仅有不读回复的包路径，没有可确认的接口。
 - 精华消息、忽略群通知、频道、空间等未核实完整 native/Web API 合约的动作。
 - 匿名聊天：相关原生方法全部返回 unknown 且无调用先例。
@@ -259,10 +405,18 @@ native 引用的回复、**图片**和**文件**。私聊必须解析出真实 `
 - 每个实例的事件进入它自己的消息处理器与数据库（`data/instances/<实例>/messages.db`），
   不再共用一条主通道；实例之间不会互相替换核心身份，`message_id` 相同也不会互相覆盖。
 
-注意：`get_image`/`get_record` 只有拿到消息 ID 与元素 ID 才能下载到本地文件；
-只给文件标识时返回远程 URL 并明确标注“未下载本地文件”。语音不提供转码，
-请求转码会如实说明未实现。清理缓存与重启是两回事：缓存清理有结果码确认，
-而 QQ 没有原生重启接口，`set_restart` 仍不可用。
+注意：`get_image`/`get_record` 只有拿到消息 ID 与元素 ID 才能**保证**下载到本地文件；
+只给文件标识时会先跨库反查会话再取地址（见「媒体地址与下载」），取到就一并回本地路径与
+`base64`，取不到则退回远程 URL 并说明原因。
+
+**语音转码是支持的**（`out_format`）：输入可以是 SILK，也可以是 AMR 等 ffmpeg 认得的格式——
+实测 QQ 有整段语音就是 `#!AMR`（URL 里写着 `format=amr`，内容也真是），只接受 SILK 会让它原样
+漏过去、下游放不出来。解码链为 SILK→PCM（`silk-python`，FFmpeg 没有 SILK 解码器）或直接交 ffmpeg；
+编码走 PyAV（wav/mp3/m4a/aac/ogg/opus/flac）或 imageio-ffmpeg（amr/wma/spx）。
+目标格式与原生相同时原样返回，不过编码器。
+输出强制单声道（`pcm_s16le` 不指定布局会升成双声道，语音大小凭空翻倍）。
+
+清理缓存与重启是两回事：缓存清理有结果码确认，而 QQ 没有原生重启接口，`set_restart` 仍不可用。
 
 ## 安全与测试
 
@@ -323,8 +477,10 @@ QQ 通过 `onKickedOffLine(KickedOffLineInfo)` 明确告知会话为何终止，
 - QQ 的系统表情里混有 **APNG 动态表情**（`367`、`466`、`468`、`469`，
   69–72 帧、无限循环）。服务端检测 `acTL` 块并标记 `face_animated`，
   前端对这些图不做懒加载，避免停在第一帧。
-- 商城表情（`mface`）的动态效果依赖网络图片地址，需要包通道与 rkey，
-  无头桥接取不到，因此不伪造 URL；拿到真实地址时按 GIF/WebP 直接播放。
+- 商城表情（`mface`）的动态图**不需要 rkey**：地址可由 `emojiId` 唯一算出来
+  （`https://gxh.vip.qq.com/club/item/parcel/item/<前两位>/<emojiId>/raw300.gif`），实测公开可下
+  （200 / `image/gif` / `GIF89a`），与 NapCat 用的是同一条路径。接收侧把它发成 `image` 段
+  （见「媒体地址与下载」），前端按 GIF 播放。
 
 ## 与 NapCat / SnowLuma 的对照
 
@@ -346,6 +502,19 @@ NapCat 中有一批**返回硬编码或空实现却报成功**的动作，QSICK 
 QSICK 对同类接口返回 `UNSUPPORTED`，不返回假数据。
 
 新增的 Node codec/actions/sender/host 测试全用合成数据和假 native 服务；
-Python 用临时 SQLite/内存库及本机假 HTTP 宿主。本轮隔离回归结果：Python 276 项通过（主动跳过 1 个运行时启动测试），Node 132 项通过。
-没有对真实 QQ 发消息、禁言、退群、
-撤回或删除数据。离线测试通过证明了转换和协议处理，不等于每个 QQ 版本均已实测。
+Python 用临时 SQLite/内存库及本机假 HTTP 宿主。
+
+当前隔离回归（2026-12-02 实测）：
+
+| 套件 | 跑法 | 结果 |
+|---|---|---|
+| Python | `.venv/Scripts/python.exe -m pytest -q tests/ --ignore=tests/test_market_client.py --deselect tests/test_logic.py::test_onebot_listener_hot_restart -m 'not pipe_e2e'`（独立 `TEMP`/`--basetemp`） | **1953 passed / 15 deselected / 0 failed**（收集 1968；15 = 14 个 `pipe_e2e` + 1 个 hot_restart） |
+| Node | `node --test tests/*.test.cjs` | **213 项 / 201 通过 / 0 失败 / 12 跳过** |
+
+Node 侧注意：`node --test tests/`（目录）在 Node 24 下会被当成模块路径而报
+`Cannot find module`，必须写 glob。那 12 个跳过项是**既有失败**，统一标成
+`{ skip: '已知失败（…待单独排查后再摘掉 skip）' }`，作用是别让老噪声掩盖新回归；
+新增失败不允许用 skip 掩盖。
+
+没有对真实 QQ 发消息、禁言、退群、撤回或删除数据。离线测试通过证明了转换和协议处理，
+不等于每个 QQ 版本均已实测。

@@ -103,6 +103,9 @@ async def test_rkey_refresh_from_payload(runtime):
 async def test_media_resolver_builds_an_image_url(runtime):
     from qsick.protocol import elements as E
 
-    element = E.normalize({"type": "image", "data": {"file_id": "30abc"}})
+    ntv2 = ("EhSiJMS6ssbGco3xp0GaEFNXjUclqBiVEiD_Ciif5ZSSjLSYAzIEcHJvZFCAvaM"
+            "BWhACs0Kg9rKz7KDuVMWUImJKegJDHIIBAm5q")
+    element = E.normalize({"type": "image", "data": {"file_id": ntv2}})
     url = await runtime.media.url_for(element, scope="group")
     assert url.startswith("https://mock.invalid/") or "rkey=" in url
+

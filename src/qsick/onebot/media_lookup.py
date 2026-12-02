@@ -88,3 +88,66 @@ async def find_owner(ctx: Any, identifier: str) -> dict[str, Any] | None:
         if found:
             return found
     return None
+
+
+def _element_of(store: Any, owner: dict[str, Any], needle: str) -> Any | None:
+    """把归属记录还原成那条元素本身（媒体取址需要元素里的字段，不只是 id）。
+
+    `find_media_owner` 只回 message_id/element_id，而取地址还要 `file_10m_md5`、
+    `file_name`、图片原始的 `url`（用来读 appid/fileid）。所以这里把消息读回来再定位元素。
+    """
+    message_id = owner.get("message_id")
+    if not message_id:
+        return None
+    try:
+        message = store.get(message_id)
+    except Exception:  # noqa: BLE001 - 读不出来就当没找到
+        return None
+    if message is None:
+        return None
+    wanted_element = str(owner.get("element_id") or "")
+    fallback = None
+    for element in getattr(message, "elements", []) or []:
+        data = getattr(element, "data", {}) or {}
+        if wanted_element and str(data.get("element_id") or "") == wanted_element:
+            return element
+        if fallback is None and needle in {str(value) for value in data.values()
+                                           if isinstance(value, (str, int))}:
+            fallback = element
+    return fallback
+
+
+async def find_media_element(ctx: Any, identifier: str) -> dict[str, Any] | None:
+    """按标识符找回「元素 + 它所在的会话」。
+
+    返回 ``{"element", "chat_type", "chat_id", "message_id"}``；
+    反查不到、或能定位消息但读不出元素时返回 ``None``。
+    """
+    needle = str(identifier or "").strip()
+    if not needle:
+        return None
+    for store in candidate_stores(ctx):
+        finder = getattr(store, "find_media_owner", None)
+        if finder is None:
+            continue
+        try:
+            if len(store) == 0:
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            owner = await asyncio.to_thread(finder, needle)
+        except Exception:  # noqa: BLE001
+            continue
+        if not owner:
+            continue
+        element = await asyncio.to_thread(_element_of, store, owner, needle)
+        if element is None:
+            continue
+        return {
+            "element": element,
+            "chat_type": str(owner.get("chat_type") or ""),
+            "chat_id": owner.get("chat_id"),
+            "message_id": owner.get("message_id"),
+        }
+    return None
