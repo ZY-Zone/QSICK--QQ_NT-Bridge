@@ -223,6 +223,18 @@ Milky 消息事件提供顶层 `group_member` 并保留可识别的 temp 场景�
 * **两个派生事件**：`notice/group_card`（消息自带名片与缓存旧值比较，变了才发）与
   `notify/gray_tip`（形状未知且发送者是真实用户的 JSON 灰条原样透出，用于识别伪造灰条；
   已知形状解析失败时保持静默）。
+* **在线文件（`onlinefile`）已被 QQNT 弃用**（2026-12-03 实测）：私聊的 send/list/cancel 仍能工作，群聊会被 QQ 自己判为“发送异常”；任何问题都有可能出现，随时可能失效。
+* **Milky 侧不再静默丢弃未建模事件**（用户要求：OneBot 实现了的事件不允许消失）。规范里没有
+  对应类型的事件——`group_card`、`notify/profile_like`、`notify/gray_tip`、`notify/input_status`、
+  `group_title`、`friend_add`——现在包成 `event_type = "qsick_extension"` 的扩展事件：
+  `data.source` 是来源（如 `notice.group_card`）、`data.text` 是一行可读摘要、`data.event`
+  是**原事件全文**（一个字段都不丢）。`bot_offline` 属于另一种情况：规范定义了它
+  （`data.reason`）而此前漏了映射，现在按规范发（`reason="disconnect"`，`tag`/`message`
+  作为扩展字段带上被踢原因）。
+  转发方式由 `protocols/milky/events.py` 的 `UNMAPPED_FORWARD` 决定：
+  `"extension"`（默认，扩展事件）、`"message"`（消息型：一条 `message_receive`，内容只有一个
+  `qsick_extension` 标记段，段里同样带 `source`/`text`/`event`）、`"off"`（退回旧行为）。
+  元事件（心跳/生命周期）不参与兜底——心跳每 15 秒一条，伪装成业务事件只会淹掉真事件。
 
 
 完整来源分类见 [docs/headless-events.md](headless-events.md)；实机测量怎么做、测到了什么、

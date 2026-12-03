@@ -134,7 +134,11 @@ class HeadlessTransport(Transport):
         elif kind == "message_media":
             # A late media download completed for an already-stored message.
             cmd = "message.media"
-        elif kind in ("notice", "request", "runtime"):
+        elif kind in ("notice", "request", "runtime", "noise"):
+            # `noise` 是输入状态这类高频提示事件（`noise.input_status`）：注入脚本从内核的
+            # `onInputStatusPush` 拿到后写进 events.jsonl，此前这里不认这个 kind，
+            # 于是在传输层就被拒了（日志 `unsupported headless event kind`），映射层的
+            # `_noise` 永远收不到——即使 forward_noise 打开也一样。
             cmd = str(event.get("cmd") or "")
             if not cmd.startswith(kind + "."):
                 raise ValueError("event kind/cmd mismatch")

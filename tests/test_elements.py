@@ -262,3 +262,52 @@ def test_extended_types_render_in_cq_and_preserve_unknown():
     assert "[CQ:dice,result=6]" in E.to_cq_string(elements)
     weird = E.normalize({"type": "hologram", "data": {"x": 1}})
     assert E.to_onebot(weird)["type"] == "unknown"
+
+
+# ------------------------------------------------- 富卡片：json / xml / 在线文件 / 闪传
+
+def test_a_json_card_renders_napcats_json_cq_form():
+    """群在线文档、小程序、分享卡片都是 `json` 元素。
+
+    `to_onebot` 一直把它们作为 `{"type":"json","data":{"data":…}}` 发出去；但 `raw_message`
+    走的是 `to_cq_string`，此前那里没有 json 分支，落到 `[QSICK:json]` —— 一句没有内容的占位符。
+    NapCat 发的是 `[CQ:json,data=…]`，这里钉住同一形态。
+    """
+    import json as _json
+
+    card = {
+        "app": "com.tencent.tuwen.lua",
+        "bizsrc": "tdocs.sharedoc_h5",
+        "prompt": "星辰宿念 分享文档《空白文档》",
+        "meta": {"news": {"title": "空白文档",
+                          "jumpUrl": "https://docs.qq.com/doc/DQkJMZ1VYa0hqYVNJ"}},
+    }
+    element = E.Element("json", {"data": _json.dumps(card, ensure_ascii=False)})
+    text = E.to_cq_string([element])
+    assert text.startswith("[CQ:json,data=")
+    assert "docs.qq.com" in text
+    assert "空白文档" in text
+    # 属性里的逗号必须转义，否则按 `,` 扫描的解析器会把一个属性切成两个。
+    assert "&#44;" in text
+
+    # 反向：OneBot 段形态与 NapCat 一致
+    assert E.to_onebot(element) == {"type": "json", "data": {"data": _json.dumps(card, ensure_ascii=False)}}
+
+
+def test_xml_cards_use_the_same_cq_shape():
+    element = E.Element("xml", {"data": "<msg serviceID=\"1\"/>"})
+    assert E.to_cq_string([element]).startswith("[CQ:xml,data=")
+
+
+def test_online_file_and_flash_use_napcat_segment_names():
+    """NapCat 的段名就是 CQ 标签（`encodeCQCode` 走 `segment.type`）。
+
+    此前发的是 `[QSICK:onlinefile,…]` / `[QSICK:flashtransfer,…]`：只有 QSICK 自己认得，
+    按 NapCat 段名写的调用方看到的是无法识别的标签。
+    """
+    online = E.Element("onlinefile", {"msg_id": "m1", "element_id": "e1", "file_name": "a.zip",
+                                      "file_size": "12", "is_dir": False, "url": ""})
+    assert E.to_cq_string([online]).startswith("[CQ:onlinefile,msg_id=m1,element_id=e1")
+
+    flash = E.Element("flashtransfer", {"title": "包", "file_set_id": "fs-1", "scene_type": 1, "thumb": ""})
+    assert E.to_cq_string([flash]).startswith("[CQ:flashtransfer,title=包,file_set_id=fs-1")

@@ -185,3 +185,90 @@ def test_member_decrease_keeps_voluntary_leave_distinguishable_from_a_kick():
 
     kicked = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 9, "sub_type": "kick"})
     assert kicked["data"]["operator_id"] == 9
+
+
+# ------------------------------------------------- 未建模事件不丢：扩展事件 / 消息型
+
+
+def test_a_notice_milky_has_no_spec_for_becomes_a_marked_extension():
+    """群名片变更在 Milky 的 21 个事件里没有对应类型。
+
+    以前 `_notice` 返回 None，`encode_event` 抛 PartError，这条事件在 Milky 连接上
+    静默消失。现在默认转成 `qsick_extension`：来源、可读摘要、原事件全文都在。
+    """
+    event = {"post_type": "notice", "notice_type": "group_card", "time": 1796300000,
+             "self_id": 3905548034, "group_id": 123456, "user_id": 2208948865,
+             "card_old": "旧名", "card_new": "新名"}
+    out = convert(event)
+    assert out is not None
+    assert out["event_type"] == "qsick_extension"
+    assert out["time"] == 1796300000
+    assert out["self_id"] == 3905548034
+    data = out["data"]
+    assert data["source"] == "notice.group_card"
+    assert "群名片变更" in data["text"] and "旧名" in data["text"] and "新名" in data["text"]
+    # 原事件一个字段都不丢
+    assert data["event"] == event
+
+
+def test_profile_like_and_gray_tips_are_forwarded_too():
+    for event, needle in (
+        ({"post_type": "notice", "notice_type": "notify", "sub_type": "profile_like",
+          "time": 1, "self_id": 1, "operator_id": 2, "operator_nick": "喵喵", "times": 5},
+         "资料点赞"),
+        ({"post_type": "notice", "notice_type": "notify", "sub_type": "gray_tip",
+          "time": 1, "self_id": 1, "content": "你们已成为好友"}, "灰条"),
+        ({"post_type": "notice", "notice_type": "friend_add", "time": 1, "self_id": 1,
+          "user_id": 2}, "好友添加"),
+    ):
+        out = convert(event)
+        assert out is not None and out["event_type"] == "qsick_extension"
+        assert needle in out["data"]["text"]
+
+
+def test_bot_offline_is_a_real_milky_event_not_an_extension():
+    """Milky 规范定义了 `bot_offline`（data.reason），此前 `_notice` 没映射它。"""
+    event = {"post_type": "notice", "notice_type": "bot_offline", "time": 5,
+             "self_id": 9, "tag": "下线通知", "message": "其他设备登录", "user_id": 9}
+    out = convert(event)
+    assert out is not None
+    assert out["event_type"] == "bot_offline"
+    assert out["data"]["reason"] == "disconnect"
+    assert out["data"]["tag"] == "下线通知"
+    assert out["data"]["message"] == "其他设备登录"
+
+
+def test_heartbeats_are_not_forwarded_as_extensions(monkeypatch):
+    """心跳每 15 秒一条；当成扩展事件会淹掉真正的事件。"""
+    heartbeat = {"post_type": "meta_event", "meta_event_type": "heartbeat", "time": 1,
+                 "self_id": 1, "status": {"online": True}}
+    assert convert(heartbeat) is None
+
+
+def test_message_mode_wraps_the_notice_in_a_marked_extension_segment(monkeypatch):
+    from protocols.milky import events as milky_events
+
+    monkeypatch.setattr(milky_events, "UNMAPPED_FORWARD", "message")
+    event = {"post_type": "notice", "notice_type": "group_card", "time": 1796300000,
+             "self_id": 3905548034, "group_id": 123456, "user_id": 2208948865,
+             "card_old": "旧名", "card_new": "新名"}
+    out = convert(event)
+    assert out is not None
+    assert out["event_type"] == "message_receive"
+    data = out["data"]
+    assert data["message_scene"] == "group"
+    assert data["peer_id"] == 123456
+    assert data["sender_id"] == 2208948865
+    assert len(data["segments"]) == 1
+    segment = data["segments"][0]
+    assert segment["type"] == "qsick_extension"
+    assert segment["data"]["source"] == "notice.group_card"
+    assert segment["data"]["event"] == event
+
+
+def test_the_fallback_can_still_be_switched_off(monkeypatch):
+    from protocols.milky import events as milky_events
+
+    monkeypatch.setattr(milky_events, "UNMAPPED_FORWARD", "off")
+    assert convert({"post_type": "notice", "notice_type": "group_card", "time": 1,
+                    "self_id": 1, "group_id": 2, "user_id": 3}) is None

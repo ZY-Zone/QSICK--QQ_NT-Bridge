@@ -312,7 +312,7 @@ function normalizeElement(raw, suppliedContext) {
   const context = contextOf(suppliedContext);
   if (!object(raw)) return unknown(raw, 'Element is not an object');
   const type = decimal(raw.elementType);
-  const field = { '1': 'textElement', '2': 'picElement', '3': 'fileElement', '4': 'pttElement', '5': 'videoElement', '6': 'faceElement', '7': 'replyElement', '10': 'arkElement', '11': 'marketFaceElement', '13': 'structLongMsgElement', '14': 'markdownElement', '16': 'multiForwardMsgElement', '17': 'inlineKeyboardElement', '28': 'shareLocationElement' }[type];
+  const field = { '1': 'textElement', '2': 'picElement', '3': 'fileElement', '23': 'fileElement', '30': 'fileElement', '4': 'pttElement', '5': 'videoElement', '6': 'faceElement', '7': 'replyElement', '10': 'arkElement', '11': 'marketFaceElement', '13': 'structLongMsgElement', '14': 'markdownElement', '16': 'multiForwardMsgElement', '17': 'inlineKeyboardElement', '28': 'shareLocationElement' }[type];
   if (!field || !object(raw[field])) return unknown(raw, field ? `Missing ${field}` : 'Unsupported native element type');
   const body = raw[field];
   if (type === '28') {
@@ -342,6 +342,24 @@ function normalizeElement(raw, suppliedContext) {
     // Do not turn an unresolved user mention into an accidental @all.
     if (!uin) return unknown(raw, 'User mention has no exact UIN; supply synchronous resolveUin');
     return normalized('at', { user_id: uin, uid, name: body.content }, raw);
+  }
+  // 在线文件/在线文件夹：elementType 23 / 30，body 同样是 fileElement。
+  // 此前没进 `field` 表，整条被归一化成 `unknown`——自己刚发到群里的在线文件读回来是
+  // `[QSICK:unknown,type=23]`，收方也一样，`onlinefile` 段永远不出现。
+  if (type === '23' || type === '30') {
+    const fileName = text(body.fileName);
+    const data = {
+      element_id: text(raw.elementId),
+      file_name: fileName,
+      file_size: text(body.fileSize) || decimal(body.fileSize) || '',
+      is_dir: type === '30',
+    };
+    const filePath = text(body.filePath);
+    if (filePath) data.file_path = filePath;
+    const fileId = text(body.fileUuid) || text(body.fileId);
+    if (fileId) data.file_id = fileId;
+    if (text(body.fileMd5)) data.file_md5 = text(body.fileMd5);
+    return normalized('onlinefile', data, raw);
   }
   const media = { '2': 'image', '3': 'file', '4': 'record', '5': 'video' }[type];
   if (media) return normalized(media, mediaData(body, raw, media), raw);

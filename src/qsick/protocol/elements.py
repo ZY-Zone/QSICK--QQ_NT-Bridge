@@ -724,12 +724,21 @@ def to_cq_string(elements: Iterable[Element]) -> str:
             parts.append(f"[CQ:location,lat={element.data.get('lat', 0)},lon={element.data.get('lon', 0)}]")
         elif element.type == "music":
             parts.append(f"[CQ:music,type={element.data.get('platform', 'custom')},id={element.data.get('id', '')}]")
+        elif element.type in ("json", "xml"):
+            # 卡片类元素（群在线文档、小程序、分享卡片）走 NapCat 的 `[CQ:json,data=…]` /
+            # `[CQ:xml,data=…]` 形态。此前它们落到 else 变成 `[QSICK:json]`——`to_onebot` 一直是
+            # 对的，但 `raw_message` 与只读 CQ 串的调用方拿到的是一句没有内容的占位符。
+            #
+            # 文档卡片的层级是 `data` → JSON 字符串 → `meta.news.{title,desc,jumpUrl}`；
+            # CQ 形态只负责把它原样带出来（与 NapCat 一致），解析留给调用方。
+            parts.append(_cq_segment(to_onebot(element)))
         elif element.type == "miniapp":
             parts.append("[CQ:miniapp]")
-        elif element.type in ("flashtransfer", "flash_file"):
-            parts.append(f"[QSICK:flashtransfer,id={element.data.get('file_set_id', '')}]")
-        elif element.type == "onlinefile":
-            parts.append(f"[QSICK:onlinefile,id={element.data.get('element_id', '')}]")
+        elif element.type in ("flashtransfer", "flash_file", "onlinefile"):
+            # 与 NapCat 的 `encodeCQCode` 对齐：段名就是 CQ 标签，data 的每个字段一个属性。
+            # 此前发的是 `[QSICK:flashtransfer,…]` / `[QSICK:onlinefile,…]`——只有 QSICK 自己认得，
+            # 按 NapCat 段名写的调用方在 `raw_message` 里会看到一条无法识别的标签。
+            parts.append(_cq_segment(to_onebot(element)))
         elif element.type == "unknown":
             parts.append(f"[QSICK:unknown,type={element.data.get('original_type', '?')}]")
         else:

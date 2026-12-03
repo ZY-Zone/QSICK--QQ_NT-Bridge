@@ -200,9 +200,31 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "对方 QQ（与 group_id 二选一）"
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "群号（与 user_id 二选一；QQ 允许往群发在线文件）"
+        },
+        {
+          "name": "msg_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "自己发出的在线文件消息 id"
+        }
+      ],
       "op": "cancel_online_file",
-      "wire": "pending"
+      "wire": "payload"
     },
     {
       "name": "check_url_safely",
@@ -1900,9 +1922,24 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "对方 QQ（在线文件只存在于私聊）（与 group_id 二选一）"
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "群号（与 user_id 二选一；QQ 允许往群发在线文件）"
+        }
+      ],
       "op": "get_online_file_msg",
-      "wire": "pending"
+      "wire": "payload"
     },
     {
       "name": "get_private_file_url",
@@ -2903,9 +2940,38 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "对方 QQ（与 group_id 二选一）"
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "群号（与 user_id 二选一；QQ 允许往群发在线文件）"
+        },
+        {
+          "name": "msg_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "在线文件消息 id（get_online_file_msg 返回）"
+        },
+        {
+          "name": "element_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "在线文件元素 id（get_online_file_msg 返回）"
+        }
+      ],
       "op": "receive_online_file",
-      "wire": "pending"
+      "wire": "payload"
     },
     {
       "name": "refuse_online_file",
@@ -2915,9 +2981,38 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "对方 QQ（与 group_id 二选一）"
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "群号（与 user_id 二选一；QQ 允许往群发在线文件）"
+        },
+        {
+          "name": "msg_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "在线文件消息 id"
+        },
+        {
+          "name": "element_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "在线文件元素 id"
+        }
+      ],
       "op": "refuse_online_file",
-      "wire": "pending"
+      "wire": "payload"
     },
     {
       "name": "rename_flash_file",
@@ -3239,9 +3334,38 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "对方 QQ（与 group_id 二选一）"
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "群号（与 user_id 二选一；QQ 允许往群发在线文件）"
+        },
+        {
+          "name": "file_path",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "本机文件路径（在 QQ 进程里读得到才算）"
+        },
+        {
+          "name": "file_name",
+          "kind": "str",
+          "required": false,
+          "default": "",
+          "desc": "对端看到的文件名，留空取 basename"
+        }
+      ],
       "op": "send_online_file",
-      "wire": "pending"
+      "wire": "payload"
     },
     {
       "name": "send_online_folder",

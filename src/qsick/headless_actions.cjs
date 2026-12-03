@@ -150,6 +150,10 @@ const ALIASES = Object.freeze({
   send_group_forward_msg: 'forward.send', send_private_forward_msg: 'forward.send',
   send_forward_msg: 'forward.send',
   upload_forward_msg: 'forward.send', forward_group_single_msg: 'forward.send',
+  // 在线文件：五个 OneBot 动作名都映射到 `online_file.*` 载荷 op（NapCat 的动作名保留）。
+  get_online_file_msg: 'online_file.list', send_online_file: 'online_file.send',
+  receive_online_file: 'online_file.receive', refuse_online_file: 'online_file.refuse',
+  cancel_online_file: 'online_file.cancel',
   // Group files. Names follow OneBot/NapCat so existing callers keep working.
   get_group_root_files: 'group.file.list', get_group_files_by_folder: 'group.file.list',
   get_group_file_system_info: 'group.file.count', get_group_file_count: 'group.file.count',
@@ -460,7 +464,16 @@ const REQUIREMENTS = Object.freeze({
   // 闪传（文件集）：两步都走内核服务，不是 OIDB。
   'flash.list': ['FlashTransfer', 'getFileList'],
   'flash.file_url': ['FlashTransfer', 'getFileList', 'startFileTransferUrl'],
-  // Setting a reaction, as opposed to listing the ones on a message.
+  // 在线文件（QQ 的"在线文件"通道）：没有独立服务，NapCat 全部走 Msg 服务
+  // （napcat-core/apis/online.ts）。接收侧的方法名与 C2C 的下载复用同一族：
+  //   getOnlineFileMsgs(peer) / getRichMediaElement(body) / refuseGetRichMediaElement(body)
+  // 发送侧是 `sendMsg('0', peer, [elementType 23], new Map())` + 轮询确认，取消是
+  // `cancelSendMsg(peer, msgId)`。
+  'online_file.list': ['Msg', 'getOnlineFileMsgs'],
+  'online_file.send': ['Msg', 'sendMsg', 'getOnlineFileMsgs'],
+  'online_file.receive': ['Msg', 'getRichMediaElement'],
+  'online_file.refuse': ['Msg', 'refuseGetRichMediaElement'],
+  'online_file.cancel': ['Msg', 'cancelSendMsg'],  // Setting a reaction, as opposed to listing the ones on a message.
   //
   // Signature measured against a live session by calling the method directly:
   //   setMsgEmojiLikes(peer, msgSeq, msgId, emojiId, setFlag)
@@ -1469,6 +1482,10 @@ function createActionDispatcher(options = {}) {
       // 闪传按 `file_set_id` 寻址，既不是群也不是私聊；不豁免会在到达自己的分支前
       // 先被 group_id 预检拒掉（实测：`group_id must be a positive canonical decimal ID`）。
       'flash.list', 'flash.file_url',
+      // 在线文件按 user_id 寻址（NapCat 的 schema 只有 user_id，全部是私聊），
+      // 同样不该被 group_id 预检挡在前面。
+      'online_file.list', 'online_file.send', 'online_file.receive', 'online_file.refuse',
+      'online_file.cancel',
       'emoji.favorites', 'emoji.favorite.add', 'emoji.favorite.remove',
       // Destination is resolved by the handler from group_id OR user_id.
       'forward.send',
@@ -2450,6 +2467,212 @@ function createActionDispatcher(options = {}) {
         filePath, downloadSourceType: integer(p.download_source_type === undefined ? 0 : p.download_source_type, 'download_source_type', 0, 100)
       });
       return await done;
+    }
+    if (op === 'online_file.list' || op === 'online_file.send' || op === 'online_file.receive'
+        || op === 'online_file.refuse' || op === 'online_file.cancel') {
+      // QQ 的"在线文件"没有独立服务，NapCat 全部走 Msg 服务（napcat-core/apis/online.ts）：
+      //   list    getOnlineFileMsgs(peer)                                -> { msgList: [...] }
+      //   send    sendMsg('0', peer, [{elementType:23, fileElement:{fileName,filePath,fileSize}}], new Map())
+      //           然后每 1s 轮询 getOnlineFileMsgs，直到出现同名元素（NapCat 也是这么确认的）
+      //   receive getRichMediaElement({msgId, peerUid, chatType:1, elementId, downSourceType:1, downloadType:1})
+      //   refuse  refuseGetRichMediaElement（同一形状）
+      //   cancel  cancelSendMsg(peer, msgId)
+      //
+      // 目标：NapCat 的五个 schema 只有 `user_id`（在线文件在它那里是私聊专属），但 QQ 本身
+      // 允许往群发在线文件。传 `group_id` 就按 chatType 2 走、peerUid 直接用群号；传 `user_id`
+      // 仍是 chatType 1 + u_… 的 uid 解析（解析不出来就 UNSUPPORTED，不把号码当 uid 递进去）。
+      const groupId = p.group_id === undefined || p.group_id === null || String(p.group_id) === ''
+        ? null : id(p.group_id, 'group_id');
+      const userId = groupId === null ? id(p.user_id, 'user_id') : null;
+      let peerUid;
+      if (groupId !== null) {
+        peerUid = String(groupId);
+      } else try {
+        peerUid = await resolveUid(userId);
+      } catch (error) {
+        // 新登录的会话还没见过这个人的消息时，uid 表是空的，只剩 `Profile.getUidByUin` 一条路；
+        // 而这个方法在某些启动阶段并不在服务上（实测：刚重建会话、还没收到任何消息时），
+        // resolveUid 会抛 "Required Profile service methods are unavailable"。
+        // 那是"现在还查不到"，不是"这个动作不支持"，换一条能指导调用方的错误。
+        if (error instanceof ActionError && error.code === 'UNSUPPORTED') {
+          fail('UNSUPPORTED',
+            'No verified peer UID yet: this session has not seen a message from that account. '
+            + 'Wait for one (or let the account message you) and retry.',
+            { user_id: userId });
+        }
+        throw error;
+      }
+      if (groupId === null && (typeof peerUid !== 'string' || !/^u_[A-Za-z0-9_-]+$/.test(peerUid))) {
+        fail('UNSUPPORTED', 'No verified peer UID for this account; online files need a known peer');
+      }
+      const peer = groupId === null
+        ? { chatType: 1, peerUid, guildId: '' }
+        : { chatType: 2, peerUid, guildId: '' };
+      const msg = service(s, 'Msg', REQUIREMENTS[op].slice(1));
+
+      // `msgList` 里的元素只有 elementType 23（文件）与 30（文件夹）才有 fileElement；
+      // 其它（例如提示条）没有可描述的字段，直接跳过。
+      const describe = (raw) => {
+        const rows = object(raw) && Array.isArray(raw.msgList) ? raw.msgList : [];
+        const messages = [];
+        for (const row of rows) {
+          if (!object(row)) continue;
+          const elements = [];
+          for (const element of Array.isArray(row.elements) ? row.elements : []) {
+            if (!object(element)) continue;
+            const elementType = Number(element.elementType);
+            if (elementType !== 23 && elementType !== 30) continue;
+            const file = object(element.fileElement) ? element.fileElement : {};
+            elements.push({
+              element_id: text(String(element.elementId ?? ''), 'elementId'),
+              element_type: elementType,
+              is_dir: elementType === 30,
+              file_name: text(String(file.fileName ?? ''), 'fileName'),
+              file_size: Number(file.fileSize) || 0,
+              file_path: text(String(file.filePath ?? ''), 'filePath'),
+            });
+          }
+          messages.push({
+            message_id: String(row.msgId ?? ''),
+            msg_seq: String(row.msgSeq ?? ''),
+            msg_time: Number(row.msgTime) || 0,
+            sender_uid: String(row.senderUid ?? ''),
+            elements,
+          });
+        }
+        return messages;
+      };
+
+      if (op === 'online_file.list') {
+        // `getOnlineFileMsgs` 只认私聊；群在线文件没有列表接口（实测：群里发出后
+        // 列表里查不到，但消息本身以 elementType 23 出现在群消息流里）。
+        if (groupId !== null) {
+          fail('UNSUPPORTED', '群在线文件没有列表接口：getOnlineFileMsgs 仅支持私聊；'
+            + '群消息里的在线文件请从消息事件（onlinefile 段）读取');
+        }
+        const raw = await msg.getOnlineFileMsgs(peer);
+        if (session() !== s) fail('NOT_READY', 'QQNT session changed during online-file lookup');
+        const messages = describe(raw);
+        return { user_id: userId || 0, group_id: groupId || 0, count: messages.length, messages };
+      }
+
+      if (op === 'online_file.send') {
+        // 实测（2026-12-03）：`Msg.sendMsg('0', peer, [{elementType:23,…}])` 在这台客户端上
+        // **会把注入会话打挂**——动作等到超时，紧接着的调用报 `[WinError 10054] 远程主机强迫
+        // 关闭了一个现有的连接`，运行时随后报 `no running pipe session is serving account
+        // 3905548034`（QQ 进程本身没退）。也就是说这个同步调用阻塞了注入侧的事件循环，
+        // pipe 的服务线程跟着停摆。
+        //
+        // NapCat 的注释写着 wrapper 的 sendMsg "根本不返回（会卡死）"，它是靠不等待返回值 +
+        // 轮询 getOnlineFileMsgs 工作的；我们这里是同一个 JS 线程，阻塞就等于整体停摆。
+        // 所以默认拒绝，只在调用方显式 `force: true` 时才真的发——留给以后验证，
+        // 不让一条普通调用顺手把会话打死。
+        if (p.force !== true) {
+          fail('UNSUPPORTED',
+            'send_online_file 在本客户端会把注入会话打挂（实测：动作超时 + pipe 连接被重置 + '
+            + '会话不再服务）。确认要试请显式传 force=true');
+        }
+        const sourcePath = text(p.file_path ?? p.path ?? p.file, 'file_path');
+        const fileName = text(p.file_name ?? p.name ?? '') || basenameOf(sourcePath);
+        if (!fileName) invalid('file_name is required when file_path has no basename');
+        let size = 0;
+        try {
+          size = require('fs').statSync(sourcePath).size;
+        } catch (error) {
+          fail('INVALID', `file_path is not readable from the client process: ${String(
+            (error && error.message) || error).slice(0, 160)}`);
+        }
+        if (!size) invalid('file is empty; QQ rejects zero-byte online files');
+        const element = [{
+          elementType: 23, // ONLINE_FILE
+          elementId: '',
+          fileElement: { fileName, filePath: sourcePath, fileSize: String(size) },
+        }];
+        // wrapper 的 sendMsg 不返回（NapCat 的注释写着"根本不返回"），所以这里不等它，
+        // 失败留给后面的轮询去暴露：确认不到就如实说"已交给 QQ，但没在 10s 内出现在在线文件列表里"。
+        try {
+          msg.sendMsg('0', peer, element, new Map());
+        } catch (error) {
+          fail('SERVICE_ERROR', String((error && error.message) || error));
+        }
+        // 群聊没有可轮询的列表：发出去之后只能等消息流确认（elementType 23 的 onlinefile 段）。
+        // 私聊仍按 NapCat 的方式轮询 getOnlineFileMsgs，但次数压到动作预算之内
+        // （之前 10×1s 超过了 dispatcher 的超时，明明发成功却报 timed out）。
+        const attempts = groupId === null ? 4 : 1;
+        const interval = groupId === null ? 800 : 1200;
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
+          await new Promise(resolve => setTimeout(resolve, interval));
+          if (session() !== s) fail('NOT_READY', 'QQNT session changed during online-file send');
+          if (groupId !== null) break;
+          const messages = describe(await msg.getOnlineFileMsgs(peer));
+          const matched = messages.find(item => item.elements.some(el => el.file_name === fileName));
+          if (matched) {
+            return {
+              user_id: userId || 0,
+              group_id: groupId || 0,
+              message_id: matched.message_id,
+              file_name: fileName,
+              file_size: size,
+              sent: true,
+              confirmed: true,
+            };
+          }
+        }
+        return {
+          user_id: userId || 0,
+          group_id: groupId || 0,
+          file_name: fileName,
+          file_size: size,
+          sent: true,
+          confirmed: false,
+          note: groupId !== null
+            ? '群在线文件不受支持：元素已发出，但 QQ 在群里留下 busiId=9 的灰条'
+              + '“发送异常，点击继续发送”（实测 2026-12-03）；私聊可用，群聊请改用群文件'
+            : 'QQ 收到了发送请求，但短时间内没有在在线文件列表里出现同名元素；'
+              + '对端可能未在线，或该会话不支持在线文件',
+        };
+      }
+
+      // 2026-12-03 事故之后：除 list 之外的内核调用都要求显式 force。
+      // `sendMsg` 已经把 QQ 打崩过一次（错误模块 qsick_pipe.dll），
+      // 接收/拒收/取消虽然调用的是别的内核方法，但在实机验证之前不走同一条老路。
+      if (p.force !== true) {
+        fail('UNSUPPORTED',
+          op + ' 需要在实机验证前显式传 force=true（2026-12-03 的 send_online_file 曾把 QQ 打崩，'
+          + '同族内核调用暂不默认执行）');
+      }
+      const messageId = String(text(p.msg_id ?? p.message_id, 'msg_id'));
+      if (op === 'online_file.cancel') {
+        // cancel 只认 msg_id；NapCat 用的也是 cancelSendMsg(peer, msgId)。
+        await msg.cancelSendMsg(peer, messageId);
+        if (session() !== s) fail('NOT_READY', 'QQNT session changed during online-file cancel');
+        return { user_id: userId || 0, group_id: groupId || 0, message_id: messageId, cancelled: true };
+      }
+      const elementId = text(p.element_id, 'element_id');
+      const body = {
+        msgId: messageId,
+        peerUid,
+        chatType: 1,
+        elementId,
+        downloadType: 1,
+        downSourceType: 1,
+      };
+      if (op === 'online_file.receive') {
+        const raw = await msg.getRichMediaElement(body);
+        if (session() !== s) fail('NOT_READY', 'QQNT session changed during online-file receive');
+        return {
+          user_id: userId,
+          message_id: messageId,
+          element_id: elementId,
+          accepted: true,
+          path: object(raw) ? (text(String((object(raw) && raw.filePath) ?? ''), 'filePath')) : '',
+        };
+      }
+      if (op === 'online_file.refuse') {
+        await msg.refuseGetRichMediaElement(body);
+        if (session() !== s) fail('NOT_READY', 'QQNT session changed during online-file refuse');
+        return { user_id: userId || 0, group_id: groupId || 0, message_id: messageId, element_id: elementId, refused: true };
+      }
     }
     if (op === 'friend.like') {
       const userId = id(p.user_id, 'user_id');

@@ -24,6 +24,23 @@ from . import codec
 #: Milky 的事件信封字段名。v11 用 `self_id`，Milky 用 `self_id`；时间两边都是 `time`（秒）。
 _ENVELOPE_KEYS = ("event_type", "time", "self_id")
 
+#: 没有对应 Milky 事件时怎么转发（用户 2026-12-03 的要求：不要直接丢掉）。
+#:
+#: ``"extension"`` —— 包成 ``event_type = "qsick_extension"`` 的扩展事件，字段见
+#: ``_extension_event()``。不伪造聊天消息，客户端不认识时按未知类型忽略即可。
+#: ``"message"`` —— 包成一条 ``message_receive``，里面只有一个 ``qsick_extension`` 段
+#: （用户说的"按消息型转发 / 标记拓展段"）。会进入消息流，谨慎使用。
+#: ``"off"`` —— 旧行为，直接丢弃。留作回退。
+UNMAPPED_FORWARD = "extension"
+
+#: 扩展事件的 `event_type`。Milky 的 21 个判别值里没有它，所以客户端按未知类型忽略，
+#: 但事件本身没有丢：来源和原载荷都在。
+EXTENSION_EVENT = "qsick_extension"
+
+#: 扩展段的段名（只在 ``UNMAPPED_FORWARD == "message"`` 时用到）。
+EXTENSION_SEGMENT = "qsick_extension"
+
+
 
 def _envelope(event_type: str, event: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -67,6 +84,92 @@ def _to_parts(message: list[Any]) -> list[dict[str, Any]]:
     return v11codec.segments_to_parts(message)
 
 
+# --------------------------------------------------------------- 未建模事件的转发
+
+
+def _source_of(event: dict[str, Any]) -> str:
+    """`notice.group_card` 这样的来源串：post_type + 判别字段。"""
+    parts = [str(event.get("post_type") or "event")]
+    for key in ("notice_type", "message_type", "request_type", "sub_type"):
+        value = event.get(key)
+        if value not in (None, ""):
+            parts.append(str(value))
+    return ".".join(parts)
+
+
+def _readable(event: dict[str, Any]) -> str:
+    """给日志/人看的一行摘要。取不到具体字段时退回紧凑 JSON。"""
+    notice = str(event.get("notice_type") or "")
+    sub = str(event.get("sub_type") or "")
+    if notice == "group_card":
+        return (f"群名片变更：群 {event.get('group_id')} 成员 {event.get('user_id')} "
+                f"{event.get('card_old')!r} -> {event.get('card_new')!r}")
+    if notice == "notify" and sub == "profile_like":
+        return (f"资料点赞：{event.get('operator_nick') or event.get('operator_id')} "
+                f"赞了 {event.get('times', 1)} 次")
+    if notice == "notify" and sub == "gray_tip":
+        return f"灰条：{event.get('content') or event.get('raw_info') or ''}"
+    if notice == "notify" and sub == "input_status":
+        return f"输入状态：{event.get('status_text') or event.get('event_type')}"
+    if notice == "friend_add":
+        return f"好友添加：{event.get('user_id')}"
+    if notice == "group_title":
+        return (f"群头衔变更：群 {event.get('group_id')} 成员 {event.get('user_id')} "
+                f"{event.get('title')!r}")
+    try:
+        return json.dumps(event, ensure_ascii=False)[:240]
+    except (TypeError, ValueError):
+        return str(event)[:240]
+
+
+def _extension_event(event: dict[str, Any], source: str) -> dict[str, Any]:
+    out = _envelope(EXTENSION_EVENT, event)
+    out["data"] = {
+        "source": source,
+        "text": _readable(event),
+        "event": event,
+    }
+    return out
+
+
+def _extension_message(event: dict[str, Any], source: str) -> dict[str, Any]:
+    """消息型转发：一条 `message_receive`，内容只有一个标记过的扩展段。
+
+    场景与对端都从事件里能拿到的东西推：有 group_id 就是群，否则按私聊（user_id）。
+    拿不到的字段留空/0，不编造。
+    """
+    group_id = event.get("group_id")
+    user_id = event.get("user_id") or event.get("operator_id")
+    if group_id not in (None, "", 0):
+        scene, peer_id = "group", group_id
+    else:
+        scene, peer_id = "friend", user_id
+    out = _envelope("message_receive", event)
+    out["data"] = {
+        "message_scene": scene,
+        "peer_id": _uin_or_zero(peer_id),
+        "message_seq": 0,
+        "sender_id": _uin_or_zero(event.get("operator_id") or event.get("user_id")),
+        "time": int(event.get("time") or 0),
+        "segments": [{
+            "type": EXTENSION_SEGMENT,
+            "data": {"source": source, "text": _readable(event), "event": event},
+        }],
+        "message_id": 0,
+    }
+    return out
+
+
+def _unmapped(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Unknown-to-Milky 的事件：按配置转发，实在不要就返回 None。"""
+    if UNMAPPED_FORWARD == "off":
+        return None
+    source = _source_of(event)
+    if UNMAPPED_FORWARD == "message":
+        return _extension_message(event, source)
+    return _extension_event(event, source)
+
+
 def convert(event: dict[str, Any]) -> dict[str, Any] | None:
     """一个内部事件 -> 一个 Milky 事件；表达不了时返回 ``None``（调用方跳过这条连接）。"""
     kind = str(event.get("post_type") or "")
@@ -74,13 +177,17 @@ def convert(event: dict[str, Any]) -> dict[str, Any] | None:
     if kind in ("message", "message_sent"):
         return _message(event)
     if kind == "notice":
-        return _notice(event)
+        # 已知事件按规范转；规范里没有的交给 `_unmapped` 转发而不是丢掉
+        # （用户 2026-12-03 的要求：OneBot 实现了的事件不允许静默消失）。
+        return _notice(event) or _unmapped(event)
     if kind == "request":
-        return _request(event)
+        return _request(event) or _unmapped(event)
     if kind == "meta_event":
+        # 元事件（心跳/生命周期）是连接层的，不转发成扩展事件：心跳每 15 秒一条，
+        # 把它们伪装成业务事件只会淹掉真正的事件。
         return _meta(event)
-    # 未知 post_type：v11 里就到这里为止了，转不出 Milky 的形状。
-    return None
+    # 其它 post_type（例如 v11 之外的内部类型）同样不丢。
+    return _unmapped(event)
 
 
 def friend_file_upload(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -232,6 +339,19 @@ def _notice(event: dict[str, Any]) -> dict[str, Any] | None:
             "sender_id": _uin_or_zero(event.get("sender_id") or event.get("user_id")),
             "operator_id": _uin_or_zero(event.get("operator_id")),
             "display_suffix": str(event.get("display_suffix") or ""),
+        }
+        return out
+
+    if notice_type == "bot_offline":
+        # Milky 规范里这个事件是定义过的（data.reason = disconnect / heartbeat），
+        # 此前 `_notice` 没有映射它，于是被当成"表达不了"丢掉。
+        # 我们这条来自被踢下线的内核回调，语义最接近 disconnect；tips 另放扩展字段，
+        # 不改 reason 的取值域。
+        out = _envelope("bot_offline", event)
+        out["data"] = {
+            "reason": "disconnect",
+            "tag": str(event.get("tag") or ""),
+            "message": str(event.get("message") or ""),
         }
         return out
 

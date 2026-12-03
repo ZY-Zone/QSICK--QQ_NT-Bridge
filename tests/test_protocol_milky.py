@@ -256,10 +256,21 @@ class TestEvents:
         })
         assert event["event_type"] == "message_recall"
 
-    def test_a_disallowed_event_raises_rather_than_returning_half_an_event(self, milky):
-        """分流点靠异常来决定"跳过这条连接"，返回半个事件会让对端收到坏数据。"""
-        with pytest.raises(Exception):
-            milky.encode_event({"post_type": "notice", "notice_type": "group_card"})
+    def test_a_notice_milky_cannot_model_is_forwarded_as_an_extension(self, milky):
+        """2026-12-03 起不再丢弃：OneBot 有、Milky 没规定的事件按 `qsick_extension` 转发。
+
+        旧契约是"转不出来就抛异常，让分流点跳过这条连接"。用户明确要求这类事件不要静默
+        消失（"按消息型转发，或者也可以标记拓展段转发"），所以默认包成扩展事件；
+        真正还会跳过的只剩元事件（心跳）与 `UNMAPPED_FORWARD="off"`。
+        """
+        event = milky.encode_event({
+            "post_type": "notice", "notice_type": "group_card",
+            "time": 1, "self_id": "1", "group_id": 7, "user_id": 8,
+            "card_old": "a", "card_new": "b",
+        })
+        assert event["event_type"] == "qsick_extension"
+        assert event["data"]["source"] == "notice.group_card"
+        assert event["data"]["event"]["card_new"] == "b"
 
     def test_a_heartbeat_with_online_status_is_not_an_event(self, milky):
         with pytest.raises(Exception):

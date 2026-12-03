@@ -5,21 +5,50 @@
 仍需要在原生 payload 中补上 QQ 侧实现。
 
 - 核心层已支持的动作：**83**
-- 尚待 QQ 侧联调的 payload 适配器：**132**
+- 尚待 QQ 侧联调的 payload 适配器：**127**
 
 口径（2026-12-01，`actions.json` 共 248 条，按动作计）：
 
 | `wire` | 条数 | 说明 |
 | --- | ---: | --- |
 | `core` | 83 | 内核直接完成，永不到达载荷 |
-| `pending` | 132 | 已注册适配器，等 QQ 侧实现 |
+| `pending` | 127 | 已注册适配器，等 QQ 侧实现 |
 | 无 | 30 | QQ 空间系列，经 `service_call` 组合 |
-| `payload` | 3 | 已绑定 op：`service_methods`、`service_call`、`get_group_notices` |
+| `payload` | 8 | 已绑定 op：`service_methods`、`service_call`、`get_group_notices`，以及 2026-12-03 接通的 5 个在线文件操作（`online_file.*`） |
 
-下面「待实现操作」表是 165 行 = **132 条 `pending` + 30 条不绑定单一 op 的动作**
-（QQ 空间系列，走 `service_call`）+ **3 条已绑定 op**。后两类在动作层不经过
+下面「待实现操作」表是 160 行 = **127 条 `pending` + 30 条不绑定单一 op 的动作**
+（QQ 空间系列，走 `service_call`）+ **8 条已绑定 op**。后两类在动作层不经过
 "一个动作一个 op"的路径，但载荷侧仍要这些操作存在。逐条归属以 `actions.json` 的
 `wire` 字段为准，不要用行数反推。
+
+## 已绑定 op 的在线文件操作（2026-12-03）
+
+> **在线文件接口已被 QQNT 弃用（2026-12-03 实测）：任何问题都有可能出现，随时可能失效。**
+> 私聊的 send/list/cancel 仍可用；群聊发送会被 QQ 自己判为“发送异常”；收/拒未实机验证。
+
+五个 `online_file.*` 操作已落到载荷（NapCat 的动作名作为别名映射到它们）：
+
+| 动作 | op | 原生调用 |
+| --- | --- | --- |
+| `get_online_file_msg` | `online_file.list` | `Msg.getOnlineFileMsgs(peer)` |
+| `send_online_file` | `online_file.send` | `Msg.sendMsg('0', peer, [elementType 23], Map)` + 轮询确认 |
+| `receive_online_file` | `online_file.receive` | `Msg.getRichMediaElement({msgId, peerUid, chatType:1, elementId, …})` |
+| `refuse_online_file` | `online_file.refuse` | `Msg.refuseGetRichMediaElement(同一形状)` |
+| `cancel_online_file` | `online_file.cancel` | `Msg.cancelSendMsg(peer, msgId)` |
+
+全部只支持**私聊**（NapCat 的五个 schema 里只有 `user_id`），peer 用 `u_…` 的 uid 而不是号码。
+`send` 的确认方式是每 1 秒轮询 `getOnlineFileMsgs`（最多 10 次），与 NapCat 一致——
+wrapper 的 `sendMsg` 没有返回值，不能靠它的返回判断成败。
+
+**2026-12-03 事故与结论**：`send_online_file` 首次实机时把 QQ 打崩了——动作超时、后续调用报
+`[WinError 10054]`、运行时报 `no running pipe session is serving account …`，QQ 的崩溃对话框
+把错误模块指到 `qsick_pipe.dll`。二分（`QSICK_PACKET_HOOK=0` 启动）显示关掉**发包钩子**后
+同一调用 1.2 秒成功，因此问题在 `packet_hook.cpp` 的录帧路径，不在 `sendMsg`。
+处置：给 `WriteFrame`（worker 线程，此前没有 SEH）与生产者各加一层 SEH，`kMaxBody` 从 1 MB
+降到 256 KB。之后钩子开着复测通过：`send` 1.2s `confirmed:true`、`list` 1 条、`cancel` 清空、
+会话全程在线，`packet-hook.log` 里没有任何异常记录——所以更可能是 256 KB 上限把那个超大帧挡掉，
+而不是 SEH 接住了它；精确归因需要崩溃 dump（本机没有留下）。
+`receive`/`refuse` 仍需调用方显式传 `force: true`，等对端真发一次在线文件再验。
 
 ## 待实现操作
 
@@ -130,19 +159,14 @@
 | group_album | `set_group_album_media_like` | — |
 | group_album | `upload_image_to_qun_album` | — |
 | group_album | `upload_video_to_qun_album` | — |
-| group_file | `cancel_online_file` | — |
 | group_file | `delete_group_file` | — |
 | group_file | `delete_group_file_folder` | — |
 | group_file | `download_file` | — |
 | group_file | `download_fileset` | — |
 | group_file | `get_group_file_system_info` | — |
-| group_file | `get_online_file_msg` | — |
 | group_file | `move_group_file` | — |
-| group_file | `receive_online_file` | — |
-| group_file | `refuse_online_file` | — |
 | group_file | `rename_group_file` | — |
 | group_file | `rename_group_file_folder` | — |
-| group_file | `send_online_file` | — |
 | group_file | `send_online_folder` | — |
 | group_file | `trans_group_file` | — |
 | group_file | `upload_group_file` | — |
