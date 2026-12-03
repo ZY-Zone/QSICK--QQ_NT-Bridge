@@ -98,3 +98,25 @@ async def test_action_crash_becomes_1500(runtime, monkeypatch):
     result = await runtime.invoke("get_status", {})
     assert result["status"] == "failed"
     assert result["retcode"] == models.INTERNAL
+
+
+def test_the_cross_implementation_aliases_resolve():
+    """NapCat / SnowLuma 用的别名：同一能力、不同名字，都该能调通。
+
+    这四条不是猜的——是拿两边注册表对出来的：
+      * `send_group_sign`      NC 与 SL 同时接受两个名字（我们选了 `set_group_sign`）
+      * `set_custom_face_desc` 只有 NC 用；SL 也叫 `modify_custom_face`
+      * `get_ptt_text` / `get_record_text`  SL 一个动作三个名字，主名是 `fetch_ptt_text`
+    """
+    from qsick.onebot.actions.loader import build_registry
+
+    registry = build_registry()
+    for alias, target in {
+        "send_group_sign": "set_group_sign",
+        "set_custom_face_desc": "modify_custom_face",
+        "get_ptt_text": "fetch_ptt_text",
+        "get_record_text": "fetch_ptt_text",
+    }.items():
+        spec = registry.get(alias)
+        assert spec is not None, alias
+        assert spec.name == target, f"{alias} -> {spec.name}"

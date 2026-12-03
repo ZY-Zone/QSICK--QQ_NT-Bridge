@@ -45,6 +45,13 @@ class EventMapper:
         #: Set by the runtime; `login` above answers for the runtime as a whole and is only the
         #: fallback when this is absent.
         self.account_status: Any = None
+        #: 成员事实缓存：`(account|group|uin) -> {sex, age, level, title}`。
+        #:
+        #: OneBot 的 `sender` 除 user_id/nickname/card/role 外还有 sex/age/level/title，而消息
+        #: 事件本身**不带**这四项（原生消息里只有名片与昵称）。它们只出现在群成员列表/成员详情里，
+        #: 所以由运行时的成员缓存提供：查得到就补上，查不到就不写——不编一个默认值出来。
+        #: 设置者：`Runtime`（见 `note_members`）。
+        self.member_facts: Any = None
 
     async def map(self, event: PacketEvent) -> list[dict[str, Any]]:
         cmd = event.cmd
@@ -163,6 +170,18 @@ class EventMapper:
             if message.chat_name:
                 out["group_name"] = message.chat_name
             out["anonymous"] = None
+            # sender 的 sex/age/level/title 不在消息里，只能来自成员缓存；有就补，没有就不写。
+            facts = None
+            if self.member_facts is not None:
+                try:
+                    facts = self.member_facts(message.account, message.chat_id, message.sender_uin)
+                except Exception:  # noqa: BLE001 - 缓存读不出来不该挡住整条事件
+                    facts = None
+            if facts:
+                for key in ("sex", "age", "level", "title"):
+                    value = facts.get(key)
+                    if value not in (None, "", 0):
+                        out["sender"][key] = value
         else:
             out["target_id"] = message.chat_id
         return out

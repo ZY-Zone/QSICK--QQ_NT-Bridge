@@ -299,3 +299,50 @@ async def test_the_action_sends_only_the_account_by_default():
     ctx = Ctx({"notifies": []})
     await GetGroupNoticesAction().run(ctx)
     assert set(ctx.seen[0][1]) == {"account"}
+
+
+# ------------------------------------------------------- the composite flag round trip
+
+
+async def test_the_composite_flag_is_resolved_through_the_notice_list():
+    """事件里发的是 `group:<群号>:<uid>`；审批前要换成内核的 seq（顺带拿到 doubt 桶）。"""
+    # `doubt` 是**每一行**的字段（载荷按来源桶逐行写入），不是响应的顶层字段。
+    ctx = Ctx({"notifies": [{
+        "flag": "7786745039323557773", "type": 7, "status": 0, "doubt": True,
+        "group_id": ACCOUNTS.group, "user_id_uid": "u_applicant",
+    }]})
+    result = await SetGroupAddRequestAction().run(
+        ctx, flag="group:%s:u_applicant" % ACCOUNTS.group_text, approve=True)
+    ops = [op for op, _ in ctx.seen]
+    assert ops == ["group.notices", "group.request.operate"]
+    payload = ctx.seen[1][1]
+    assert payload["seq"] == "7786745039323557773"
+    # 桶来自列表本身：`operateSysNotify(doubt, ...)` 要在同一条列表里找这条通知。
+    assert payload["doubt"] is True
+    assert result["flag"] == "7786745039323557773"
+
+
+async def test_a_composite_flag_with_no_matching_notification_fails_loudly():
+    ctx = Ctx({"notifies": []})
+    with pytest.raises(ActionError) as caught:
+        await SetGroupAddRequestAction().run(ctx, flag="group:7:u_nobody", approve=True)
+    assert "no pending group notification" in str(caught.value)
+    # 不去猜一个 seq 出来：审批一条不存在的申请会失败，而失败的原因会指向错误的地方。
+    assert [op for op, _ in ctx.seen] == ["group.notices"]
+
+
+async def test_a_malformed_composite_flag_is_refused():
+    ctx = Ctx({"notifies": []})
+    with pytest.raises(ActionError):
+        await SetGroupAddRequestAction().run(ctx, flag="group:7", approve=True)
+    assert ctx.seen == []
+
+
+async def test_the_pending_row_wins_when_history_also_matches():
+    """同一申请人既有历史行又有待处理行时，取待处理那条（`status` 非空的是历史）。"""
+    ctx = Ctx({"notifies": [
+        {"flag": "old", "status": 1, "group_id": ACCOUNTS.group, "user_id_uid": "u_a"},
+        {"flag": "new", "status": 0, "group_id": ACCOUNTS.group, "user_id_uid": "u_a"},
+    ]})
+    await SetGroupAddRequestAction().run(ctx, flag="group:%s:u_a" % ACCOUNTS.group_text, approve=True)
+    assert ctx.seen[1][1]["seq"] == "new"

@@ -21,10 +21,10 @@ QQ 的**另一条**推送路径。灰条走的是"收到一条消息"，包推�
 
 ## 当前状态
 
-**解码器已完整、已测；还没有接线。** 喂它一个帧就能得到事件，但把帧拿进来需要 QQ 侧的一个
-包钩子，那条路（`native/qsick-payload`）今天还是脚手架。见 `docs/headless-events.md`。
-
-33/34/44/84/85/87 已用 QQ 9.9.33-52230 的实抓帧核对（2026-11-24，23:37:30–23:42:14，39 帧）。
+**解码与接线都已就绪。** 帧从 `qsick_pipe` 送进来，`runtime.feed_packet` 用
+`PushEventMapper` 转成事件后走 `_publish`（与灰条通道同一个出口，所以两个协议看到的是同一份
+事件）。33/34/44/84/85/87 已用 QQ 9.9.33-52230 的实抓帧核对（2026-11-24，23:37:30–23:42:14，
+39 帧）。
 实抓改写了三处认知：
 
 * 34 的 `operatorInfo` **全部**是内嵌 protobuf（包括 131 他人被踢）；33 的是纯 uid 字符串；
@@ -790,9 +790,15 @@ class PushEventMapper:
             # number and reading it as one points at nobody, which is worse than saying nothing.
             "user_id_uid": uid,
             "comment": comment,
-            # OneBot 的 `flag` 是审批时必须回传的不透明字符串。它不在这帧里 —— 它是
+            # OneBot 的 `flag` 是审批时必须原样回传的不透明字符串。它不在这帧里 —— 它是
             # `GroupNotify.seq`，只出现在内核的通知列表里（见 `get_group_notices`）。
-            # 没有就不写，比编一个安全。
+            #
+            # 但"没有 flag"会让消费者收到一条**无法审批**的请求：它得先按群号去列表里翻一遍
+            # 才能拿到 seq。所以这里发一个**自描述**的复合 flag，客户端原样回传，
+            # `set_group_add_request` 认得出它、替它去列表里换成真 seq。
+            # OneBot 对 `flag` 的约定本来就是"不透明、原样回传"，NapCat 塞的也是它自己的
+            # 字符串，所以这是合法的扩展，而不是伪造了一个 seq。
+            "flag": f"group:{group_id}:{uid}" if uid else "",
         })
         if initiator:
             event["user_id"] = initiator
@@ -826,6 +832,9 @@ class PushEventMapper:
                 "user_id_uid": request.source_uid,
                 "comment": request.message,
                 "via": request.source,
+                # 与群请求同理：帧里没有 `reqTime`（内核用它在审批时定位申请），所以发一个
+                # 自描述的复合 flag，`set_friend_add_request` 会按 uid 去待处理列表里换真值。
+                "flag": f"friend:{request.source_uid}" if request.source_uid else "",
             })
             return event
         if frame.sub_type == SUB_FRIEND_RECALL:

@@ -129,3 +129,27 @@ async def test_a_filtered_approval_raises_friend_add_too():
     ctx = Ctx({"friendUid": "u_2", "friendUin": "3660169217"})
     await SetDoubtFriendsAddRequestAction().run(ctx, flag="u_2")
     assert [e["notice_type"] for e in ctx.runtime.published] == ["friend_add"]
+
+
+async def test_the_composite_flag_from_the_event_addresses_the_request_by_uid():
+    """`request/friend` 事件里发的是 `friend:<uid>`；审批时按 uid 让载荷去列表里匹配。
+
+    帧里没有 `reqTime`（内核的 flag），所以事件只能给 uid。载荷的 `friend.approve` 本来就认
+    `friendUid`，这条路径因此不需要额外查询。
+    """
+    ctx = Ctx({"friendUid": "u_mU9tDR38T6lPzQYaUCR8Aw"})
+    await SetFriendAddRequestAction().run(ctx, flag="friend:u_mU9tDR38T6lPzQYaUCR8Aw", approve=True)
+    op, params = ctx.calls[0]
+    assert op == "friend.approve"
+    assert {k: v for k, v in params.items() if k != "account"} == {
+        "approve": True, "user_id_uid": "u_mU9tDR38T6lPzQYaUCR8Aw"}
+
+
+async def test_an_explicit_identifier_beats_the_composite_flag():
+    ctx = Ctx({})
+    await SetFriendAddRequestAction().run(
+        ctx, flag="friend:u_from_event", user_id_uid="u_from_caller", approve=True)
+    params = ctx.calls[0][1]
+    assert params["user_id_uid"] == "u_from_caller"
+    # 复合 flag 已经解成 uid 了，不能再把原始字符串当 reqTime 传下去。
+    assert "flag" not in params

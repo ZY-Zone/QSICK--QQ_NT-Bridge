@@ -286,6 +286,13 @@ const REQUIREMENTS = Object.freeze({
   'group.shut_list': ['Group', 'getGroupShutUpMemberList', 'addKernelGroupListener', 'removeKernelGroupListener'],
   'user.status': ['Profile', 'getCoreAndBaseInfo'],
   'fetch_custom_face': ['Msg', 'fetchFavEmojiList'],
+  // 这三个 op 曾经只在 Python 侧声明为 implemented，载荷里连白名单都没进——请求会被
+  // 「Unsupported operation」挡在分发之前。白名单是 op 的准入条件，必须一起加。
+  'modify_custom_face': ['Msg', 'modifyFavEmojiDesc'],
+  'fetch_ptt_text': ['Msg', 'getMsgsByMsgId', 'translatePtt2Text'],
+  // 群打卡只走 OIDB 0xEB7_1，不需要内核方法；列 `Msg` 只为让能力上报有东西可查
+  // （`capabilities()` 会对每一项做一次 service 探测）。
+  'set_group_sign': ['Msg'],
   'friend.like': ['ProfileLike', 'setBuddyProfileLike'],
   'cache.clean': ['StorageClean', 'clearCacheDataByKeys'],
   'forward.get': ['Msg', 'getMultiMsg'],
@@ -1196,6 +1203,107 @@ function createActionDispatcher(options = {}) {
       const out = normalizeUser(r.detail.simpleInfo, r.detail.uid);
       if (String(out.uin) !== uin) badResult('Profile core UIN mismatch');
       return out;
+    }
+    if (op === 'modify_custom_face') {
+      // 改一条收藏表情的描述。NapCat 的 `set_custom_face_desc` 就是这个：
+      // `MsgApi.modifyFavEmojiDesc([{emojiId, resId, md5, desc}])`。
+      //
+      // 这个 op 之前根本不存在——动作在 Python 侧声明为 implemented，载荷却回
+      // `Unsupported operation: modify_custom_face`。四个参数都是定位那条表情必需的：
+      // `emojiId` 在列表里的位置、`resId`/`md5` 是它在服务端的标识。
+      const svc = service(s, 'Msg', ['modifyFavEmojiDesc']);
+      const emojiId = integer(p.emoji_id, 'emoji_id', 0, 0x7fffffff);
+      const resId = text(p.res_id === undefined ? '' : String(p.res_id), 'res_id', false);
+      const md5 = text(p.md5 === undefined ? '' : String(p.md5), 'md5', false);
+      if (!/^[0-9a-fA-F]{32}$/.test(md5)) invalid('md5 must be 32 hexadecimal digits');
+      // 统一小写再送下去：原生不区分大小写，但两处写法不一致会让日志对不上。
+      const normalizedMd5 = md5.toLowerCase();
+      // 空描述合法（等于清空），但必须显式给：缺参时不要拿 '' 冒充"调用方想清空"。
+      if (p.desc === undefined) invalid('desc is required (an empty string clears it)');
+      const desc = text(String(p.desc), 'desc', true);
+      await svc.modifyFavEmojiDesc([{ emojiId, resId, md5: normalizedMd5, desc }]);
+      return { emoji_id: emojiId, res_id: resId, md5: normalizedMd5, desc };
+    }
+    if (op === 'fetch_ptt_text') {
+      // 语音转文字。与 NapCat 的 `fetch_ptt_text` 同一套三步：
+      //
+      //   1. 用 messageRefs 找到那条消息的 peer（native 的 getMsgsByMsgId 要 peer）；
+      //   2. `translatePtt2Text(msgId, peer, pttElement)` 让客户端去要转写结果；
+      //   3. **重读**消息，从 `pttElement.text` 取结果——第 2 步只返回调用结果，不带文本。
+      //
+      // 结果不在这里猜：转写失败或没开启时服务端不给文本，就报 NOT_FOUND，不返回空串冒充。
+      const msgId = String(id(p.message_id, 'message_id', true));
+      const ref = options.messageRefs instanceof Map ? options.messageRefs.get(msgId) : undefined;
+      if (!ref) {
+        fail('NOT_FOUND', '语音转文字需要先见过这条消息（消息引用不在本会话里）', { message_id: msgId });
+      }
+      if (!object(ref.peer) || ![1, 2].includes(ref.peer.chatType)) badResult('Invalid native message reference');
+      const peer = {
+        chatType: ref.peer.chatType,
+        peerUid: ref.peer.chatType === 2 ? id(ref.peer.peerUid, 'peerUid') : uid(ref.peer.peerUid),
+        guildId: ref.peer.guildId ?? '',
+      };
+      const svcRead = service(s, 'Msg', ['getMsgsByMsgId']);
+      const first = resultCode(await svcRead.getMsgsByMsgId(peer, [String(ref.msgId ?? msgId)]));
+      const before = Array.isArray(first && first.msgList) ? first.msgList[0] : null;
+      if (!before) fail('NOT_FOUND', '消息不存在或已被撤回', { message_id: msgId });
+      const ptt = (Array.isArray(before.elements) ? before.elements : [])
+        .find(element => element && Number(element.elementType) === 4);
+      if (!ptt) fail('NOT_FOUND', '这条消息里没有语音', { message_id: msgId });
+      // 已经有转写结果就不用再问一次（客户端会缓存，但省一次往返）。
+      const cached = ptt.pttElement && typeof ptt.pttElement.text === 'string' ? ptt.pttElement.text : '';
+      if (!cached) {
+        const svcTranslate = service(s, 'Msg', ['translatePtt2Text']);
+        resultCode(await svcTranslate.translatePtt2Text(String(ref.msgId ?? msgId), peer, ptt));
+        if (session() !== s) fail('NOT_READY', 'QQNT session changed while translating the voice message');
+      }
+      const second = resultCode(await svcRead.getMsgsByMsgId(peer, [String(ref.msgId ?? msgId)]));
+      const after = Array.isArray(second && second.msgList) ? second.msgList[0] : null;
+      const translated = (Array.isArray(after && after.elements) ? after.elements : [])
+        .map(element => (element && element.pttElement && element.pttElement.text) || '')
+        .find(Boolean) || cached;
+      if (!translated) {
+        fail('NOT_FOUND', '语音转文字没有结果（可能未开启该功能，或转写还在进行）', { message_id: msgId });
+      }
+      return { message_id: msgId, text: String(translated) };
+    }
+    if (op === 'set_group_sign') {
+      // 群打卡。客户端没有对应内核方法，只能走 OIDB：0xEB7_1。
+      //
+      // 布局来自 NapCat（`packet/transformer/action/GroupSign.ts` 与 `Oidb.0xEB7`）：
+      //
+      //     1 uin(string)   2 groupUin(string)   3 version("9.0.90")
+      //
+      // `OidbBase.build(0xEB7, 1, body, false, false)` —— 第四个参数是 isUid，落成 isReserved=0，
+      // 与 0x8FC_2 一样：这个字段写 1 服务端会拒包。
+      const groupId = id(p.group_id, 'group_id');
+      const selfUin = String(options.getIdentity().uin || '');
+      if (!/^[1-9]\d*$/.test(selfUin)) fail('NOT_READY', '本号 UIN 未知，无法打卡');
+      let oidb;
+      try {
+        oidb = typeof options.loadModule === 'function'
+          ? options.loadModule('headless_oidb.cjs')
+          : require('./headless_oidb.cjs');
+      } catch (error) {
+        fail('UNSUPPORTED', `OIDB module unavailable: ${String((error && error.message) || error).slice(0, 160)}`);
+      }
+      // 注意外面还包一层：proto 是 `OidbSvcTrpcTcp0XEB7 = { body: ProtoField(2, …) }`，
+      // 真正的 `{1 uin, 2 groupUin, 3 version}` 在 **field 2** 里面。第一次按顶层字段写，
+      // 服务端回 `result=100001`（命令/报文不被接受）——不是权限问题，是报文形状不对。
+      const inner = new oidb.ProtoWriter()
+        .bytes(1, Buffer.from(selfUin, 'utf8'))
+        .bytes(2, Buffer.from(String(groupId), 'utf8'))
+        .bytes(3, Buffer.from('9.0.90', 'utf8'))
+        .toBuffer();
+      const body = new oidb.ProtoWriter().bytes(2, inner).toBuffer();
+      try {
+        await sendOidbThrough(s, 0xEB7, 1, body,
+          p.timeout_ms === undefined ? 15000 : integer(p.timeout_ms, 'timeout_ms', 1000, 60000), 0);
+      } catch (error) {
+        fail('UPSTREAM', String((error && error.message) || error).slice(0, 300),
+          { command: 0xEB7, sub_command: 1, group_id: groupId });
+      }
+      return { group_id: Number(groupId), signed: true };
     }
     if (op === 'fetch_custom_face') {
       // 收藏表情列表：原生只有 `MsgService.fetchFavEmojiList(count)`，没有分页参数。

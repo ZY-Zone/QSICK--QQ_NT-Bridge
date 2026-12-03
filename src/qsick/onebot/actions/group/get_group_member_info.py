@@ -27,7 +27,16 @@ async def _handle(
     data = await call(
         ctx, "group.member", {"group_id": group_id, "user_id": user_id, "no_cache": no_cache}, "get group member"
     )
-    return member_json(group_id, data)
+    out = member_json(group_id, data)
+    # 与成员列表一样：这里见过之后，消息事件才能给这个成员补上 sex/age/level/title。
+    runtime = getattr(ctx, "runtime", None)
+    note = getattr(runtime, "note_members", None)
+    if note is not None:
+        try:
+            note(getattr(ctx, "account", ""), group_id, [out])
+        except Exception:  # noqa: BLE001
+            pass
+    return out
 
 
 class GetGroupMemberInfoAction(Action):

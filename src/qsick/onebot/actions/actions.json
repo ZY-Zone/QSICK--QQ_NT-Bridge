@@ -881,7 +881,13 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "message_id",
+          "kind": "int",
+          "required": true
+        }
+      ],
       "op": "fetch_ptt_text",
       "wire": "pending"
     },
@@ -2738,7 +2744,28 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "emoji_id",
+          "kind": "int",
+          "required": true
+        },
+        {
+          "name": "res_id",
+          "kind": "str",
+          "required": true
+        },
+        {
+          "name": "md5",
+          "kind": "str",
+          "required": true
+        },
+        {
+          "name": "desc",
+          "kind": "str",
+          "required": true
+        }
+      ],
       "op": "modify_custom_face",
       "wire": "pending"
     },
@@ -3976,7 +4003,13 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": true
+        }
+      ],
       "op": "set_group_sign",
       "wire": "pending"
     },
@@ -4993,6 +5026,10 @@
   "aliases": {
     "send_group_poke": "group_poke",
     "send_friend_poke": "friend_poke",
-    "get_group_member_list_no_cache": "get_group_member_list"
+    "get_group_member_list_no_cache": "get_group_member_list",
+    "send_group_sign": "set_group_sign",
+    "set_custom_face_desc": "modify_custom_face",
+    "get_ptt_text": "fetch_ptt_text",
+    "get_record_text": "fetch_ptt_text"
   }
 }

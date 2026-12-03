@@ -172,6 +172,8 @@ function createNoticeExtractor(options) {
       groupId,
       isGroup,
       seeded,
+      // 未知灰条要带消息号（下游可能据此撤回伪造的那条）；取自已归一化的载荷，比再猜一次原生键可靠。
+      messageId: mapped && mapped.message_id !== undefined ? String(mapped.message_id) : "",
       peerUid: String(raw.peerUid || ""),
       peerUin: digits(raw.peerUin),
       senderUid: String(raw.senderUid || ""),
@@ -204,9 +206,63 @@ function createNoticeExtractor(options) {
     const tip = element.grayTipElement;
     if (!tip || typeof tip !== "object") return;
     const sub = Number(tip.subElementType);
+    const before = found.length;
     if (sub === GRAY_SUBTYPE.GROUP && tip.groupElement) readGroupElement(tip.groupElement, context, found);
     else if (sub === GRAY_SUBTYPE.JSON && tip.jsonGrayTipElement) readJsonElement(tip.jsonGrayTipElement, context, found);
     else if (sub === GRAY_SUBTYPE.XML && tip.xmlElement) readXmlElement(tip.xmlElement, context, found);
+    // 只在"这个灰条我们**不认识**"时兜底。已知但解析失败的（缺 seq、跨群的精华链接、私聊
+    // busiId 出现在群里…）保持静默：那是我们看不懂的残缺提示，不是可疑的伪造提示，报出去只会
+    // 让下游把它们当成需要处理的信号。
+    if (found.length === before && sub === GRAY_SUBTYPE.JSON
+        && tip.jsonGrayTipElement && !isKnownTipShape(tip.jsonGrayTipElement)) {
+      reportUnknownTip(tip, context, found);
+    }
+  }
+
+  // 这个 JSON 灰条的形状是已知的吗（无论解析成功与否）。
+  //
+  // 三种已知形状：带已知 busiId、尾项是改头衔文案、首项带跳转链接（精华）。判断"形状"而不是
+  // "是否产出事件"是刻意的：解析失败与"没见过的形状"是两件事，只有后者值得上报。
+  function isKnownTipShape(body) {
+    const busi = String((body && body.busiId) || "");
+    if (busi === BUSI_POKE || busi === BUSI_FRIEND_ADD) return true;
+    const parsed = parseJson(body && body.jsonStr);
+    const items = parsed && Array.isArray(parsed.items) ? parsed.items : [];
+    const tail = items.length ? String((items[items.length - 1] || {}).txt || "") : "";
+    if (tail === TITLE_TAIL) return true;
+    if (items[0] && String(items[0].jp || "")) return true;
+    return false;
+  }
+
+  // 未知灰条：**只有发送者是真实用户时**才上报。
+  //
+  // 已知的类型（入群、禁言、改名、精华、戳一戳…）在上面已经翻译成具体事件，这里兜底剩下的。
+  // 为什么要求真实发送者：系统灰条的 sender 是 0，把它们全报出来只是噪声；而"某个普通用户发
+  // 了一条系统提示"恰恰值得下游看见——那是伪造灰条。NapCat 的 `OB11GroupGrayTipEvent` 就是
+  // 为这个目的存在的（它的注释写明"便于下游检测和处理伪造灰条攻击"），字段形状也照它。
+  function reportUnknownTip(tip, context, found) {
+    if (!context.isGroup) return;
+    const sender = context.senderUin;
+    if (!sender || sender === selfUin()) return;
+    const json = tip.jsonGrayTipElement;
+    const busiId = json && json.busiId !== undefined ? String(json.busiId) : "";
+    const content = json && typeof json.jsonStr === "string" ? json.jsonStr : "";
+    // 64 位消息号：超过 2^53 时按字符串给，免得消费者读到一个不存在的号码。
+    const rawId = context.messageId || "";
+    const numeric = Number(rawId);
+    const messageId = Number.isSafeInteger(numeric) && numeric > 0 ? numeric : rawId;
+    found.push({
+      cmd: "notice.notify",
+      payload: {
+        sub_type: "gray_tip",
+        group_id: context.groupId,
+        user_id: sender,
+        message_id: messageId,
+        busi_id: busiId,
+        content,
+        raw_info: { sub_element_type: Number(tip.subElementType), busi_id: busiId },
+      },
+    });
   }
 
   // ------------------------------------------------------------ plain-text tips

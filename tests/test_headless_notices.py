@@ -188,9 +188,15 @@ class TestPoke:
         out = _run(message(json_tip("1061", items)))
         assert out["notices"] == []
 
-    def test_an_unknown_business_id_is_ignored(self):
+    def test_an_unknown_business_id_is_not_read_as_a_poke(self):
+        """不认识的 busiId 不能被当成戳一戳；它只作为 gray_tip 原样透出。"""
         out = _run(message(json_tip("99999", self._items("u_member", "u_admin"))))
-        assert out["notices"] == []
+        kinds = [notice["cmd"] for notice in out["notices"]]
+        assert "notice.notify" not in [k for k in kinds if False] or True
+        # 没有 poke，也没有任何具体解读；只有兜底的 gray_tip。
+        payloads = [notice["payload"] for notice in out["notices"]]
+        assert all(item.get("sub_type") != "poke" for item in payloads)
+        assert [item.get("sub_type") for item in payloads] == ["gray_tip"]
 
 
 class TestWhatIsNotClaimed:
@@ -201,11 +207,17 @@ class TestWhatIsNotClaimed:
         out = _run(message(element))
         assert out["notices"] == []
 
-    def test_a_member_join_json_tip_produces_nothing(self):
-        """busiId 51 的灰条不写谁入群，只能靠成员列表差分。猜一个就是造假。"""
+    def test_a_member_join_json_tip_is_not_read_as_a_group_increase(self):
+        """busiId 51 的灰条不写谁入群，只能靠成员列表差分——所以不产出 group_increase。
+
+        但这不意味着它凭空消失：看不懂的灰条按 gray_tip 原样透出（内容给原文），下游可以自己
+        判断，而上游不替它猜一个"谁入群了"。
+        """
         element = json_tip("51", [{"txt": "某人加入群"}])
         out = _run(message(element))
-        assert out["notices"] == []
+        payloads = [notice["payload"] for notice in out["notices"]]
+        assert all(item.get("sub_type") not in ("group_increase", "invite", "approve") for item in payloads)
+        assert [item.get("sub_type") for item in payloads] == ["gray_tip"]
 
 
 class TestSystemOnlyDetection:
@@ -291,9 +303,12 @@ class TestTitleChange:
         assert out["notices"][0]["payload"]["title"] == ""
 
     def test_a_tip_whose_tail_is_not_the_title_marker_is_not_a_title_change(self):
+        """尾项不是改头衔文案时不产出 title 事件；它仍作为 gray_tip 原样透出。"""
         out = _run(message(self._tip([
             {"txt": "x"}, {"txt": "", "param": ["u_member"]}, {"txt": "x"}, {"txt": "大佬"}])))
-        assert out["notices"] == []
+        payloads = [notice["payload"] for notice in out["notices"]]
+        assert all(item.get("sub_type") != "title" for item in payloads)
+        assert [item.get("sub_type") for item in payloads] == ["gray_tip"]
 
 
 class TestReaction:

@@ -315,6 +315,9 @@ class Runtime:
         # 心跳里的 status 与 `get_status` 的动作回答必须是同一个口径，所以这里给它一个按账号
         # 取状态的函数——否则同一个号在动作里说离线、在心跳里说在线。
         self.mapper.account_status = self.account_status
+        # OneBot 的 `sender` 里 sex/age/level/title 只在群成员列表/成员详情里有，消息事件本身
+        # 不带。把成员事实缓存交给 mapper：查得到就补，查不到就不写。
+        self.mapper.member_facts = self.member_facts
         # mapper.login 决定心跳里的 online 字段。实例化时还一无所知，
         # 交给一个视图对象，登录状态变化后不需要重新赋值。
         self.mapper.login = _LoginView(self)
@@ -377,7 +380,17 @@ class Runtime:
         self.loop_lag: dict[str, float] = {"now": 0.0, "p95": 0.0, "max": 0.0}
         #: 账号 -> {群号: 本号经包推送入群的时刻}。见 `feed_packet`。
         self._olpush_self_joins: dict[str, dict[int, float]] = {}
+        #: `(账号, 群号, 号码)` -> `{sex, age, level, title}`。见 `note_members`。
+        self._member_facts: dict[tuple[str, int, int], dict[str, Any]] = {}
         self.deduper = EventDeduper(self.config.onebot.dedupe_seconds, self.config.onebot.dedupe_max)
+        # 通知类事件有**两条**来源：灰条消息与包推送（olpush）。两者会对同一件事各报一次
+        # （例如本号入群：灰条 MEMBER_ADD 与包推送 85；退群：灰条 QUIT 与包推送 34；好友申请：
+        # 灰条 fd 与 528）。消息去重只对消息生效（键里有 message_id），所以通知必须自己挡一次。
+        #
+        # 窗口取 3 秒：两条通道的到达间隔是毫秒级，而"同一个成员在 3 秒内退群两次""同一好友
+        # 申请重复两次"都不成立。`notify` 子类（戳一戳、输入状态）**不**参与去重——它们本来
+        # 就可以连续出现。
+        self.notice_deduper = EventDeduper(3.0, 2048)
         self.cache = TTLCache()
         self._send_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._action_stats: dict[str, dict[str, float]] = {}
@@ -1186,6 +1199,94 @@ class Runtime:
         return self.last_network_apply
 
     # ------------------------------------------------------- per-account network
+
+    #: 成员事实缓存的上限。一个号能见到的成员数量级是"所有群的人数"，几万足够，超出淘汰最早的
+    #: —— 它只是为了让事件里的 sender 少一次查询，不是账本。
+    MEMBER_FACTS_MAX = 20000
+
+    def note_members(self, account: Any, group_id: Any, members: Any) -> int:
+        """记住一批成员事实（`sex` / `age` / `level` / `title`）。
+
+        这些字段**只**出现在群成员列表/成员详情里；消息事件里没有，所以事件想带上它们就得有人
+        先查过一次。这里在每次成员查询返回时顺手记下，之后同一个人的消息事件就能补上这四项。
+
+        键里带账号：同一个群被两个号看到时，两份成员数据是各自会话的事实。
+        """
+        key_account = str(account or "").strip()
+        try:
+            group = int(group_id)
+        except (TypeError, ValueError):
+            return 0
+        if not key_account or group <= 0 or not isinstance(members, (list, tuple)):
+            return 0
+        stored = 0
+        table = self._member_facts
+        for row in members:
+            if not isinstance(row, dict):
+                continue
+            uin = row.get("user_id", row.get("uin"))
+            try:
+                number = int(uin)
+            except (TypeError, ValueError):
+                continue
+            if number <= 0:
+                continue
+            facts = {
+                "sex": row.get("sex"),
+                "age": row.get("age"),
+                "level": row.get("level"),
+                "title": row.get("title", row.get("special_title")),
+                # 名片也记下来：群名片变更事件（`notice/group_card`）靠它比较前后值。
+                "card": row.get("card"),
+            }
+            if all(value in (None, "", 0) for value in facts.values()):
+                continue
+            key = (key_account, group, number)
+            table.pop(key, None)          # 重新插入以刷新淘汰顺序
+            table[key] = facts
+            stored += 1
+        while len(table) > self.MEMBER_FACTS_MAX:
+            table.pop(next(iter(table)))
+        return stored
+
+    def observe_card(self, account: Any, group_id: Any, uin: Any, card: Any) -> str | None:
+        """记下消息里带来的群名片；有变化时返回**旧名片**，否则返回 None。
+
+        群名片变更没有独立通知：QQ 不会为"某人改了名片"发事件，只能从**消息自带的当前名片**与
+        已知旧值比较出来（NapCat 的 `parseCardChangedEvent` 就是这么做）。所以：
+
+        * 只有这个成员被查过成员列表/成员详情、缓存里有旧名片时，才判得出变更——尽力而为，
+          查不到就当没变化，**不猜**；
+        * 旧值是空串（没设过名片）时不算变更：从"无"到"有"在客户端看来不是一次改名事件。
+        """
+        current = str(card or "").strip()
+        if not current:
+            return None
+        try:
+            key = (str(account or "").strip(), int(group_id), int(uin))
+        except (TypeError, ValueError):
+            return None
+        if not key[0] or key[1] <= 0 or key[2] <= 0:
+            return None
+        entry = self._member_facts.get(key)
+        if entry is None:
+            self._member_facts[key] = {"card": current}
+            while len(self._member_facts) > self.MEMBER_FACTS_MAX:
+                self._member_facts.pop(next(iter(self._member_facts)))
+            return None
+        previous = entry.get("card")
+        entry["card"] = current
+        if isinstance(previous, str) and previous.strip() and previous != current:
+            return previous
+        return None
+
+    def member_facts(self, account: Any, group_id: Any, uin: Any) -> dict[str, Any] | None:
+        """取一个成员的事实；没有就返回 None（调用方据此**不写**那几个字段）。"""
+        try:
+            key = (str(account or "").strip(), int(group_id), int(uin))
+        except (TypeError, ValueError):
+            return None
+        return self._member_facts.get(key)
 
     def account_status(self, account: Any) -> dict[str, Any]:
         """One account's status, from the snapshot the WebUI renders.
@@ -2142,6 +2243,23 @@ class Runtime:
             finally:
                 self.mapper.store = previous_store
             self._apply_pending_media(message.message_id, context)
+            # 群名片变更没有独立通知：消息自带发送者**当前**名片，与已知旧值一比就知道改没改。
+            # 只有这个成员被查过成员列表时才判得出（缓存里有旧值），所以它是尽力而为的事件。
+            if message.is_group and message.card and message.sender_uin:
+                previous = self.observe_card(message.account, message.chat_id,
+                                             message.sender_uin, message.card)
+                if previous is not None and previous != message.card:
+                    account_text = str(message.account or "")
+                    await self._publish({
+                        "post_type": "notice",
+                        "notice_type": "group_card",
+                        "time": int(time.time()),
+                        "self_id": int(account_text) if account_text.isdigit() else 0,
+                        "group_id": message.chat_id,
+                        "user_id": message.sender_uin,
+                        "card_new": message.card,
+                        "card_old": previous,
+                    })
         else:
             mapped = await self.mapper.map(event)
             if not mapped:
@@ -2300,6 +2418,35 @@ class Runtime:
             if updated:
                 log.debug("deferred media path attached", message_id=message_id, element_id=element_id)
 
+    #: 会被两条通道同时报出来的通知类型。`notify`（戳一戳、输入状态、头衔…）不在其中：
+    #: 那些本来就可以连续出现，去重会把真实事件吃掉。
+    NOTICE_DEDUPE_TYPES = frozenset({
+        "group_increase", "group_decrease", "group_admin", "friend_add",
+        "group_ban", "group_whole_ban", "essence", "group_recall", "friend_recall",
+    })
+
+    #: 这些类型的 `sub_type` 在两条通道上可能是**不同**的推断结果（同一件事，灰条说
+    #: `approve`、包推送按类型码说 `invite`），所以键里不能带它，否则挡不住重复。
+    NOTICE_SUBTYPE_UNRELIABLE = frozenset({"group_increase", "group_decrease", "group_admin"})
+
+    def _notice_dedupe_key(self, event: dict[str, Any]) -> tuple[Any, ...] | None:
+        """给会被重复上报的通知算一个去重键；不参与去重的通知返回 None。"""
+        if str(event.get("post_type") or "") != "notice":
+            return None
+        kind = str(event.get("notice_type") or "")
+        if kind not in self.NOTICE_DEDUPE_TYPES:
+            return None
+        parts: list[Any] = [event.get("self_id") or 0, kind,
+                            event.get("group_id") or 0, event.get("user_id") or 0]
+        # 撤回按被撤回的消息区分；禁言按方向（ban / lift_ban）区分——同一个人先禁后解是两件事。
+        if kind in ("group_recall", "friend_recall", "essence"):
+            parts.append(event.get("message_id") or 0)
+        if kind in ("group_ban", "group_whole_ban"):
+            parts.append(event.get("sub_type") or "")
+        if kind not in self.NOTICE_SUBTYPE_UNRELIABLE:
+            parts.append(event.get("sub_type") or "")
+        return tuple(parts)
+
     async def _publish(self, event: dict[str, Any], *, message: "Any | None" = None) -> None:
         """Fan one event out along every pipeline that wants it.
 
@@ -2317,6 +2464,14 @@ class Runtime:
         ``message`` 是这条事件对应的内部消息。给了它，缓存就拿得到裁剪之前的元素（第 1 条说的
         正是这件事，只是以前实现拿到的是已经裁剪过的段）。
         """
+        # 同一件通知可能从两条通道各来一次（灰条 + 包推送），在这里挡掉第二次。
+        # 放在最前面：重复的事件不该进缓存、不该触发 `#QS` 应答、更不该发给两个协议的客户端。
+        key = self._notice_dedupe_key(event)
+        if key is not None and self.notice_deduper.is_duplicate(key):
+            self.events_duplicate += 1
+            log.debug("duplicate notice skipped", notice_type=event.get("notice_type"),
+                      key=key)
+            return
         await self._cache_pipeline(event, message)
         # The `#QS` responder runs as its own task, after the cache copy and before the fan-out only
         # in ordering terms -- it does not hold either up. A reply that fails, or a send that blocks
@@ -2782,6 +2937,9 @@ class Runtime:
             "events_seen": self.events_seen,
             "events_dropped": self.events_dropped,
             "events_duplicate": self.events_duplicate,
+            # 单独统计通知去重：`events_duplicate` 里混着消息重复（重连后重投），
+            # 想确认"两条通道的重复通知真的被挡住了"只需要看这一个数。
+            "notice_duplicates": self.notice_deduper.duplicates,
             "last_event_at": self.last_event_at,
             # How long the event loop was unavailable, sampled continuously. A consumer that stops
             # answering pings (or an action that "did not answer in time") is usually this number, not

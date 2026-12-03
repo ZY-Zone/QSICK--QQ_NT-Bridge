@@ -487,3 +487,19 @@ class TestFeedPacketIdentity:
         )
         await runtime.feed_packet(raw, account=ACCOUNTS.account)
         assert runtime._resolve_uid("u_sender") == "1111111111"
+
+
+    def test_a_join_request_carries_a_self_describing_flag(self):
+        """帧里没有内核的 seq，但消费者拿到的 flag 必须能直接用来审批。
+
+        OneBot 对 `flag` 的约定就是"不透明、原样回传"，所以发复合形式是合法扩展：
+        `group:<群号>:<申请人 uid>`，由 `set_group_add_request` 换成真 seq。
+        """
+        body = _field(1, 7) + _field(2, 1) + _field(3, b"u_member") + _field(5, b"let me in")
+        events = _mapper().map_bytes(_message(_head(84), body))
+        assert events[0]["flag"] == "group:7:u_member"
+
+    def test_a_friend_request_carries_a_self_describing_flag(self):
+        info = _field(2, b"u_member") + _field(10, b"hi") + _field(11, b"search")
+        events = _mapper().map_bytes(_message(_head(528, sub=35), _field(1, info)))
+        assert events[0]["flag"] == "friend:u_member"
