@@ -33,25 +33,20 @@ def _event(type_: str, cmd: str, payload: dict) -> PacketEvent:
 
 
 async def test_a_kicked_notice_becomes_bot_offline():
-    """被踢下线：载荷里的 tips 要原样带到事件里，别只剩一个 tag。"""
-    payload = {
-        "user_id": SELF,
-        "tag": "kicked",
-        "message": "你已被移出登录：其他设备登录",
-        "tips_title": "你已被移出登录",
-        "tips_desc": "其他设备登录",
-        "kicked_type": 1,
-        "security_kicked_type": 0,
-    }
+    """被踢下线：形状与 NapCat 的 BotOfflineEvent 对齐。
+
+    NapCat 是 `new BotOfflineEvent(core, kick.tipsTitle, kick.tipsDesc)`，而那个类的构造参数
+    就叫 tag / message —— 所以报文里 `tag` 是**标题**、`message` 是**描述**，不是 "kicked"。
+    """
+    payload = {"user_id": SELF, "tag": "你已被移出登录", "message": "其他设备登录"}
     events = await _mapper().map(_event("notice", "notice.bot_offline", payload))
     assert len(events) == 1
     event = events[0]
     assert event["post_type"] == "notice"
     assert event["notice_type"] == "bot_offline"
     assert event["user_id"] == SELF
-    assert event["tag"] == "kicked"
-    assert event["tips_title"] == "你已被移出登录"
-    assert event["tips_desc"] == "其他设备登录"
+    assert event["tag"] == "你已被移出登录"
+    assert event["message"] == "其他设备登录"
 
 
 async def test_input_status_is_dropped_unless_noise_is_forwarded():

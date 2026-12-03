@@ -226,11 +226,13 @@ onRecvOnlineFileMsg: function(msgs) { for (…) __emit(msgs[i],'online_file'); }
    statusText, timestamp}`；载荷照发 `noise.input_status`，**号码由 Python 的 uid→uin 表解析**
    （载荷侧那张表按会话学、常常不够；解析不出就丢弃）。实测拿到 7 条原始行。
    默认 `forward_noise=false`，打开后才推给客户端。
-   **被踢下线已一并实现**：`onKickedOffLine` → `notice.bot_offline`（tipsTitle/tipsDesc/
-   kickedType），DLL 已重建。
+   **被踢下线已一并实现且与 NapCat 对齐**：`onKickedOffLine` → `notice.bot_offline`，形状照它的
+   `BotOfflineEvent` —— `tag` 是 tipsTitle、`message` 是 tipsDesc（那个类的构造参数就叫 tag/message），
+   `user_id` 为本号；完整 `kickedType/securityKickedType/sameDevice` 另 dump 到 `probe-kick.json`。
+   DLL 已重建。
 3. **在线文件** —— 已接线一半：`onRecvOnlineFileMsg` 会 dump `probe-online-file.json`
    并把消息交给普通消息管线（与 NapCat 一致）；独立的"对方取消/拒绝"事件仍等 166/133 实抓核对。
-4. **踢下线原因** —— ✅ **已实现**（与 2 同一批）：`onKickedOffLine` → `notice.bot_offline`。
+4. **踢下线原因** —— ✅ **已实现**（与 2 同一批）：`onKickedOffLine` → `notice.bot_offline`，`tag=tipsTitle`、`message=tipsDesc`，与 NapCat 的 `BotOfflineEvent` 一致。
 
 ## 六、这次分析纠正的两条既有结论
 

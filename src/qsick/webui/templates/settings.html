@@ -58,8 +58,11 @@
       </label>
       <label class="check">
         <input type="checkbox" name="forward_noise" value="1" {{ "checked" if config.forward_noise else "" }} />
-        转发消息缓存里的噪声事件
+        转发输入状态（对方正在输入 / 正在说话）
       </label>
+      <p class="faint">默认关闭。打开后 OneBot 客户端会收到
+        <code>notice/notify</code>+<code>sub_type=input_status</code>；这类事件频率高，
+        且来源是内核的输入状态回调（<code>event_type</code>：1 输入、2 停止、3 说话）。</p>
       <label>登录后等待网络配置生效
         <input name="network_activation_delay" type="number" min="0" max="600" step="1"
                value="{{ config.network_activation_delay }}" />
