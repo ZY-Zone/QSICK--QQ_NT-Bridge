@@ -156,3 +156,86 @@ def test_server_predecode_and_api_formatter_and_auth():
     assert response.json()["api"] == "recall_group_message"
     assert rt.calls == [("delete_msg", {"account": "11", "message_id": 9001})]
     assert not seen
+
+
+def test_forward_with_empty_res_id_falls_back_to_the_message_id():
+    """本客户端的转发元素 `res_id` 是空的，所以 forward_id 只能按"这条消息自己的 id"解释。
+
+    实测形状：`{"res_id": "", "summary": "查看3条转发消息", "content": [], "data": "<json>"}`。
+    底层 `get_forward_msg` 接受消息 id + 会话上下文（实机验证过能取回真实节点）。
+    """
+    from qsick.protocol.elements import Element
+
+    message = msg()
+    message.elements = [Element("forward", {"res_id": "", "summary": "查看3条转发消息"})]
+    action, params = asyncio.run(MilkyBridge(runtime(message)).prepare(
+        "get_forwarded_messages", {"account": "11", "forward_id": str(message.message_id)}))
+    assert action == "get_forward_msg"
+    assert params == {"account": "11", "id": str(message.message_id),
+                      "chat_type": "group", "chat_id": 22}
+
+
+def test_forward_id_that_is_neither_a_res_id_nor_a_known_message_still_fails():
+    from qsick.protocol.elements import Element
+
+    message = msg()
+    message.elements = [Element("forward", {"res_id": "", "summary": "查看3条转发消息"})]
+    with pytest.raises(BridgeError, match="context"):
+        asyncio.run(MilkyBridge(runtime(message)).prepare(
+            "get_forwarded_messages", {"account": "11", "forward_id": "404404"}))
+
+
+def test_a_duplicate_sequence_prefers_the_real_message():
+    """同一 seq 有两条：QQ 把灰条（原生元素类型 8）当独立事件再发一次，复用了原消息的 seq。
+
+    实测 1.6–2.7% 的缓存消息是这样，于是按 seq 定位一律报 ambiguous——哪怕其中只有一条是真消息。
+    """
+    from qsick.protocol.elements import Element
+
+    # 独立的 account/群/seq：`_sent_seqs` 是模块级缓存，复用别的用例的键会走"自己刚发的"捷径，
+    # 那样测不到重复判定。
+    real = Message(9101, 5, 1234, "group", 88, 77, account="77",
+                   elements=[Element("text", {"text": "hi"}), Element("at", {"qq": "1"}),
+                             Element("text", {"text": " there"})])
+    grey = Message(9102, 5, 1250, "group", 88, 0, account="77",
+                   elements=[Element("unknown", {"native": {"elementType": 8}})])
+    action, params = asyncio.run(MilkyBridge(runtime(real, grey, accounts=("77",))).prepare(
+        "recall_group_message", {"account": "77", "group_id": 88, "message_seq": 5}))
+    assert action == "delete_msg" and params["message_id"] == 9101
+
+
+def test_indistinguishable_duplicates_still_fail_closed():
+    """两条都"像消息"时不能挑一个：撤错消息比拒绝更糟。"""
+    from qsick.protocol.elements import Element
+
+    first = Message(9201, 6, 1234, "group", 99, 77, account="77",
+                    elements=[Element("text", {"text": "a"})])
+    second = Message(9202, 6, 1234, "group", 99, 77, account="77",
+                     elements=[Element("text", {"text": "b"})])
+    with pytest.raises(BridgeError, match="ambiguous"):
+        asyncio.run(MilkyBridge(runtime(first, second, accounts=("77",))).prepare(
+            "recall_group_message", {"account": "77", "group_id": 99, "message_seq": 6}))
+
+
+def test_store_scan_asks_for_the_accounts_own_window():
+    """`_stored` 必须按账号要窗口，不能"取最新 N 条再筛"。
+
+    替身只实现旧签名 `recent(limit)`：那也要能用（退回旧调用），只是窗口可能被别的号挤占。
+    """
+    from qsick.protocol.elements import Element
+
+    class OldStyleStore:
+        def __init__(self, rows):
+            self.rows = rows
+            self.asked = []
+
+        def recent(self, limit):          # 旧签名：不接受 account
+            self.asked.append(limit)
+            return self.rows[:limit]
+
+    store = OldStyleStore([msg(mid=9101, seq=5)])
+    rt = SimpleNamespace(store=store, _active_accounts=lambda: ("11",))
+    bridge = MilkyBridge(rt)
+    stored = bridge._stored("11")
+    assert [m.message_id for m in stored] == [9101]
+    assert store.asked == [2000], "旧实现应退回 recent(limit)"

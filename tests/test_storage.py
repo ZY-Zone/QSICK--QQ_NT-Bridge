@@ -193,3 +193,25 @@ def test_start_trims_the_cache_and_not_on_insert(tmp_path):
             await runtime.stop()
 
     asyncio.run(run())
+
+
+def test_recent_can_be_scoped_to_one_account(tmp_path):
+    """按账号取窗口：否则忙的号会把"最近 N 条"占满，安静的号几乎查不到东西。
+
+    实测比例 1921 : 79 —— 那个安静的号按 seq 定位一律失败，看着像"消息不存在"。
+    """
+    from qsick.storage import SqliteStore
+
+    store = SqliteStore(tmp_path / "messages.db")
+    for index in range(30):
+        store.put(Message(1000 + index, index, 1700000000 + index, "group", 22, 11,
+                          account="busy" if index % 10 else "quiet"))
+    everything = store.recent(10)
+    assert len(everything) == 10
+    quiet = store.recent(10, account="quiet")
+    assert quiet and all(m.account == "quiet" for m in quiet)
+    busy = store.recent(10, account="busy")
+    assert busy and all(m.account == "busy" for m in busy)
+    # 窗口是按账号算的，不是"先取 10 条再筛"
+    assert len(quiet) == 3
+    assert store.recent(5, account="nobody") == []

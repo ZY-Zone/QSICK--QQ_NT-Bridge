@@ -45,7 +45,7 @@ class MessageStore(Protocol):
 
     def put(self, message: Message) -> None: ...
     def get(self, message_id: int) -> Message | None: ...
-    def recent(self, limit: int = 50) -> list[Message]: ...
+    def recent(self, limit: int = 50, *, account: str = "") -> list[Message]: ...
     def search(self, query: str = "", offset: int = 0, limit: int = 50) -> list[Message]: ...
     def count_matching(self, query: str = "") -> int: ...
     def count(self) -> int: ...
@@ -130,8 +130,11 @@ class MemoryStore:
     def get(self, message_id: int) -> Message | None:
         return self._messages.get(message_id)
 
-    def recent(self, limit: int = 50) -> list[Message]:
-        return list(self._messages.values())[-limit:]
+    def recent(self, limit: int = 50, *, account: str = "") -> list[Message]:
+        rows = list(self._messages.values())
+        if account:
+            rows = [message for message in rows if str(message.account) == str(account)]
+        return rows[-limit:]
 
     def search(self, query: str = "", offset: int = 0, limit: int = 50) -> list[Message]:
         needle = query.strip().lower()
@@ -354,11 +357,22 @@ class SqliteStore:
             row = self._db.execute("SELECT raw FROM messages WHERE message_id = ?", (_sqlite_message_key(message_id),)).fetchone()
         return _message_from_raw(row["raw"]) if row else None
 
-    def recent(self, limit: int = 50) -> list[Message]:
+    def recent(self, limit: int = 50, *, account: str = "") -> list[Message]:
+        """最新的一页，可按账号收窄。
+
+        `account` 不是锦上添花：两个号共用这一个库时，忙的那个会把窗口占满——实测最新 2000 条
+        里一个号占 1921、另一个只剩 79，于是"取最近 N 条再按账号筛"对安静的号几乎等于空集。
+        按账号在 SQL 里过滤，每个号都有自己的窗口。
+        """
+        sql = "SELECT raw FROM messages"
+        params: list[Any] = []
+        if account:
+            sql += " WHERE account = ?"
+            params.append(str(account))
+        sql += " ORDER BY stored_at DESC, message_id DESC LIMIT ?"
+        params.append(max(1, limit))
         with self._lock:
-            rows = self._db.execute(
-                "SELECT raw FROM messages ORDER BY stored_at DESC, message_id DESC LIMIT ?", (max(1, limit),)
-            ).fetchall()
+            rows = self._db.execute(sql, tuple(params)).fetchall()
         return [message for message in (_message_from_raw(row["raw"]) for row in reversed(rows)) if message]
 
     def page_after(self, chat_type: str, chat_id: Any, *, after_id: int, limit: int = 80,

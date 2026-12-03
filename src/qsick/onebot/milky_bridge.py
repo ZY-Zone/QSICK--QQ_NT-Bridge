@@ -146,6 +146,19 @@ def _positive(value: Any, field: str) -> int:
     return number
 
 
+
+def _recent(store: Any, limit: int, account: str) -> list[Any]:
+    """`store.recent(limit, account=...)`，对不认这个参数的实现退回旧调用再筛。
+
+    旧签名只有 `limit`。测试替身和第三方实现可能还是旧的，**不能因为这个报错**——
+    退回去虽然窗口会被别的账号挤占，但比"取最近消息"这一步直接崩掉好。
+    """
+    try:
+        return store.recent(limit, account=account)
+    except TypeError:
+        return [m for m in store.recent(limit) if str(getattr(m, "account", "")) == account]
+
+
 class MilkyBridge:
     def __init__(self, runtime: Any) -> None:
         self.runtime = runtime
@@ -234,10 +247,44 @@ class MilkyBridge:
         for store in stores:
             if store is not None and id(store) not in visited:
                 visited.add(id(store))
-                for m in store.recent(2000):
+                # 按账号取窗口，而不是"取最新 2000 条再筛"：两个号共用一个库时，忙的那个会把窗口
+                # 占满（实测 1921 / 79），安静的号于是几乎什么都查不到，按 seq 定位一律落到历史回退。
+                for m in _recent(store, 2000, account):
                     if str(getattr(m, "account", "")) == account:
                         found[(m.message_id, m.chat_type, m.chat_id, m.seq)] = m
         return list(found.values())
+
+    @staticmethod
+    def _preferred(candidates: list[Any]) -> Any:
+        """Pick the row that is actually the message, when several share one sequence.
+
+        Measured cause: QQ delivers some notices (native element type 8 -- a gray tip) as their own
+        `message.group` event that **reuses the original message's seq**. It arrives with no sender
+        and a single `unknown` element, so the store ends up with two rows for one sequence:
+        1.6-2.7% of cached messages are affected, and every seq-based lookup then reported
+        "ambiguous" even though only one of the two is a real message.
+
+        Preference, in order: a known sender, then more elements, then newer. Only a tie at the top
+        stays ambiguous -- an incomplete answer is better than recalling the wrong message.
+        """
+        def rank(message: Any) -> tuple[int, int, int]:
+            if isinstance(message, dict):
+                sender_block = message.get("sender") if isinstance(message.get("sender"), dict) else {}
+                sender = str(message.get("sender_uin") or sender_block.get("user_id") or "")
+                elements = message.get("elements") or message.get("message") or []
+                when = message.get("time") or 0
+            else:
+                sender = str(getattr(message, "sender_uin", "") or "")
+                elements = getattr(message, "elements", []) or []
+                when = getattr(message, "time", 0) or 0
+            has_sender = 1 if sender not in ("", "0", "None") else 0
+            return (has_sender, len(elements), int(when or 0))
+
+        if not candidates:
+            return None
+        best = max(candidates, key=rank)
+        top = [c for c in candidates if rank(c) == rank(best)]
+        return best if len(top) == 1 else None
 
     @staticmethod
     def _scope(api: str, body: dict[str, Any]) -> tuple[str, int]:
@@ -265,7 +312,13 @@ class MilkyBridge:
         matches = [m for m in await asyncio.to_thread(self._stored, account)
                    if m.chat_type == kind and m.chat_id == peer and m.seq == seq]
         if len(matches) > 1:
-            raise BridgeError("ambiguous message sequence", -409)
+            # 同一 seq 有两条很常见：QQ 会把灰条（原生元素类型 8）作为独立事件再发一次，复用它那条
+            # 消息的 seq，于是库里多出一条"无发送者、单 unknown 元素"的记录。只认"像消息的那条"，
+            # 顶尖并列时才仍然拒绝。
+            chosen = self._preferred(matches)
+            if chosen is None:
+                raise BridgeError("ambiguous message sequence", -409)
+            matches = [chosen]
         if matches:
             match = matches[0]
             primary = getattr(self.runtime, "store", None)
@@ -293,7 +346,11 @@ class MilkyBridge:
                    and r.get("message_type") == kind
                    and str(r.get("account", account)) == account]
         if len(matches) != 1:
-            raise BridgeError("message sequence not found unambiguously", -404)
+            # 历史里也可能出现同 seq 的两条（同一个灰条问题），同样只认"像消息的那条"。
+            chosen = self._preferred(matches) if len(matches) > 1 else None
+            if chosen is None:
+                raise BridgeError("message sequence not found unambiguously", -404)
+            matches = [chosen]
         mid = _positive(matches[0].get("message_id"), "resolved message_id")
         store = getattr(self.runtime, "store", None)
         cached = store.get(mid) if store is not None else None
@@ -352,15 +409,26 @@ class MilkyBridge:
         if api in _GROUP_DECISIONS:
             return await self.group_decision(api, body, account)
         if api == "get_forwarded_messages":
-            fid = str(body.get("forward_id") or "")
+            fid = str(body.get("forward_id") or "").strip()
             if not fid:
                 raise BridgeError("forward_id is required")
+            cached = await asyncio.to_thread(self._stored, account)
             contexts = set()
-            for m in await asyncio.to_thread(self._stored, account):
+            for m in cached:
                 for element in m.elements:
                     data = element.data
                     if element.type == "forward" and fid in {str(data.get(k) or "") for k in ("id", "res_id", "forward_id")}:
                         contexts.add((m.chat_type, m.chat_id))
+            if not contexts and fid.isdigit():
+                # 本客户端收到的转发元素 `res_id` 是空的（实测 `{"res_id": "", "summary": …}`），
+                # 所以规范里的 forward_id 在我们这边只能是"这条转发消息自己的 id"。按消息 id 再找
+                # 一次——底层动作 `get_forward_msg` 认这个用法，但要带上会话上下文。
+                # 仍然找不到就照旧明确拒绝，不猜一个转发。
+                for m in cached:
+                    if str(getattr(m, "message_id", "")) == fid and any(
+                            element.type == "forward" for element in m.elements):
+                        contexts.add((m.chat_type, m.chat_id))
+                        break
             if len(contexts) != 1:
                 raise BridgeError("forward_id has no unambiguous cached conversation context", -404)
             kind, peer = contexts.pop()
