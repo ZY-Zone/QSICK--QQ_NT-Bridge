@@ -52,6 +52,13 @@ class EventMapper:
         #: 所以由运行时的成员缓存提供：查得到就补上，查不到就不写——不编一个默认值出来。
         #: 设置者：`Runtime`（见 `note_members`）。
         self.member_facts: Any = None
+        #: uid → uin。设置者：`Runtime`（`_resolve_uid`）。
+        #:
+        #: 输入状态这类事件在内核回调里只给 **uid**（实抓：`onInputStatusPush` 的 `fromUin` 是
+        #: `u_...`），载荷侧的 uid→uin 表是按会话逐步学到的、经常还不够；运行时那张表见过每一条
+        #: 消息，更全。所以解析放在这一侧：查得到就给号码，查不到就**丢弃**这条事件——发一条
+        #: `user_id: 0` 的"有人在输入"没有任何用处。
+        self.uid_to_uin: Any = None
 
     async def map(self, event: PacketEvent) -> list[dict[str, Any]]:
         cmd = event.cmd
@@ -93,6 +100,19 @@ class EventMapper:
         )
         if not self.config.forward_noise:
             return []
+        resolved = dict(payload)
+        if event.cmd == "noise.input_status":
+            uid = str(resolved.get("user_uid") or "")
+            uin = int(resolved.get("user_id") or 0) or 0
+            if not uin and uid and self.uid_to_uin is not None:
+                try:
+                    uin = int(self.uid_to_uin(uid) or 0)
+                except (TypeError, ValueError):
+                    uin = 0
+            # 解析不出来就不发：一条不知道谁在输入的事件没有用。
+            if not uin:
+                return []
+            resolved["user_id"] = uin
         return [
             {
                 "post_type": "notice",
@@ -100,7 +120,7 @@ class EventMapper:
                 "sub_type": "input_status",
                 "time": int(time.time()),
                 "self_id": self.self_id,
-                **payload,
+                **resolved,
             }
         ]
 

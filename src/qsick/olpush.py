@@ -43,6 +43,7 @@ protobuf 解码是纯计算，放在 Python 里可以直接用合成帧测试；
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,6 +87,10 @@ SELF_JOIN_INVITE_WINDOW = 30.0
 #: `Event0x210` 的 `subType`。
 SUB_FRIEND_RECALL = 138
 SUB_FRIEND_REQUEST = 35
+#: 资料点赞。NapCat 的 `parseSysMessage` 判 `type=528 && subType=39`，再从正文解 `ProfileLikeTip`
+#: （`napcat-onebot/api/user.ts:parseLikeEvent`）；它的 `ProfileLikeEvent` 就在这条分支上产生。
+#: 点赞**不走** `ProfileLikeService` 的 listener —— 那个服务只有接口声明，NapCat 全仓没有调用。
+SUB_PROFILE_LIKE = 39
 
 #: `Event0x2DC` 的 `subType`。
 SUB_GROUP_REACTION = 16
@@ -242,6 +247,31 @@ class FriendRequest:
     target_uid: str = ""
     message: str = ""
     source: str = ""
+
+
+@dataclass(slots=True)
+class ProfileLike:
+    """`ProfileLikeTip`：`Event0x210` subType 39 的内层（别人给我的资料点赞）。
+
+    字段号来自 NapCat `helper/adaptDecoder.ts` 与 `api/user.ts:parseLikeEvent`：
+
+        ProfileLikeTip    { 1 msgType(int32), 2 subType(int32), 203 content }
+        ProfileLikeSubTip { 14 msg }
+        LikeMsg           { 1 times(int32), 2 time(int32), 3 detail }
+        LikeDetail        { 1 txt(string), 3 uin(int64), 5 nickname(string) }
+
+    `msgType`/`subType` 是这道题的"题型"：只有 `0`/`203` 才是点赞，别的组合不是（NapCat 同样
+    先校验这两个数）。`times` 在报文里其实只在 `detail.txt` 的文案里出现（"赞了我 3 次"），
+    该字段本身另有一个 `LikeMsg.times`；两者不一致时以文案里的数字为准（NapCat 就是这么做的）。
+    """
+
+    msg_type: int = 0
+    sub_type: int = 0
+    operator_uin: int = 0
+    operator_nick: str = ""
+    times: int = 0
+    time: int = 0
+    text: str = ""
 
 
 @dataclass(slots=True)
@@ -432,6 +462,43 @@ def decode_friend_request(data: bytes) -> FriendRequest:
         target_uid=_text(info, 1),
         message=_text(info, 10),
         source=_text(info, 11),
+    )
+
+
+def decode_profile_like_tip(data: bytes) -> ProfileLike:
+    """解 `ProfileLikeTip`。形状不对时各字段保持默认值（调用方据此判 `msg_type/sub_type`）。
+
+    实抓（2026-12-03，本客户端 9.9.33-52230）里正文比 NapCat 的字段表**多包了一层**：
+    `frame.body` 的 field 1 才是 `ProfileLikeTip`，然后才是 `{1 msgType, 2 subType, 203 content}`。
+    两种形状都认：顶层已经有 203 就按顶层解，否则下钻一层 field 1。
+
+    实抓解出来的样子（两条真实点赞）：
+
+        帧 A: msgType=0 subType=203  LikeMsg{1:24, 2:1796300972,
+              LikeDetail{1:"赞了我的资料卡8次", 3:2208948865, 5:"星辰宿念"}}
+        帧 B: msgType=0 subType=203  LikeMsg{1:25, 2:1796301353,
+              LikeDetail{1:"赞了我的资料卡5次", 3:1927676487, 5:"。"}}
+
+    `LikeMsg.field1`（24/25）不是次数，是某种累计计数；次数只在文案里。
+    """
+    fields = decode_fields(data)
+    if 203 not in fields and 1 in fields and isinstance(fields[1][0], bytes):
+        fields = decode_fields(fields[1][0])
+    content = decode_fields(_bytes(fields, 203))
+    like = decode_fields(_bytes(content, 14))
+    detail = decode_fields(_bytes(like, 3))
+    text = _text(detail, 1)
+    # 文案里的次数优先：`LikeMsg.times` 有时是 0，而"赞了我 3 次"始终在文案里。
+    match = re.search(r"\d+", text)
+    times = int(match.group(0)) if match else _int(like, 1)
+    return ProfileLike(
+        msg_type=_int(fields, 1),
+        sub_type=_int(fields, 2),
+        operator_uin=_int(detail, 3),
+        operator_nick=_text(detail, 5),
+        times=times,
+        time=_int(like, 2),
+        text=text,
     )
 
 
@@ -837,11 +904,40 @@ class PushEventMapper:
                 "flag": f"friend:{request.source_uid}" if request.source_uid else "",
             })
             return event
+        if frame.sub_type == SUB_PROFILE_LIKE:
+            return self._profile_like(frame)
         if frame.sub_type == SUB_FRIEND_RECALL:
             # 好友撤回。NapCat 从这条推送里拿序列号，而灰条路径已经在发同一件事；两条都发会让
             # 客户端收到两次。灰条那条已经覆盖，这里跳过。
             return None
         return None
+
+    def _profile_like(self, frame: Frame) -> dict[str, Any] | None:
+        """528/39：别人给我的资料点赞。
+
+        形状照 NapCat 的 `OB11ProfileLikeEvent`：`notice_type=notify`、`sub_type=profile_like`、
+        `operator_id` / `operator_nick` / `times`，并把 `time` 换成点赞时间（没有就用到达时间）。
+        """
+        try:
+            tip = decode_profile_like_tip(frame.body)
+        except DecodeError:
+            return None
+        # 题型校验：只有 (0, 203) 是点赞。别的组合是同一 subType 下的别的东西，
+        # NapCat 的 `parseLikeEvent` 也是先判这两个数再解。
+        if tip.msg_type != 0 or tip.sub_type != 203:
+            return None
+        if not tip.operator_uin:
+            return None
+        event = self._notice("notify")
+        event.update({
+            "sub_type": "profile_like",
+            "operator_id": tip.operator_uin,
+            "operator_nick": tip.operator_nick,
+            "times": tip.times,
+        })
+        if tip.time:
+            event["time"] = tip.time
+        return event
 
     # -------------------------------------------------------------------- 732
 

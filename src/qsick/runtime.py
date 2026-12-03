@@ -318,6 +318,8 @@ class Runtime:
         # OneBot 的 `sender` 里 sex/age/level/title 只在群成员列表/成员详情里有，消息事件本身
         # 不带。把成员事实缓存交给 mapper：查得到就补，查不到就不写。
         self.mapper.member_facts = self.member_facts
+        # 输入状态等内核回调只给 uid；解析用它（见过每一条消息的那张表比载荷侧更全）。
+        self.mapper.uid_to_uin = self._resolve_uid
         # mapper.login 决定心跳里的 online 字段。实例化时还一无所知，
         # 交给一个视图对象，登录状态变化后不需要重新赋值。
         self.mapper.login = _LoginView(self)
