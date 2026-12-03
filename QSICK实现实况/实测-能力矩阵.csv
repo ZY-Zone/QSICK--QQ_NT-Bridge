@@ -1,0 +1,256 @@
+﻿序号,协议,分类,用例,动作,请求参数,结果,耗时ms,还原,备注
+1,OneBot v11,账号路由,不传 account 的默认账号,get_login_info,{},成功,19,,默认账号=2208948865
+2,OneBot v11,账号路由,不传 account 取好友列表,get_friend_list,{},失败,835,,"get friend list: headless action failed: the request does not say which account should execute it, and several sessions are running"
+3,Milky,账号路由,不传 account 的默认账号,get_login_info,{},成功,9,,默认账号=3905548034
+4,Milky,账号路由,不传 account 取好友列表,get_friend_list,{},成功,1685,,ok
+5,OneBot v11,端点自检,登录信息,get_login_info,"{""account"": 3905548034}",成功,8,,
+6,OneBot v11,端点自检,协议端信息,get_version_info,"{""account"": 3905548034}",成功,1,,
+7,OneBot v11,消息,私聊文本,send_private_msg,"{""user_id"": 2208948865, ""message"": [{""type"": ""text"", ""data"": {""text"": ""QSICK 实测 私聊文本""}}], ""account"": 3905548034}",成功,985,,
+8,OneBot v11,消息,私聊图片（base64）,send_private_msg,"{""user_id"": 2208948865, ""message"": [{""type"": ""image"", ""data"": {""file"": ""base64://iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==""}}], ""account"": 3905548034}",成功,1637,,
+9,OneBot v11,消息,私聊表情,send_private_msg,"{""user_id"": 2208948865, ""message"": [{""type"": ""face"", ""data"": {""id"": ""1""}}], ""account"": 3905548034}",成功,1652,,
+10,OneBot v11,消息,群文本,send_group_msg,"{""group_id"": 2169010946, ""message"": [{""type"": ""text"", ""data"": {""text"": ""QSICK 实测 群文本""}}], ""account"": 3905548034}",成功,1677,,
+11,OneBot v11,消息,群 @某人,send_group_msg,"{""group_id"": 2169010946, ""message"": [{""type"": ""at"", ""data"": {""qq"": ""2208948865""}}, {""type"": ""text"", ""data"": {""text"": "" 群 @ 测试""}}], ""account"": 3905548034}",成功,1614,,
+12,OneBot v11,消息,群图片（base64）,send_group_msg,"{""group_id"": 2169010946, ""message"": [{""type"": ""image"", ""data"": {""file"": ""base64://iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==""}}], ""account"": 3905548034}",成功,2196,,这条不撤回，留给后面的精华/表情回应用例做目标
+13,OneBot v11,消息,群表情,send_group_msg,"{""group_id"": 2169010946, ""message"": [{""type"": ""face"", ""data"": {""id"": ""1""}}], ""account"": 3905548034}",成功,2514,,
+14,OneBot v11,消息,群引用回复,send_group_msg,"{""group_id"": 2169010946, ""message"": [{""type"": ""reply"", ""data"": {""id"": ""7787715315073588259""}}, {""type"": ""text"", ""data"": {""text"": "" 引用回复""}}], ""account"": 3905548034}",成功,1522,,v11 用 message_id；Milky 规范用 message_seq
+15,OneBot v11,消息,群引用回复（Milky 换 message_id 再试）,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+16,OneBot v11,消息,群引用回复（改用 id 字段）,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+17,OneBot v11,消息,通用发送 send_msg（群）,send_msg,"{""message_type"": ""group"", ""group_id"": 2169010946, ""message"": [{""type"": ""text"", ""data"": {""text"": ""QSICK 实测 send_msg 群""}}], ""account"": 3905548034}",成功,1464,,v11 通用入口，Milky 无对应
+18,OneBot v11,消息,通用发送 send_msg（私聊）,send_msg,"{""message_type"": ""private"", ""user_id"": 2208948865, ""message"": [{""type"": ""text"", ""data"": {""text"": ""QSICK 实测 send_msg 私聊""}}], ""account"": 3905548034}",成功,1522,,
+19,OneBot v11,消息,字符串形式的 CQ 码,send_group_msg,"{""group_id"": 2169010946, ""message"": ""QSICK 实测 CQ 字符串 [CQ:face,id=1]"", ""auto_escape"": false, ""account"": 3905548034}",成功,1557,,v11 允许 message 为 CQ 字符串
+20,OneBot v11,消息,按消息号取消息,get_msg,"{""message_id"": ""7787715315073588259"", ""account"": 3905548034}",成功,1511,,
+21,OneBot v11,消息,群历史消息,get_group_msg_history,"{""group_id"": 2169010946, ""count"": 10, ""account"": 3905548034}",成功,1236,,
+22,OneBot v11,消息,私聊历史消息,get_friend_msg_history,"{""user_id"": 2208948865, ""count"": 10, ""account"": 3905548034}",成功,601,,
+23,OneBot v11,消息,标记群消息已读,mark_group_msg_as_read,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,239,,"mark_group_msg_as_read: ActionError: Unsupported operation: mark_group_msg_as_read
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headles"
+24,OneBot v11,消息,标记私聊消息已读,mark_private_msg_as_read,"{""user_id"": 2208948865, ""account"": 3905548034}",失败,305,,"mark_private_msg_as_read: ActionError: Unsupported operation: mark_private_msg_as_read
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\hea"
+25,OneBot v11,消息,撤回群消息,delete_msg,"{""message_id"": ""7787715315073588259"", ""account"": 3905548034}",成功,537,,
+26,OneBot v11,消息,撤回私聊消息,delete_msg,"{""message_id"": ""7713498253355491081"", ""account"": 3905548034}",成功,408,,
+27,OneBot v11,群信息,群列表,get_group_list,"{""account"": 3905548034}",成功,204,,
+28,OneBot v11,群信息,群信息,get_group_info,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,19,,
+29,OneBot v11,群信息,群详细信息,get_group_detail_info,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,312,,"get_group_detail_info: ActionError: Unsupported operation: get_group_detail_info
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_"
+30,OneBot v11,群信息,群成员列表,get_group_member_list,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,20,,
+31,OneBot v11,群信息,群成员信息,get_group_member_info,"{""group_id"": 2169010946, ""user_id"": 2208948865, ""account"": 3905548034}",成功,207,,
+32,OneBot v11,群信息,群禁言列表,get_group_shut_list,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,5191,,"mute list: ActionError: No complete onShutUpMemberListChanged response before timeout
+    at Timeout.<anonymous> (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:613:85)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (no"
+33,OneBot v11,群信息,群 @全体 剩余次数,get_group_at_all_remain,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,334,,
+34,OneBot v11,群信息,群系统消息,get_group_system_msg,"{""account"": 3905548034}",失败,400,,"get_group_system_msg: ActionError: Requires the group-notify pull chain (NapCat uses getGroupNotifiesUnreadCount plus a notifies fetch); not implemented
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects"
+35,OneBot v11,群信息,好友列表,get_friend_list,"{""account"": 3905548034}",成功,200,,
+36,OneBot v11,群信息,好友信息,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+37,OneBot v11,群信息,好友备注,set_friend_remark,"{""user_id"": 2208948865, ""remark"": ""QSICK实测备注"", ""account"": 3905548034}",失败,318,,"set friend remark: ActionError: setBuddyRemark returns void; cached profile remark readback does not establish server-confirmed completion
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headles"
+38,OneBot v11,群信息,群备注,set_group_remark,"{""group_id"": 2169010946, ""remark"": ""QSICK实测群备注"", ""account"": 3905548034}",成功,428,set_group_remark → 成功,
+39,OneBot v11,群信息,群分享链接,get_group_share_link,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,401,,"get_group_share_link: ActionError: Service response is missing result
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at badResult (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:37"
+40,OneBot v11,群信息,群荣誉信息,get_group_honor_info,"{""group_id"": 2169010946, ""type"": ""all"", ""account"": 3905548034}",失败,314,,"group honor: ActionError: Group honors are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupHonorInfo); no kernel equivalent
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headl"
+41,OneBot v11,群信息,群被忽略的加群请求,get_group_ignore_add_request,"{""account"": 3905548034}",失败,305,,"get_group_ignore_add_request: ActionError: Unsupported operation: get_group_ignore_add_request
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources"
+42,OneBot v11,群信息,群忽略通知,get_group_ignored_notifies,"{""account"": 3905548034}",失败,203,,"get_group_ignored_notifies: ActionError: General notify pages do not verify ignored-only filtering or complete ignored-list retrieval
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClie"
+43,OneBot v11,群管理,改群名,set_group_name,"{""group_id"": 2169010946, ""group_name"": ""test-QSICK实测"", ""account"": 3905548034}",成功,621,set_group_name → 成功,
+44,OneBot v11,群管理,改群名片（自己）,set_group_card,"{""group_id"": 2169010946, ""user_id"": 3905548034, ""card"": ""QSICK实测名片"", ""account"": 3905548034}",成功,1084,set_group_card → 成功,
+45,OneBot v11,群管理,设置头衔,set_group_special_title,"{""group_id"": 2169010946, ""user_id"": 1927676487, ""special_title"": ""QSICK实测"", ""account"": 3905548034}",成功,444,set_group_special_title → 成功,目标选第三方成员（原本无头衔，还原为空串）
+46,OneBot v11,群管理,清空头衔（空串）,set_group_special_title,"{""group_id"": 2169010946, ""user_id"": 1927676487, ""special_title"": """", ""account"": 3905548034}",成功,525,,验证空串能否清除头衔。实测：返回 ok 但头衔保持不变，无法用空串清除
+47,OneBot v11,群管理,设置管理员（设为再取消）,set_group_admin,"{""group_id"": 2169010946, ""user_id"": 1927676487, ""enable"": true, ""account"": 3905548034}",成功,881,set_group_admin → 成功,目标选第三方普通成员；不碰 2208948865 —— 他本来就是管理员，还原时取消会把他降级
+48,OneBot v11,群管理,禁言成员 60 秒,set_group_ban,"{""group_id"": 2169010946, ""user_id"": 2208948865, ""duration"": 60, ""account"": 3905548034}",成功,550,set_group_ban → 成功,
+49,OneBot v11,群管理,全员禁言（开）,set_group_whole_ban,"{""group_id"": 2169010946, ""enable"": true, ""account"": 3905548034}",成功,561,set_group_whole_ban → 成功,
+50,OneBot v11,群管理,踢人参数校验（不真实移出）,set_group_kick,"{""group_id"": 2169010946, ""user_id"": 10001, ""reject_add_request"": false, ""account"": 3905548034}",失败,521,,"kick member: ActionError: Target is not in the complete member list; kick not issued
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at confirmKick (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headle"
+51,OneBot v11,群管理,踢人（真实）,,,未执行,0,,两表均无邀请入群接口，踢出后无法由本程序恢复，故不执行
+52,OneBot v11,群管理,退群 / 解散群,,,未执行,0,,需求排除；且无重新拉回接口，不可恢复
+53,OneBot v11,群管理,设置群头像,,,未执行,0,,会覆盖群头像，原图无法由本程序还原
+54,OneBot v11,群管理,设置群加群选项,set_group_add_option,"{""group_id"": 2169010946, ""add_type"": 1, ""account"": 3905548034}",失败,291,,"set_group_add_option: ActionError: Unsupported operation: set_group_add_option
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_ac"
+55,OneBot v11,群管理,设置群搜索选项,set_group_search,"{""group_id"": 2169010946, ""search"": true, ""account"": 3905548034}",失败,207,,"set_group_search: ActionError: Unsupported operation: set_group_search
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cj"
+56,OneBot v11,群管理,设置群成员邀请策略,set_group_member_invite_policy,"{""group_id"": 2169010946, ""policy"": 1, ""account"": 3905548034}",失败,316,,"set_group_member_invite_policy: ActionError: Unsupported operation: set_group_member_invite_policy
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resou"
+57,OneBot v11,群文件,群根目录文件列表,get_group_root_files,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,1136,,
+58,OneBot v11,群文件,创建群文件夹,create_group_file_folder,"{""group_id"": 2169010946, ""name"": ""QSICK实测文件夹"", ""account"": 3905548034}",失败,111809,,"create folder: the service accepted 'QSICK实测文件夹' but it did not appear in the group file listing; the folder may exist but cannot be identified, inspect the group files"
+59,OneBot v11,群文件,上传群文件,upload_group_file,"{""group_id"": 2169010946, ""file"": ""D:\\projects\\milky实现\\api_probe\\assets\\qsick-probe.txt"", ""name"": ""qsick-probe.txt"", ""folder"": ""/"", ""account"": 3905548034}",成功,1587,,
+60,OneBot v11,群文件,重命名群文件夹,rename_group_file_folder,"{""group_id"": 2169010946, ""folder_id"": """", ""new_folder_name"": ""QSICK实测文件夹2"", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+61,OneBot v11,群文件,删除群文件夹,delete_group_file_folder,"{""group_id"": 2169010946, ""folder_id"": """", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+62,OneBot v11,群文件,群文件系统信息,get_group_file_system_info,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,2055,,
+63,OneBot v11,群文件,上传私聊文件,upload_private_file,"{""user_id"": 2208948865, ""file"": ""D:\\projects\\milky实现\\api_probe\\assets\\qsick-probe.txt"", ""name"": ""qsick-probe.txt"", ""account"": 3905548034}",成功,3033,,
+64,OneBot v11,互动,群戳一戳,group_poke,"{""group_id"": 2169010946, ""user_id"": 2208948865, ""account"": 3905548034}",成功,2181,,
+65,OneBot v11,互动,好友戳一戳,friend_poke,"{""user_id"": 2208948865, ""account"": 3905548034}",失败,2141,,"send poke: ActionError: group_id must be a positive safe integer or decimal string
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at invalid (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_act"
+66,OneBot v11,互动,通用戳一戳,send_poke,"{""group_id"": 2169010946, ""user_id"": 2208948865, ""account"": 3905548034}",成功,1925,,
+67,OneBot v11,互动,好友点赞,send_like,"{""user_id"": 2208948865, ""times"": 1, ""account"": 3905548034}",成功,1868,,
+68,OneBot v11,互动,群表情回应（添加）,set_msg_emoji_like,"{""message_id"": ""7787715332477330870"", ""emoji_id"": ""1"", ""set"": true, ""account"": 3905548034}",失败,16,,set_msg_emoji_like: 'bool' object is not callable
+69,OneBot v11,互动,取消息表情回应,get_msg_emoji_likes,"{""message_id"": ""7787715332477330870"", ""account"": 3905548034}",失败,1856,,"emoji likes: ActionError: Unsupported operation: message.emoji_likes
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:"
+70,OneBot v11,精华与公告,取群精华列表,get_essence_msg_list,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,1848,,"get_essence_msg_list: ActionError: The client refuses essence listing for this account (errCode 5 on every group tested); set and remove work, listing does not. NapCat reads it over HTTP with cookies and this session exposes no cookie getter.
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versio"
+71,OneBot v11,精华与公告,设为精华,set_essence_msg,"{""message_id"": ""7787715332477330870"", ""account"": 3905548034}",失败,1835,,"set_essence_msg: ActionError: group_id must be a positive canonical decimal ID
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at invalid (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions"
+72,OneBot v11,精华与公告,移出精华,delete_essence_msg,"{""message_id"": ""7787715332477330870"", ""account"": 3905548034}",失败,1806,,"delete_essence_msg: ActionError: group_id must be a positive canonical decimal ID
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at invalid (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_acti"
+73,OneBot v11,精华与公告,设为精华（v11 补 group_id/msg_seq/msg_random）,set_essence_msg,"{""message_id"": ""7787715332477330870"", ""group_id"": 2169010946, ""msg_seq"": ""1560"", ""msg_random"": ""0"", ""account"": 3905548034}",成功,1754,delete_essence_msg → 成功,诊断用：v11 只给 message_id 会报 group_id 缺失，补全三个参数后可成功
+74,OneBot v11,精华与公告,取群公告,_get_group_notice,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,1736,,"_get_group_notice: ActionError: Group notices are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupNotice); no kernel equivalent
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\h"
+75,OneBot v11,精华与公告,发群公告,_send_group_notice,"{""group_id"": 2169010946, ""content"": ""QSICK 实测公告"", ""account"": 3905548034}",失败,1788,,"_send_group_notice: ActionError: Setting a group notice uses the same HTTP endpoint as reading one; unavailable for the same reason
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient"
+76,OneBot v11,精华与公告,删群公告,,,未执行,0,,需先拿到公告 id；本轮只发一条公告，删除会破坏上一条用例的可见结果
+77,OneBot v11,通知与请求,群通知列表,get_group_notices,"{""count"": 20, ""account"": 3905548034}",成功,1788,,
+78,OneBot v11,通知与请求,处理群请求,,,未执行,0,,没有待处理申请，无法构造真实 flag/notification_seq
+79,OneBot v11,通知与请求,取好友请求,get_friend_requests,"{""account"": 3905548034}",成功,292,,5 条；含 flag/user_id_uid/user_id（扩展 API）
+80,OneBot v11,群文件,按文件夹取文件列表,get_group_files_by_folder,"{""group_id"": 2169010946, ""folder_id"": """", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+81,OneBot v11,群文件,取群文件下载链接,get_group_file_url,"{""group_id"": 2169010946, ""file_id"": ""/e3bec020-37d4-479e-841f-bdce22e0a10d"", ""account"": 3905548034}",成功,490,,
+82,OneBot v11,群文件,重命名群文件,rename_group_file,"{""group_id"": 2169010946, ""file_id"": ""/e3bec020-37d4-479e-841f-bdce22e0a10d"", ""current_parent_directory"": ""/"", ""new_name"": ""qsick-probe-renamed.txt"", ""account"": 3905548034}",成功,1671,,
+83,OneBot v11,群文件,移动群文件,move_group_file,"{""group_id"": 2169010946, ""file_id"": ""/e3bec020-37d4-479e-841f-bdce22e0a10d"", ""current_parent_directory"": ""/"", ""target_parent_directory"": """", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+84,OneBot v11,群文件,删除群文件,delete_group_file,"{""group_id"": 2169010946, ""file_id"": ""/e3bec020-37d4-479e-841f-bdce22e0a10d"", ""account"": 3905548034}",成功,1838,,
+85,OneBot v11,群文件,取私聊文件下载链接,get_private_file_url,"{""user_id"": 2208948865, ""file_id"": ""02efc9e8f95b09df4de35ea1c783c368_45848872-ebca-11f1-8d5f-cdc85c683110"", ""account"": 3905548034}",失败,26,,missing required parameter 'file_hash'
+86,OneBot v11,事件流,SSE 事件推送,GET http://127.0.0.1:3098/,Accept: text/event-stream,成功,8000,,"content-type=text/event-stream; charset=utf-8; 收到 3 帧: meta_event, message/group, message/group"
+87,Milky,端点自检,登录信息,get_login_info,"{""account"": 3905548034}",成功,8,,
+88,Milky,端点自检,协议端信息,get_impl_info,"{""account"": 3905548034}",成功,2,,
+89,Milky,消息,私聊文本,send_private_message,"{""user_id"": 2208948865, ""message"": [{""type"": ""text"", ""data"": {""text"": ""QSICK 实测 私聊文本""}}], ""account"": 3905548034}",成功,1247,,
+90,Milky,消息,私聊图片（base64）,send_private_message,"{""user_id"": 2208948865, ""message"": [{""type"": ""image"", ""data"": {""file"": ""base64://iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==""}}], ""account"": 3905548034}",成功,1635,,
+91,Milky,消息,私聊表情,send_private_message,"{""user_id"": 2208948865, ""message"": [{""type"": ""face"", ""data"": {""id"": ""1""}}], ""account"": 3905548034}",成功,1614,,
+92,Milky,消息,群文本,send_group_message,"{""group_id"": 2169010946, ""message"": [{""type"": ""text"", ""data"": {""text"": ""QSICK 实测 群文本""}}], ""account"": 3905548034}",成功,2439,,
+93,Milky,消息,群 @某人,send_group_message,"{""group_id"": 2169010946, ""message"": [{""type"": ""at"", ""data"": {""qq"": ""2208948865""}}, {""type"": ""text"", ""data"": {""text"": "" 群 @ 测试""}}], ""account"": 3905548034}",成功,1703,,
+94,Milky,消息,群图片（base64）,send_group_message,"{""group_id"": 2169010946, ""message"": [{""type"": ""image"", ""data"": {""file"": ""base64://iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==""}}], ""account"": 3905548034}",成功,2367,,这条不撤回，留给后面的精华/表情回应用例做目标
+95,Milky,消息,群表情,send_group_message,"{""group_id"": 2169010946, ""message"": [{""type"": ""face"", ""data"": {""id"": ""1""}}], ""account"": 3905548034}",成功,1678,,
+96,Milky,消息,群引用回复,send_group_message,"{""group_id"": 2169010946, ""message"": [{""type"": ""reply"", ""data"": {""message_seq"": ""1568""}}, {""type"": ""text"", ""data"": {""text"": "" 引用回复""}}], ""account"": 3905548034}",失败,1744,,"send message: ActionError: reply message_id must be an exact positive decimal string, bigint, or safe integer
+    at D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_sender.cjs:87:56
+    at async Object.send (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-522"
+97,Milky,消息,群引用回复（Milky 换 message_id 再试）,send_group_message,"{""group_id"": 2169010946, ""message"": [{""type"": ""reply"", ""data"": {""message_id"": ""7787716367214041932""}}, {""type"": ""text"", ""data"": {""text"": "" 引用回复（非规范字段）""}}], ""account"": 3905548034}",失败,1686,,"send message: ActionError: reply message_id must be an exact positive decimal string, bigint, or safe integer
+    at D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_sender.cjs:87:56
+    at async Object.send (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-522"
+98,Milky,消息,群引用回复（改用 id 字段）,send_group_message,"{""group_id"": 2169010946, ""message"": [{""type"": ""reply"", ""data"": {""id"": ""7787716367214041932""}}, {""type"": ""text"", ""data"": {""text"": "" 引用回复（id 字段）""}}], ""account"": 3905548034}",成功,1680,,诊断用：实测两个协议都只认 OneBot 的 `id`，Milky 规范的 message_seq 不被接受
+99,Milky,消息,通用发送 send_msg（群）,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+100,Milky,消息,通用发送 send_msg（私聊）,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+101,Milky,消息,字符串形式的 CQ 码,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+102,Milky,消息,按消息号取消息,get_message,"{""message_scene"": ""group"", ""peer_id"": 2169010946, ""message_seq"": ""1566"", ""account"": 3905548034}",成功,1547,,
+103,Milky,消息,群历史消息,get_history_messages,"{""message_scene"": ""group"", ""peer_id"": 2169010946, ""limit"": 10, ""account"": 3905548034}",成功,1329,,
+104,Milky,消息,私聊历史消息,get_history_messages,"{""message_scene"": ""friend"", ""peer_id"": 2208948865, ""limit"": 10, ""account"": 3905548034}",成功,651,,
+105,Milky,消息,标记群消息已读,mark_message_as_read,"{""message_scene"": ""group"", ""peer_id"": 2169010946, ""message_seq"": ""1566"", ""account"": 3905548034}",失败,302,,"mark as read: ActionError: Unsupported operation: message.read
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:910:75"
+106,Milky,消息,标记私聊消息已读,mark_message_as_read,"{""message_scene"": ""friend"", ""peer_id"": 2208948865, ""message_seq"": ""2099"", ""account"": 3905548034}",失败,213,,"mark as read: ActionError: Unsupported operation: message.read
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:910:75"
+107,Milky,消息,撤回群消息,recall_group_message,"{""group_id"": 2169010946, ""message_seq"": ""1566"", ""account"": 3905548034}",成功,634,,
+108,Milky,消息,撤回私聊消息,recall_private_message,"{""user_id"": 2208948865, ""message_seq"": ""2099"", ""account"": 3905548034}",成功,649,,
+109,Milky,群信息,群列表,get_group_list,"{""account"": 3905548034}",成功,360,,
+110,Milky,群信息,群信息,get_group_info,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,13,,
+111,Milky,群信息,群详细信息,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+112,Milky,群信息,群成员列表,get_group_member_list,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,1,,
+113,Milky,群信息,群成员信息,get_group_member_info,"{""group_id"": 2169010946, ""user_id"": 2208948865, ""account"": 3905548034}",成功,201,,
+114,Milky,群信息,群禁言列表,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+115,Milky,群信息,群 @全体 剩余次数,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+116,Milky,群信息,群系统消息,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+117,Milky,群信息,好友列表,get_friend_list,"{""account"": 3905548034}",成功,420,,
+118,Milky,群信息,好友信息,get_friend_info,"{""user_id"": 2208948865, ""account"": 3905548034}",成功,529,,v11 标准表里没有 get_friend_info，只有 get_friend_list
+119,Milky,群信息,好友备注,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+120,Milky,群信息,群备注,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+121,Milky,群信息,群分享链接,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+122,Milky,群信息,群荣誉信息,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+123,Milky,群信息,群被忽略的加群请求,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+124,Milky,群信息,群忽略通知,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+125,Milky,群管理,改群名,set_group_name,"{""group_id"": 2169010946, ""group_name"": ""test-QSICK实测"", ""account"": 3905548034}",成功,653,set_group_name → 成功,
+126,Milky,群管理,改群名片（自己）,set_group_member_card,"{""group_id"": 2169010946, ""user_id"": 3905548034, ""card"": ""QSICK实测名片"", ""account"": 3905548034}",成功,1196,set_group_member_card → 成功,
+127,Milky,群管理,设置头衔,set_group_member_special_title,"{""group_id"": 2169010946, ""user_id"": 1927676487, ""special_title"": ""QSICK实测"", ""account"": 3905548034}",成功,644,set_group_member_special_title → 成功,目标选第三方成员（原本无头衔，还原为空串）
+128,Milky,群管理,清空头衔（空串）,set_group_member_special_title,"{""group_id"": 2169010946, ""user_id"": 1927676487, ""special_title"": """", ""account"": 3905548034}",成功,482,,验证空串能否清除头衔。实测：返回 ok 但头衔保持不变，无法用空串清除
+129,Milky,群管理,设置管理员（设为再取消）,set_group_member_admin,"{""group_id"": 2169010946, ""user_id"": 1927676487, ""is_set"": true, ""account"": 3905548034}",成功,676,set_group_member_admin → 成功,目标选第三方普通成员；不碰 2208948865 —— 他本来就是管理员，还原时取消会把他降级
+130,Milky,群管理,禁言成员 60 秒,set_group_member_mute,"{""group_id"": 2169010946, ""user_id"": 2208948865, ""duration"": 60, ""account"": 3905548034}",成功,458,set_group_member_mute → 成功,
+131,Milky,群管理,全员禁言（开）,set_group_whole_mute,"{""group_id"": 2169010946, ""is_mute"": true, ""account"": 3905548034}",成功,643,set_group_whole_mute → 成功,
+132,Milky,群管理,踢人参数校验（不真实移出）,kick_group_member,"{""group_id"": 2169010946, ""user_id"": 10001, ""reject_add_request"": false, ""account"": 3905548034}",失败,547,,"kick member: ActionError: Target is not in the complete member list; kick not issued
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at confirmKick (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headle"
+133,Milky,群管理,踢人（真实）,,,未执行,0,,两表均无邀请入群接口，踢出后无法由本程序恢复，故不执行
+134,Milky,群管理,退群 / 解散群,,,未执行,0,,需求排除；且无重新拉回接口，不可恢复
+135,Milky,群管理,设置群头像,,,未执行,0,,会覆盖群头像，原图无法由本程序还原
+136,Milky,群管理,设置群加群选项,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+137,Milky,群管理,设置群搜索选项,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+138,Milky,群管理,设置群成员邀请策略,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+139,Milky,群文件,群根目录文件列表,get_group_files,"{""group_id"": 2169010946, ""account"": 3905548034}",成功,684,,
+140,Milky,群文件,创建群文件夹,create_group_folder,"{""group_id"": 2169010946, ""folder_name"": ""QSICK实测文件夹"", ""account"": 3905548034}",失败,120030,,传输错误: TimeoutError: timed out
+141,Milky,群文件,上传群文件,upload_group_file,"{""group_id"": 2169010946, ""file_uri"": ""D:\\projects\\milky实现\\api_probe\\assets\\qsick-probe.txt"", ""file_name"": ""qsick-probe.txt"", ""parent_folder_id"": ""/"", ""account"": 3905548034}",成功,1513,,
+142,Milky,群文件,重命名群文件夹,rename_group_folder,"{""group_id"": 2169010946, ""folder_id"": """", ""new_folder_name"": ""QSICK实测文件夹2"", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+143,Milky,群文件,删除群文件夹,delete_group_folder,"{""group_id"": 2169010946, ""folder_id"": """", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+144,Milky,群文件,群文件系统信息,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+145,Milky,群文件,上传私聊文件,upload_private_file,"{""user_id"": 2208948865, ""file_uri"": ""D:\\projects\\milky实现\\api_probe\\assets\\qsick-probe.txt"", ""file_name"": ""qsick-probe.txt"", ""account"": 3905548034}",成功,2666,,
+146,Milky,互动,群戳一戳,send_group_nudge,"{""group_id"": 2169010946, ""user_id"": 2208948865, ""account"": 3905548034}",成功,1745,,
+147,Milky,互动,好友戳一戳,send_friend_nudge,"{""user_id"": 2208948865, ""account"": 3905548034}",失败,1770,,"send poke: ActionError: group_id must be a positive safe integer or decimal string
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at invalid (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_act"
+148,Milky,互动,通用戳一戳,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+149,Milky,互动,好友点赞,send_profile_like,"{""user_id"": 2208948865, ""count"": 1, ""account"": 3905548034}",失败,1774,,"send like: ActionError: 今日同一好友点赞数已达上限
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at resultCode (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:101:3)
+    at executeInner (D:\pr"
+150,Milky,互动,群表情回应（添加）,send_group_message_reaction,"{""group_id"": 2169010946, ""message_seq"": ""1568"", ""reaction"": ""1"", ""reaction_type"": ""face"", ""is_add"": true, ""account"": 3905548034}",失败,21,,missing required parameter 'message_id'
+151,Milky,互动,取消息表情回应,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+152,Milky,精华与公告,取群精华列表,get_group_essence_messages,"{""group_id"": 2169010946, ""page_index"": 0, ""page_size"": 10, ""account"": 3905548034}",失败,1677,,"get_essence_msg_list: ActionError: The client refuses essence listing for this account (errCode 5 on every group tested); set and remove work, listing does not. NapCat reads it over HTTP with cookies and this session exposes no cookie getter.
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versio"
+153,Milky,精华与公告,设为精华,set_group_essence_message,"{""group_id"": 2169010946, ""message_seq"": ""1568"", ""is_set"": true, ""account"": 3905548034}",失败,21,,set_group_essence_message: essence requires the real msg_random; not present in message cache
+154,Milky,精华与公告,移出精华,set_group_essence_message,"{""group_id"": 2169010946, ""message_seq"": ""1568"", ""is_set"": false, ""account"": 3905548034}",失败,15,,set_group_essence_message: essence requires the real msg_random; not present in message cache
+155,Milky,精华与公告,设为精华（v11 补 group_id/msg_seq/msg_random）,,,该协议无此能力,0,,另一协议有此能力，本协议未对应
+156,Milky,精华与公告,取群公告,get_group_announcements,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,1759,,"_get_group_notice: ActionError: Group notices are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupNotice); no kernel equivalent
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\h"
+157,Milky,精华与公告,发群公告,send_group_announcement,"{""group_id"": 2169010946, ""content"": ""QSICK 实测公告"", ""account"": 3905548034}",失败,1654,,"_send_group_notice: ActionError: Setting a group notice uses the same HTTP endpoint as reading one; unavailable for the same reason
+    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
+    at executeInner (D:\projects\QSICK\headlessClient"
+158,Milky,精华与公告,删群公告,,,未执行,0,,需先拿到公告 id；本轮只发一条公告，删除会破坏上一条用例的可见结果
+159,Milky,通知与请求,群通知列表,get_group_notifications,"{""limit"": 20, ""account"": 3905548034}",失败,1,,get_group_notifications: unsupported Milky API 'get_group_notifications': 返回值形状不同：内部按 flag 组织，Milky 要 notification_seq
+160,Milky,通知与请求,处理群请求,,,未执行,0,,没有待处理申请，无法构造真实 flag/notification_seq
+161,Milky,通知与请求,取好友请求,get_friend_requests,"{""limit"": 20, ""is_filtered"": false, ""account"": 3905548034}",成功,428,,5 条；FriendRequest 字段符合规范
+162,Milky,群文件,按文件夹取文件列表,get_group_files,"{""group_id"": 2169010946, ""parent_folder_id"": """", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+163,Milky,群文件,取群文件下载链接,get_group_file_download_url,"{""group_id"": 2169010946, ""file_id"": ""/272af0b1-2bd5-49fb-a9b8-23248aaac08b"", ""account"": 3905548034}",成功,855,,
+164,Milky,群文件,重命名群文件,rename_group_file,"{""group_id"": 2169010946, ""file_id"": ""/272af0b1-2bd5-49fb-a9b8-23248aaac08b"", ""parent_folder_id"": ""/"", ""new_file_name"": ""qsick-probe-renamed.txt"", ""account"": 3905548034}",成功,1720,,
+165,Milky,群文件,移动群文件,move_group_file,"{""group_id"": 2169010946, ""file_id"": ""/272af0b1-2bd5-49fb-a9b8-23248aaac08b"", ""parent_folder_id"": ""/"", ""target_folder_id"": """", ""account"": 3905548034}",前置缺失,0,,缺少 folder_id（上一步未产出）
+166,Milky,群文件,删除群文件,delete_group_file,"{""group_id"": 2169010946, ""file_id"": ""/272af0b1-2bd5-49fb-a9b8-23248aaac08b"", ""account"": 3905548034}",成功,1603,,
+167,Milky,群文件,取私聊文件下载链接,get_private_file_download_url,"{""user_id"": 2208948865, ""file_id"": ""02efc9e8f95b09df4de35ea1c783c368_cf38ddb6-ebca-11f1-bb3a-bb10544265ba"", ""file_hash"": """", ""account"": 3905548034}",前置缺失,0,,缺少 pfile_hash（上一步未产出）
+168,Milky,事件流,SSE 事件推送,GET http://127.0.0.1:3099/event,Accept: text/event-stream,成功,8000,,"content-type=text/event-stream; charset=utf-8; 收到 2 帧: message_receive, message_receive"
+169,OneBot v11,系统,按域取 cookie,get_cookies,"{""domain"": ""user.qzone.qq.com"", ""account"": 3905548034}",成功,,,2026-12-01 手工验证：13 个 cookie，含 skey/p_skey；qun.qq.com 11 个
+170,OneBot v11,系统,取 CSRF token,get_csrf_token,"{""account"": 3905548034}",成功,,,2026-12-01：token=3403663
+171,OneBot v11,系统,取登录凭证,get_credentials,"{""account"": 3905548034}",成功,,,2026-12-01：token=3403663
+172,Milky,通知与请求,取过滤箱好友请求,get_friend_requests,"{""limit"": 20, ""is_filtered"": true, ""account"": 3905548034}",成功,507,,1 条；initiator_id=0（uid 未在资料缓存）
+173,Milky,通知与请求,同意好友请求,accept_friend_request,"{""initiator_uid"": ""u_mU9tDR38T6lPzQYaUCR8Aw"", ""account"": 3905548034}",成功,504,,重试已同意申请 retcode 0；好友数不变
+174,Milky,通知与请求,拒绝好友请求,reject_friend_request,"{""initiator_uid"": ""u_does_not_exist"", ""account"": 3905548034}",失败,556,,NOT_FOUND：参数已到内核；未执行真实拒绝
+175,Milky,通知与请求,拒绝过滤箱好友请求,reject_friend_request,"{""initiator_uid"": ""u_wklpeTJaUWbU_kdej53lCw"", ""is_filtered"": true, ""account"": 3905548034}",失败,2,,-400：过滤箱只能同意
+176,OneBot v11,富媒体发送,发送语音(silk),send_group_msg,"[{""type"":""record""}]",成功,1454,,3475 字节 silk 直通，message 7788914410139141079
+177,OneBot v11,富媒体发送,发送视频,send_group_msg,"[{""type"":""video""}]",成功,2216,,封面为首帧；旧 ffmpeg 需 scale=320:-1，message 7788915430976382188
+178,OneBot v11,富媒体发送,骰子,send_group_msg,"[{""type"":""dice""}]",成功,800,,faceIndex 358
+179,OneBot v11,富媒体发送,猜拳,send_group_msg,"[{""type"":""rps""}]",成功,825,,faceIndex 359
+180,OneBot v11,富媒体发送,位置卡片(带坐标),send_group_msg,"[{""type"":""location"",""data"":{""lat"":""32.015953"",""lng"":""118.939568""}}]",成功,700,,codec 实发复测通过（message 7788935290377272906）：from_account=3905548034，uint64_peer_account=2169010946；标准字段是 lon，lng 已加别名
+181,OneBot v11,富媒体发送,推荐群卡片,send_group_msg,"[{""type"":""contact"",""data"":{""type"":""group"",""id"":""2169010946""}}]",成功,939,,message 7788912708109118883
+182,OneBot v11,富媒体发送,商城表情,send_group_msg,"[{""type"":""mface"",""data"":{""emoji_id"":""2603""}}]",失败,200,,缺 key：需带 key 的表情包消息，报 INVALID_MFACE
+183,OneBot v11,富媒体发送,收藏表情列表,fetch_custom_face,"{""count"":3}",成功,0,"count=3；返回 {count, faces}，元素含 uin/emoId/emoPath",原生调用已通（需 4 参数），返回形状已改为对象，待重启会话复测
+184,OneBot v11,媒体取址,图片只给 file_id（NTV2 形态）,get_image,"{""file_id"":""EhRQ9zclsze3x7o5PMxH821rQrZ3yxjYn0sg_woo493Oyo21mAMyBHByb2RQgL2jAVoQpWahlVeyg1nEx1kaZto3nnoC1z2CAQJuag""}",成功,819,,url 带 &spec=0；下载 HTTP 200 / 1232856 B / image/png，与元素 file_size 一致
+185,OneBot v11,媒体取址,图片 md5 形态 fileid,get_image,"{""file_id"":""11552c0d…（32 位 md5）""}",成功,700,,改走 gchatpic_new 直链（不需 rkey），HTTP 200；同 fileid 拼 /download 必 400
+186,OneBot v11,媒体取址,群文件直链,get_file,"{""file_id"":""/f5e26afb-f288-485f-8f03-247e488a8386"",""chat_type"":""group"",""chat_id"":2169010946}",成功,982,,HTTP 200 / 2315046 B / image/jpeg（tjc-download.ftn.qq.com），与元素 file_size 一致
+187,OneBot v11,媒体取址,私聊文件直链,get_file,"{""file_id"":""81e2a983f95b09df4de35ea1c783c368_5da0b8ca-ed98-11f1-85e2-339cf2e9c523"",""chat_type"":""private"",""chat_id"":2208948865}",成功,1034,,HTTP 200 / 129959 B（OIDB 0xE37_1200，服务端 IP:port）
+188,OneBot v11,媒体取址,标识符不在消息缓存,get_image,"{""file_id"":""not-in-cache-xyz""}",失败,2883,,明确要求 chat_type+chat_id，不猜地址
+189,OneBot v11,闪传,闪传文件列表,get_flash_file_list,"{""file_set_id"":""4d11885d-fc81-418d-915f-40822220b839""}",成功,400,,返回 logo.png / 1232856 B；fileset_id 来自闪传 markdown 卡片的 mqqapi 深链
+190,OneBot v11,闪传,闪传下载地址（指定文件名）,get_flash_file_url,"{""file_set_id"":""4d11885d-fc81-418d-915f-40822220b839"",""file_name"":""logo.png""}",成功,502,,HTTP 200 / 1232856 B / PNG 魔数；startFileTransferUrl 收的是文件对象
+191,OneBot v11,闪传,闪传下载地址（单文件自动选中）,get_flash_file_url,"{""file_set_id"":""4d11885d-fc81-418d-915f-40822220b839""}",成功,506,,与指定 file_name 返回同一地址
+192,OneBot v11,好友,最近会话（别名路径）,get_recent_contact,"{""count"":3}",成功,151,,传输层 list_fields 补 recent.contacts 别名前恒定 1502 invalid payload
+193,OneBot v11,好友,单向好友,get_unidirectional_friend_list,{},失败,182,,UNSUPPORTED 并带原因：需自定义命令名 MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0；不返回空列表

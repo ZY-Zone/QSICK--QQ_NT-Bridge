@@ -311,6 +311,10 @@ class Runtime:
         self.rkey = RKeyManager(self.transport, provider_url=self.config.rkey_url)
         self.media = MediaResolver(self.transport, self.rkey)
         self.mapper = EventMapper(self.config, self.store, self.media, self_id=0)
+        # mapper.login 是运行时级视图（"至少有一个实例在线"），只够表达"整体还能不能用"。
+        # 心跳里的 status 与 `get_status` 的动作回答必须是同一个口径，所以这里给它一个按账号
+        # 取状态的函数——否则同一个号在动作里说离线、在心跳里说在线。
+        self.mapper.account_status = self.account_status
         # mapper.login 决定心跳里的 online 字段。实例化时还一无所知，
         # 交给一个视图对象，登录状态变化后不需要重新赋值。
         self.mapper.login = _LoginView(self)
@@ -1183,13 +1187,64 @@ class Runtime:
 
     # ------------------------------------------------------- per-account network
 
+    def account_status(self, account: Any) -> dict[str, Any]:
+        """One account's status, from the snapshot the WebUI renders.
+
+        The single place this question is answered: `get_status` (OneBot), the heartbeat's
+        `status` block and the accounts page all end up here, so they cannot disagree the way
+        an aggregate view and a per-session row used to.
+
+        Falls back to the login map for a runtime with no session rows (another transport), and
+        reports "not online" for an account nothing knows about -- an absent session is not
+        evidence of being online.
+        """
+        wanted = str(account or "").strip()
+        number = int(wanted) if wanted.isdigit() else 0
+        for row in self.session_rows():
+            if str((row.get("account") or {}).get("uin") or "") != wanted:
+                continue
+            logged_in = bool(row.get("logged_in"))
+            return {
+                # `online` means "this account can be used": a session that is up but not logged
+                # in is not online, whatever its connection state says.
+                "online": bool(row.get("running")) and logged_in,
+                "good": logged_in,
+                "user_id": number,
+                "nickname": str((row.get("account") or {}).get("nickname") or ""),
+            }
+        for state in self._logins.values():
+            if str(getattr(state, "uin", "")) != wanted:
+                continue
+            logged_in = bool(state.logged_in)
+            return {
+                # `LoginState.online` defaults to True and is only cleared on logout, so it must be
+                # combined with `logged_in`.
+                "online": logged_in and bool(state.online),
+                "good": logged_in,
+                "user_id": number,
+                "nickname": str(state.nickname or ""),
+            }
+        return {"online": False, "good": False, "user_id": number, "nickname": ""}
+
     def _active_accounts(self) -> list[str]:
         """Accounts that are logged in right now.
 
-        The account is `state.uin`, not the registry key: `_logins` is keyed by instance id for headless
-        instances ("C0") and by uin for pipe sessions, but the account is what owns a network profile.
+        The answer comes from the session rows the WebUI renders, so the overview and the accounts page
+        cannot disagree. Before this, the rows said one thing (a session is logged in) and this said
+        another (the login map, which is event-driven and keeps an account after its session goes away).
+
+        Falls back to the login map when there are no session rows at all -- a runtime served by another
+        transport still records logins there, and an empty list would read as "nothing is logged in".
         """
         accounts: set[str] = set()
+        for row in self.session_rows():
+            if not row.get("logged_in"):
+                continue
+            uin = str((row.get("account") or {}).get("uin") or "").strip()
+            if uin and uin != "0":
+                accounts.add(uin)
+        if accounts:
+            return sorted(accounts)
         for state in self._logins.values():
             if not state.logged_in:
                 continue
@@ -1538,12 +1593,23 @@ class Runtime:
             if state is None or not state.logged_in:
                 self._logins[account] = LoginState(
                     logged_in=True, uin=account,
-                    nickname="" if state is None else state.nickname, online=True)
+                    nickname=str(link.state.nickname or ("" if state is None else state.nickname)),
+                    online=True)
                 if self._primary_instance is None or self.self_id == 0:
                     self._primary_instance = account
                 self.instances.refresh_accounts()
                 log.info("account reported by its session", account=account)
                 await self.sync_account_network(reason="session state link")
+            # 昵称是"补"出来的：状态帧里没有它（登录回调只给 uin/uid），所以每账号问一次会话自己。
+            # 拿到后同时写进 link 状态与 _logins——WebUI 的行与 get_status 因此读到同一个值。
+            if not link.state.nickname and getattr(link, "_nickname_pulled_for", "") != account:
+                link._nickname_pulled_for = account
+                nickname = await link.fetch_nickname()
+                if nickname:
+                    current = self._logins.get(account)
+                    if current is not None:
+                        current.nickname = nickname
+                    log.debug("account nickname learned from its session", account=account)
         self.publish_account_sessions()
         await self.sync_account_network(reason="session state")
 

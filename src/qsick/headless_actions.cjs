@@ -654,6 +654,59 @@ function createActionDispatcher(options = {}) {
       member_count: resultInteger(g.memberCount ?? g.memberNum, 'member_count'),
       max_member_count: resultInteger(g.maxMember ?? g.maxMemberNum, 'max_member_count') };
   }
+  // 这个会话自己的昵称。
+  //
+  // `options.getIdentity()` 只回 uin/uid —— 本客户端的登录回调就只给这两个，所以昵称一直是空的，
+  // 而 QSICK 的状态行（WebUI 账号页与 OneBot get_status 共用同一份）要显示它。这里用一个 Profile
+  // 查询补上，并按 uin 缓存：一个进程内昵称不会变，而 `login.info` 在状态路径上被调用，必须便宜。
+  //
+  // 不用 `service()`：它会直接抛 UNSUPPORTED，而昵称只是装饰——取不到就该退化成空串，
+  // 不能让整个 `login.info` 失败（QSICK 靠它判断"这个会话登录了没有"）。
+  const selfNickname = { uin: '', value: '' };
+  async function resolveSelfNickname(uin, identity) {
+    const wanted = String(uin || '');
+    const fromIdentity = identity && typeof identity.nickname === 'string' ? identity.nickname : '';
+    if (fromIdentity) {
+      selfNickname.uin = wanted;
+      selfNickname.value = fromIdentity;
+      return fromIdentity;
+    }
+    if (wanted && selfNickname.uin === wanted && selfNickname.value) return selfNickname.value;
+    let s = null;
+    try { s = options.getSession(); } catch (error) { s = null; }
+    if (!s || typeof s !== 'object' || typeof s.then === 'function') return '';
+    const userUid = identity && typeof identity.uid === 'string' ? identity.uid : '';
+    try {
+      if (userUid) {
+        const profile = typeof s.getProfileService === 'function' ? s.getProfileService() : null;
+        if (profile && typeof profile.getCoreAndBaseInfo === 'function') {
+          const info = await profile.getCoreAndBaseInfo('qsick', [userUid]);
+          const row = info instanceof Map ? info.get(userUid) : null;
+          const nick = row && row.coreInfo && typeof row.coreInfo.nick === 'string' ? row.coreInfo.nick : '';
+          if (nick) {
+            selfNickname.uin = wanted;
+            selfNickname.value = nick;
+            return nick;
+          }
+        }
+      }
+      if (wanted) {
+        const buddy = typeof s.getBuddyService === 'function' ? s.getBuddyService() : null;
+        if (buddy && typeof buddy.getUserDetailInfoByUin === 'function') {
+          const detail = await buddy.getUserDetailInfoByUin(wanted);
+          const nick = detail && typeof detail.nick === 'string' ? detail.nick : '';
+          if (nick) {
+            selfNickname.uin = wanted;
+            selfNickname.value = nick;
+            return nick;
+          }
+        }
+      }
+    } catch (error) {
+      // 取昵称失败不影响登录状态本身。
+    }
+    return '';
+  }
   function normalizeUser(info, expectedUid) {
     if (!object(info) || !object(info.coreInfo) || !object(info.baseInfo)) badResult('Malformed profile record');
     const c = info.coreInfo;
@@ -1024,7 +1077,11 @@ function createActionDispatcher(options = {}) {
       // The uin is the honest signal: it exists only after QQ has authenticated this session, and it does not
       // flicker. Anything that genuinely needs the listener waits for the events it is missing anyway.
       const userId = resultId(identity.uin, 'uin');
-      return { user_id: userId, uin: userId, nickname: typeof identity.nickname === 'string' ? identity.nickname : typeof identity.nick === 'string' ? identity.nick : '' };
+      // 昵称要自己解析：这个客户端的登录回调只给 uin/uid，`identity.nickname` 一直是空的。
+      // QSICK 的状态行（WebUI 账号页与 get_status 共用）要显示昵称，就得由会话自己回答，
+      // 而不是让上游去猜或再查一次。
+      const nickname = await resolveSelfNickname(userId, identity);
+      return { user_id: userId, uin: userId, nickname };
     }
     const friendListOp = ['friend.list', 'friend.categories', 'friend.statuses', 'friend.relations'].includes(op);
     if (!own(REQUIREMENTS, op) && !friendListOp && op !== 'message.send') fail('UNSUPPORTED', `Unsupported operation: ${op}`, { op });

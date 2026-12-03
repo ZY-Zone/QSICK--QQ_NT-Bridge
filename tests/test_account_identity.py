@@ -85,3 +85,173 @@ def test_get_status_reports_the_requested_account():
     logins = two_accounts()
     result = asyncio.run(_handle(context(ACCOUNTS.account, logins, ACCOUNTS.other)))
     assert result["user_id"] == int(ACCOUNTS.account)
+
+
+def runtime_with_rows(rows, logins, primary):
+    """A runtime whose session rows are the WebUI's own snapshot.
+
+    `account_status` is bound to the real implementation on purpose: `get_status` and the heartbeat
+    both go through it, so the tests must exercise that one function rather than a stub.
+    """
+    from qsick.runtime import Runtime
+
+    runtime = SimpleNamespace(_logins=logins, self_id=int(primary), session_rows=lambda: rows)
+    runtime.account_status = lambda uin: Runtime.account_status(runtime, uin)
+    return runtime
+
+
+def context_with_rows(account, rows, logins, primary):
+    from qsick.onebot.context import ActionContext
+
+    return ActionContext(
+        runtime=runtime_with_rows(rows, logins, primary),
+        transport=SimpleNamespace(), config=SimpleNamespace(), store=SimpleNamespace(),
+        rkey=None, media=None,
+        login=SimpleNamespace(logged_in=True, online=True, uin=primary, nickname="primary",
+                              kicked=False, security_kicked=False, kick_reason=""),
+        account=account,
+    )
+
+
+def test_get_status_reads_the_same_snapshot_the_webui_renders():
+    """`get_status` 与账号页必须同一口径：都读 `session_rows()`。
+
+    以前它读 `ctx.login`（运行时级视图），于是 online/good 是"至少有一个号在线"、
+    nickname 取主实例 —— 两个号分别请求会得到除 user_id 外完全相同的三个字段。
+    """
+    from qsick.onebot.actions.system.get_status import _handle
+
+    rows = [
+        {"tmp_id": "a", "running": True, "logged_in": True, "phase": "ready",
+         "account": {"uin": ACCOUNTS.other, "nickname": "owner"}},
+        {"tmp_id": "b", "running": True, "logged_in": True, "phase": "ready",
+         "account": {"uin": ACCOUNTS.account, "nickname": "member"}},
+    ]
+    logins = two_accounts()
+    owner = asyncio.run(_handle(context_with_rows(ACCOUNTS.other, rows, logins, ACCOUNTS.other)))
+    member = asyncio.run(_handle(context_with_rows(ACCOUNTS.account, rows, logins, ACCOUNTS.other)))
+    assert owner == {"online": True, "good": True,
+                     "user_id": int(ACCOUNTS.other), "nickname": "owner"}
+    assert member == {"online": True, "good": True,
+                      "user_id": int(ACCOUNTS.account), "nickname": "member"}
+
+
+def test_get_status_reports_one_account_offline_while_another_is_up():
+    """正是旧实现的破绽：另一个号在线时，这个号也必须报离线。"""
+    from qsick.onebot.actions.system.get_status import _handle
+
+    rows = [
+        {"tmp_id": "a", "running": True, "logged_in": True, "phase": "ready",
+         "account": {"uin": ACCOUNTS.other, "nickname": "owner"}},
+        # 停掉的会话仍带着原账号（`as_row()` 特意保留），否则这一行没法归给任何号。
+        {"tmp_id": "b", "running": False, "logged_in": False, "phase": "unstarted",
+         "account": {"uin": ACCOUNTS.account, "nickname": "member"}},
+    ]
+    logins = two_accounts()
+    down = asyncio.run(_handle(context_with_rows(ACCOUNTS.account, rows, logins, ACCOUNTS.other)))
+    up = asyncio.run(_handle(context_with_rows(ACCOUNTS.other, rows, logins, ACCOUNTS.other)))
+    assert down["online"] is False and down["good"] is False
+    assert up["online"] is True and up["good"] is True
+
+
+def test_get_status_falls_back_when_the_account_has_no_session_row():
+    """非 pipe 部署没有会话行，仍要按请求账号回答。"""
+    from qsick.onebot.actions.system.get_status import _handle
+
+    logins = two_accounts()
+    result = asyncio.run(_handle(context_with_rows(ACCOUNTS.account, [], logins, ACCOUNTS.other)))
+    assert result["user_id"] == int(ACCOUNTS.account)
+    assert result["nickname"] == "member"
+    assert result["online"] is True
+
+
+def test_active_accounts_comes_from_the_session_rows():
+    """概览页的账号列表与账号页同源，否则两处会各说一套。"""
+    from qsick.runtime import Runtime
+
+    up = {"tmp_id": "a", "running": True, "logged_in": True,
+          "account": {"uin": ACCOUNTS.other, "nickname": "owner"}}
+    down = {"tmp_id": "b", "running": False, "logged_in": False, "account": {}}
+    runtime = SimpleNamespace(_logins=two_accounts(), session_rows=lambda: [up, down])
+    assert Runtime._active_accounts(runtime) == [ACCOUNTS.other]
+
+
+def test_active_accounts_falls_back_to_the_login_map_without_rows():
+    from qsick.runtime import Runtime
+
+    runtime = SimpleNamespace(_logins=two_accounts(), session_rows=lambda: [])
+    assert Runtime._active_accounts(runtime) == sorted([ACCOUNTS.other, ACCOUNTS.account])
+
+
+def test_a_stopped_session_still_names_its_account():
+    """停掉的会话必须还能归给它的号，否则 `get_status` 与账号页都说不清"谁离线了"。"""
+    from qsick.transport.session_link import SessionState
+
+    state = SessionState(uin=ACCOUNTS.account, nickname="member", connected=False,
+                         closing=True, ready=False)
+    row = state.as_row()
+    assert row["logged_in"] is False
+    assert row["account"] == {"uin": ACCOUNTS.account, "nickname": "member"}
+
+
+def test_a_state_frame_without_a_nickname_does_not_erase_the_one_we_have():
+    """昵称是"补"出来的：会话只在解析到之后才报，空值覆盖会把已有的名字冲掉。"""
+    from qsick.transport.session_link import SessionLink
+
+    link = SessionLink(port=1, token="")
+    link._consume('{"type":"state","uin":"' + ACCOUNTS.account + '","nickname":"member"}')
+    assert link.state.nickname == "member"
+    link._consume('{"type":"state","uin":"' + ACCOUNTS.account + '"}')
+    assert link.state.nickname == "member"
+    assert link.state.as_row()["account"]["nickname"] == "member"
+
+
+def test_a_state_frame_rejects_another_sessions_id():
+    """端口会被复用，别人的帧不能被当成本会话的状态。"""
+    from qsick.transport.session_link import SessionLink
+
+    link = SessionLink(port=1, token="", name="mine")
+    link._consume('{"type":"state","sessionid":"other","uin":"' + ACCOUNTS.account + '"}')
+    assert link.state.uin == ""
+
+
+def test_the_heartbeat_reports_the_same_status_as_get_status():
+    """心跳里的 status 与 get_status 必须同源，否则同一个号会两种说法。"""
+    from qsick.onebot.events import EventMapper
+
+    rows = [
+        {"tmp_id": "a", "running": True, "logged_in": True,
+         "account": {"uin": ACCOUNTS.other, "nickname": "owner"}},
+        {"tmp_id": "b", "running": False, "logged_in": False,
+         "account": {"uin": ACCOUNTS.account, "nickname": "member"}},
+    ]
+    logins = two_accounts()
+    runtime = SimpleNamespace(_logins=logins, self_id=int(ACCOUNTS.other), session_rows=lambda: rows)
+
+    mapper = EventMapper(SimpleNamespace(), SimpleNamespace(), None, self_id=int(ACCOUNTS.account))
+    mapper.account_status = lambda uin: _runtime_account_status(runtime, uin)
+    heartbeat = mapper._heartbeat()
+    assert heartbeat["self_id"] == int(ACCOUNTS.account)
+    # 这个号停着，另一个号在线 —— 心跳必须跟着这个号说离线。
+    assert heartbeat["status"] == {"online": False, "good": False}
+
+    mapper_up = EventMapper(SimpleNamespace(), SimpleNamespace(), None, self_id=int(ACCOUNTS.other))
+    mapper_up.account_status = lambda uin: _runtime_account_status(runtime, uin)
+    assert mapper_up._heartbeat()["status"] == {"online": True, "good": True}
+
+
+def test_the_heartbeat_falls_back_to_the_runtime_wide_view_without_a_resolver():
+    """没有按账号的来源时也要发心跳，宁可粗一点。"""
+    from qsick.onebot.events import EventMapper
+
+    mapper = EventMapper(SimpleNamespace(), SimpleNamespace(), None, self_id=int(ACCOUNTS.account))
+    mapper.login = SimpleNamespace(logged_in=True)
+    assert mapper._heartbeat()["status"] == {"online": True, "good": True}
+    mapper.login = SimpleNamespace(logged_in=False)
+    assert mapper._heartbeat()["status"] == {"online": False, "good": False}
+
+
+def _runtime_account_status(runtime, account):
+    from qsick.runtime import Runtime
+
+    return Runtime.account_status(runtime, account)

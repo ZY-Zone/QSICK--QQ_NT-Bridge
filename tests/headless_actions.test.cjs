@@ -1168,3 +1168,40 @@ test('friend.unidirectional is refused with the reason instead of an empty list'
     return true;
   });
 });
+
+
+test('login.info resolves the account nickname when the client does not report one', async () => {
+  // 本客户端的登录回调只给 uin/uid，identity.nickname 一直是空的 —— 昵称由会话自己查 Profile。
+  let asked = 0;
+  const Profile = {
+    async getCoreAndBaseInfo(uidScope, uids) {
+      asked += 1;
+      assert.equal(uids.length, 1);
+      return new Map([[uids[0], { coreInfo: { uin: '123', uid: uids[0], nick: '星辰宿念' } }]]);
+    },
+  };
+  const d = fixture({ Profile }, { getIdentity: () => ({ uin: '123', uid: 'u_1', logged_in: true }) });
+  const first = await d.execute('login.info');
+  assert.equal(first.nickname, '星辰宿念');
+  assert.equal(first.user_id, 123);
+  // 第二次走缓存：一个进程内昵称不会变，login.info 又在状态路径上。
+  assert.equal((await d.execute('login.info')).nickname, '星辰宿念');
+  assert.equal(asked, 1, '昵称应缓存，不能每次状态查询都打一次 Profile');
+});
+
+test('login.info still answers when the nickname lookup fails', async () => {
+  // 昵称只是装饰：查不到就该是空串，而不是让"这个会话登录了没有"这个回答失败。
+  const Profile = { async getCoreAndBaseInfo() { throw new Error('boom'); } };
+  const d = fixture({ Profile }, { getIdentity: () => ({ uin: '123', uid: 'u_1', logged_in: true }) });
+  const answer = await d.execute('login.info');
+  assert.equal(answer.user_id, 123);
+  assert.equal(answer.nickname, '');
+});
+
+test('login.info prefers the nickname the client already reports', async () => {
+  let asked = 0;
+  const Profile = { async getCoreAndBaseInfo() { asked += 1; return new Map(); } };
+  const d = fixture({ Profile });
+  assert.equal((await d.execute('login.info')).nickname, 'Alice');
+  assert.equal(asked, 0, '客户端已经给出昵称时不该再查');
+});

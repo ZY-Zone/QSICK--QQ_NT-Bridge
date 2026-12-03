@@ -41,6 +41,10 @@ class EventMapper:
         # Set by the runtime so heartbeat/lifecycle reflect the real login state
         # instead of always reporting a healthy connection.
         self.login: Any = None
+        #: Called with a uin, returns that account's status (`Runtime.account_status`).
+        #: Set by the runtime; `login` above answers for the runtime as a whole and is only the
+        #: fallback when this is absent.
+        self.account_status: Any = None
 
     async def map(self, event: PacketEvent) -> list[dict[str, Any]]:
         cmd = event.cmd
@@ -214,12 +218,28 @@ class EventMapper:
         }
 
     def _heartbeat(self) -> dict[str, Any]:
-        online = bool(getattr(self, "login", None) and self.login.logged_in)
+        # 与 `get_status` 同一个口径：按这条事件自己的账号问状态，而不是"运行时至少有一个号
+        # 在线"。两处曾经各算一套，结果是同一个号在动作里说离线、在心跳里说在线。
+        status = None
+        resolver = getattr(self, "account_status", None)
+        if callable(resolver):
+            try:
+                status = resolver(self.self_id)
+            except Exception as exc:  # noqa: BLE001 - a heartbeat must still be sent
+                log.debug("heartbeat could not resolve the account status", error=str(exc))
+                status = None
+        if not isinstance(status, dict):
+            # 没有按账号的状态来源时退回整体登录态：宁可粗一点，也不要漏发心跳。
+            online = bool(getattr(self, "login", None) and self.login.logged_in)
+            status = {"online": online, "good": online}
         return {
             "post_type": "meta_event",
             "meta_event_type": "heartbeat",
             "time": int(time.time()),
             "self_id": self.self_id,
-            "status": {"online": online, "good": online},
+            "status": {
+                "online": bool(status.get("online")),
+                "good": bool(status.get("good")),
+            },
             "interval": 15000,
         }

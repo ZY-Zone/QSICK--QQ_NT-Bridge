@@ -58,6 +58,12 @@ class SessionState:
     closing: bool = False
     detail: str = ""
     heartbeats: int = 0
+    #: The account's display name, when the session has told us one.
+    #:
+    #: The login callback this client exposes carries only uin/uid, so the bridge has no nickname of
+    #: its own; the session resolves it through the profile service and answers it on `login.info`,
+    #: which is where this comes from. Empty until then -- never invented.
+    nickname: str = ""
     #: False until the link has received anything at all; used to tell "starting" from "gone".
     heard_from: bool = False
     #: True once the startup window ran out without a handshake.
@@ -93,7 +99,11 @@ class SessionState:
             "logged_in": logged_in,
             "closed": bool(self.closing),
             "detail": self.detail,
-            "account": {"uin": self.uin, "nickname": ""} if logged_in else {},
+            # 账号在未登录时也留着：这样一行停掉的会话仍能说"已停止（原账号 3905…）"，
+            # 而不是变成一行不知道属于谁的"尚未登录"。是否在线由 `logged_in` 决定，
+            # 与账号是否存在分开表达——`get_status` 也靠这个把"这个号离线了"认出来。
+            "account": {"uin": self.uin, "nickname": self.nickname} if has_account else {},
+            "nickname": self.nickname,
             "stage": self.stage,
             "ready": self.ready,
             "phase": self.phase(),
@@ -152,6 +162,28 @@ class SessionLink:
                 self.on_change(self)
             except Exception as exc:  # noqa: BLE001 - a listener must not kill the link
                 log.debug("session state listener failed", error=str(exc))
+
+    async def fetch_nickname(self) -> str:
+        """Ask the session for its account's display name, once.
+
+        Pulled rather than pushed. The state frames carry the account as soon as the session knows it,
+        but a nickname needs a profile lookup on the session's side, and making the frame wait for that
+        would delay the account itself. `login.info` is answered by that session's own dispatcher, so
+        this is one loopback round trip and no extra work inside QQ's JS context.
+        """
+        import asyncio
+
+        answer = await asyncio.to_thread(http_action, self.port, "login.info", None,
+                                         token=self.token, timeout=10.0)
+        data = answer.get("data") if isinstance(answer, dict) else None
+        data = data if isinstance(data, dict) else {}
+        nickname = str(data.get("nickname") or "")
+        if nickname:
+            # Deliberately no `_changed()` here: the caller is `_apply_link_state`, which is itself
+            # invoked from this link's change callback. Notifying again would schedule a second pass
+            # for a value the reader (`session_rows()`) picks up anyway.
+            self.state.nickname = nickname
+        return nickname
 
     # -- protocol --------------------------------------------------------------------------------------
 
@@ -246,6 +278,11 @@ class SessionLink:
             # account. No stage, no shared file -- naming the phase is this side's job.
             self.state.answered = bool(payload.get("answered", True))
             self.state.uin = str(payload.get("uin") or "")
+            # A nickname is an enrichment: an empty one must not erase a value we already have, because the
+            # session reports it only once it has resolved it.
+            reported_nickname = payload.get("nickname")
+            if isinstance(reported_nickname, str) and reported_nickname:
+                self.state.nickname = reported_nickname
             self.state.stage = ""
             self.state.ready = self.state.answered and bool(self.state.uin)
             self.state.detail = ""

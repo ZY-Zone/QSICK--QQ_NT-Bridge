@@ -110,6 +110,16 @@ Milky 的现实需要：好友私聊里带文件的消息同时是 `message_rece
 只按其中一种查会漏。此前 `self_id` 恒等于运行时主账号，多账号下 `get_login_info` 会回另一个号
 的 uin，即使请求与网络配置都指定了同一个账号。
 
+**状态与账号页同源。** `get_status` 读 `runtime.session_rows()`——就是 WebUI 账号页渲染的那份
+内存快照（各会话通过 WS 状态帧维护：`running` / `logged_in` / `account`）。它以前读 `ctx.login`
+这个运行时级视图，于是 `online`/`good` 是"至少有一个实例在线"、`nickname` 取主实例，两个号分别
+请求会得到除 `user_id` 外完全相同的字段；A 号掉线而 B 号在线时仍报在线。`_active_accounts()`
+也改读同一份，否则概览页与会话页会各说一套。
+
+昵称是个特例：登录回调只给 `uin`/`uid`，所以会话自己用一次 Profile 查询解析并在 `login.info`
+里回答，QSICK 每账号拉一次存进会话状态（`SessionLink.fetch_nickname`）——不猜、不编，取不到
+就保持空串。
+
 ### 端点
 
 **URL 里不带协议前缀。** 一条连接说什么协议，由它落在哪条网络配置上决定，而不是由路径猜。
