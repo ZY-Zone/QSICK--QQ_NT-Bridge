@@ -264,8 +264,10 @@ class MilkyBridge:
         1.6-2.7% of cached messages are affected, and every seq-based lookup then reported
         "ambiguous" even though only one of the two is a real message.
 
-        Preference, in order: a known sender, then more elements, then newer. Only a tie at the top
-        stays ambiguous -- an incomplete answer is better than recalling the wrong message.
+        Preference, in order: a known sender, then more elements, then **earlier**. Earlier rather
+        than newer because the copy that is not the message is always a later artifact (a gray tip
+        27 s after the original; a re-stored row with a synthetic id). Only a tie at the top stays
+        ambiguous -- an incomplete answer is better than recalling the wrong message.
         """
         def rank(message: Any) -> tuple[int, int, int]:
             if isinstance(message, dict):
@@ -278,7 +280,8 @@ class MilkyBridge:
                 elements = getattr(message, "elements", []) or []
                 when = getattr(message, "time", 0) or 0
             has_sender = 1 if sender not in ("", "0", "None") else 0
-            return (has_sender, len(elements), int(when or 0))
+            # 负的时间：越早越大。真实消息先到，灰条/重存的行后到。
+            return (has_sender, len(elements), -int(when or 0))
 
         if not candidates:
             return None
@@ -608,6 +611,41 @@ class MilkyBridge:
             return self.friend_requests(result, params)
         if api == "get_group_notifications":
             return self.group_notifications(result, params)
+        if api == "get_forwarded_messages":
+            # 底层 `get_forward_msg` 回的是 OneBot 形状 `{message: [{type:'node', data:{…}}]}`，
+            # Milky 的规范是 `{messages: [{message_seq, sender_name, avatar_url, time, segments}]}`。
+            # 形状差异在这一层消掉：`data` 里的字段就是规范要的那些（载荷已补 message_seq/avatar_url）。
+            data = result.get("data")
+            nodes = data.get("message") if isinstance(data, dict) else None
+            if result.get("status") == "failed" or not isinstance(nodes, list):
+                return result
+            messages = []
+            for node in nodes:
+                inner = node.get("data") if isinstance(node, dict) and isinstance(node.get("data"), dict) else node
+                if isinstance(inner, dict):
+                    messages.append(inner)
+            patched = dict(result)
+            patched["data"] = {"messages": messages}
+            return patched
+        if api == "get_custom_face_url_list":
+            # 规范要 `{urls: string[]}`，底层 `fetch_custom_face` 给的是 `{count, faces}`。
+            # 收藏表情项自带 `url`（`https://p.qpic.cn/qq_expression/…`，实机可用），所以这层
+            # 只做投影；只收真正的 http(s) 地址——`emoPath` 是本机路径，不是 URL，宁可少给
+            # 也不把本地盘符当链接发出去。
+            data = result.get("data")
+            faces = data.get("faces") if isinstance(data, dict) else None
+            if result.get("status") == "failed" or not isinstance(faces, list):
+                return result
+            urls = []
+            for face in faces:
+                if not isinstance(face, dict):
+                    continue
+                url = str(face.get("url") or "")
+                if url.startswith(("http://", "https://")) and url not in urls:
+                    urls.append(url)
+            patched = dict(result)
+            patched["data"] = {"urls": urls}
+            return patched
         if api not in ("send_private_message", "send_group_message") or result.get("status") == "failed":
             return result
         data = result.get("data")

@@ -648,11 +648,46 @@ function createActionDispatcher(options = {}) {
     return found;
   };
 
+  // 从若干候选键里取第一个"有值"的，取不到返回 undefined。
+  //
+  // 群详情事件的字段名没有公开契约（`getGroupDetailInfo` 的 ACK 不是数据，真数据在
+  // `onGroupDetailInfoChange` 里），所以这里按已知的几种写法都试一遍：命中就多给一个字段，
+  // 没命中就少一个 —— 不猜值，也不编。
+  function pick(source, names) {
+    if (!object(source)) return undefined;
+    for (const name of names) {
+      const value = source[name];
+      if (value !== undefined && value !== null && value !== '') return value;
+    }
+    return undefined;
+  }
+  function optionalText(value) {
+    return typeof value === 'string' ? value : (typeof value === 'number' ? String(value) : '');
+  }
+  function optionalInteger(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.trunc(number) : 0;
+  }
   function normalizeGroup(g) {
     if (!object(g) || typeof g.groupName !== 'string') badResult('Malformed group record');
-    return { group_id: resultId(g.groupCode, 'groupCode'), group_name: g.groupName,
+    const created = pick(g, ['createTime', 'groupCreateTime', 'createTimeStamp', 'create_time']);
+    const out = { group_id: resultId(g.groupCode, 'groupCode'), group_name: g.groupName,
       member_count: resultInteger(g.memberCount ?? g.memberNum, 'member_count'),
       max_member_count: resultInteger(g.maxMember ?? g.maxMemberNum, 'max_member_count') };
+    // Milky 的 GroupEntity 还要求这几项；能拿到就给，拿不到就不写（下游会看到缺失，
+    // 比写一个空串更诚实）。
+    const remark = pick(g, ['groupRemark', 'remark']);
+    const description = pick(g, ['groupMemo', 'fingerMemo', 'groupDesc', 'description']);
+    const question = pick(g, ['groupQuestion', 'question']);
+    const announcement = pick(g, ['groupNotice', 'announcement']);
+    if (remark !== undefined) out.remark = optionalText(remark);
+    if (description !== undefined) out.description = optionalText(description);
+    if (question !== undefined) out.question = optionalText(question);
+    if (announcement !== undefined) out.announcement = optionalText(announcement);
+    if (created !== undefined) out.create_time = optionalInteger(created);
+    const owner = pick(g, ['ownerUin', 'ownerUid']);
+    if (owner !== undefined) out.owner = optionalText(owner);
+    return out;
   }
   // 这个会话自己的昵称。
   //
@@ -716,8 +751,19 @@ function createActionDispatcher(options = {}) {
     // when it has one, so prefer whichever is present rather than reporting an empty uid.
     const effectiveUid = (typeof c.uid === 'string' && c.uid) || (typeof expectedUid === 'string' ? expectedUid : '');
     remember(c.uin, effectiveUid);
-    return { user_id: userId, uin: userId, uid: effectiveUid, nickname: typeof c.nick === 'string' ? c.nick : '',
+    const out = { user_id: userId, uin: userId, uid: effectiveUid, nickname: typeof c.nick === 'string' ? c.nick : '',
       remark: typeof c.remark === 'string' ? c.remark : '', sex: sex(info.baseInfo.sex), age: resultInteger(info.baseInfo.age, 'age') };
+    // `baseInfo` 里还有 `qid` / `longNick` / `categoryId`，以前一个都没往外传，于是 Milky 的
+    // FriendEntity / UserProfile 缺 qid 与 bio（个性签名）、FriendEntity 缺 category。
+    // 这是同一个响应里已有的字段，取出来不需要额外调用；**只有宿主真的给了才写**——
+    // 空串不写，免得给消费者一堆"看起来有其实没有"的字段。
+    const qid = pick(info.baseInfo, ['qid']);
+    if (qid !== undefined) out.qid = optionalText(qid);
+    const longNick = pick(info.baseInfo, ['longNick']);
+    if (longNick !== undefined) out.long_nick = optionalText(longNick);
+    const categoryId = pick(info.baseInfo, ['categoryId']);
+    if (categoryId !== undefined) out.category_id = optionalInteger(categoryId);
+    return out;
   }
   function normalizeMember(m, groupId) {
     if (!object(m) || typeof m.nick !== 'string' || ![1, 2, 3, 4].includes(m.role)) badResult('Malformed member record');
@@ -2347,10 +2393,18 @@ function createActionDispatcher(options = {}) {
           resolveUin: uid => options.resolveUin ? undefined : undefined
         });
         if (!mapped) continue;
+        // Milky 的 IncomingForwardedMessage 要 `message_seq` 与 `avatar_url`，而 OneBot 的
+        // node 段只要 user_id/nickname/content——所以这两个字段是给 Milky 用的附加信息，
+        // OneBot 消费者忽略即可。`seq` 来自原生 `msgSeq`（codec 已经解析）。
+        // 头像用公开的 qlogo 模板（与 NapCat 一致），不需要 rkey；uid 取不到就不编地址。
+        const senderUin = String(mapped.sender.uin || '');
         nodes.push({ type: 'node', data: {
-          user_id: Number(mapped.sender.uin) || 0,
+          user_id: Number(senderUin) || 0,
           nickname: mapped.sender.nickname || '',
           time: Number(mapped.time) || 0,
+          message_seq: Number(mapped.seq) || 0,
+          avatar_url: senderUin && senderUin !== '0'
+            ? `https://q.qlogo.cn/headimg_dl?dst_uin=${senderUin}&spec=0&img_type=jpg` : '',
           content: mapped.elements
         } });
       }

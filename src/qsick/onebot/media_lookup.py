@@ -151,3 +151,28 @@ async def find_media_element(ctx: Any, identifier: str) -> dict[str, Any] | None
             "message_id": owner.get("message_id"),
         }
     return None
+
+
+def find_message(ctx: Any, message_id: Any) -> Any | None:
+    """按消息 ID 在候选库里找那条消息，找不到返回 None。
+
+    `ctx.store` 是**主实例**（默认实例）的库，实测是 `data/instances/C0/messages.db` —— 一个
+    只有一个占位行的空库。`get_msg` 原先只查它，于是任何真实消息都"不在缓存里"，转而问载荷的
+    `messageRefs`（进程内 Map，会话一重启就空），最终报"这条消息本会话没见过"。
+    和媒体反查是同一个坑，所以用同一份候选顺序。
+    """
+    try:
+        wanted = int(message_id)
+    except (TypeError, ValueError):
+        return None
+    for store in candidate_stores(ctx):
+        getter = getattr(store, "get", None)
+        if getter is None:
+            continue
+        try:
+            found = getter(wanted)
+        except Exception:  # noqa: BLE001 - 某个库坏了不该挡住其它库
+            continue
+        if found is not None:
+            return found
+    return None

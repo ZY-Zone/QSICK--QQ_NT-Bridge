@@ -239,3 +239,64 @@ def test_store_scan_asks_for_the_accounts_own_window():
     stored = bridge._stored("11")
     assert [m.message_id for m in stored] == [9101]
     assert store.asked == [2000], "旧实现应退回 recent(limit)"
+
+
+def test_custom_face_urls_are_projected_from_the_face_records():
+    """规范要 `{urls}`，底层给 `{count, faces}`；收藏表情项自带 http(s) 的 url。"""
+
+    class Result(dict):
+        pass
+
+    rt = SimpleNamespace(_active_accounts=lambda: ("11",))
+    bridge = MilkyBridge(rt)
+    result = {"status": "ok", "data": {"count": 3, "faces": [
+        {"url": "https://p.qpic.cn/qq_expression/11/a/0", "emoPath": "D:\\x.jpg"},
+        {"url": "https://p.qpic.cn/qq_expression/11/b/0"},
+        {"url": "https://p.qpic.cn/qq_expression/11/a/0"},          # 重复的不重复给
+        {"url": "D:\\local\\only.jpg"},                              # 本机路径不是 URL
+        {"emoPath": "D:\\no\\url.jpg"},
+    ]}}
+    out = asyncio.run(bridge.enrich("get_custom_face_url_list", {"account": "11"}, result))
+    assert out["data"] == {"urls": ["https://p.qpic.cn/qq_expression/11/a/0",
+                                   "https://p.qpic.cn/qq_expression/11/b/0"]}
+
+
+def test_custom_face_urls_leave_a_failed_result_alone():
+    rt = SimpleNamespace(_active_accounts=lambda: ("11",))
+    bridge = MilkyBridge(rt)
+    failed = {"status": "failed", "retcode": 1502, "data": None, "message": "boom"}
+    assert asyncio.run(bridge.enrich("get_custom_face_url_list", {}, failed)) is failed
+
+
+def test_forward_nodes_are_unwrapped_from_the_onebot_envelope():
+    """底层回 OneBot 的 `{message: [{type:'node', data:…}]}`，Milky 要 `{messages: [{…}]}`。
+
+    这一层不转换的话，`_forward` 拿到的是外层包装，于是报"缺 message_seq/avatar_url"——
+    而载荷其实已经给了这两个字段。
+    """
+    rt = SimpleNamespace(_active_accounts=lambda: ("11",))
+    bridge = MilkyBridge(rt)
+    node = {"message_seq": 273, "sender_name": "x", "avatar_url": "https://q.qlogo.cn/x",
+            "time": 1700000000, "segments": []}
+    result = {"status": "ok", "data": {"message": [{"type": "node", "data": node}]}}
+    out = asyncio.run(bridge.enrich("get_forwarded_messages", {}, result))
+    assert out["data"] == {"messages": [node]}
+
+
+def test_forward_result_without_nodes_is_left_alone():
+    rt = SimpleNamespace(_active_accounts=lambda: ("11",))
+    bridge = MilkyBridge(rt)
+    failed = {"status": "failed", "retcode": 1502, "data": None, "message": "boom"}
+    assert asyncio.run(bridge.enrich("get_forwarded_messages", {}, failed)) is failed
+
+
+def test_the_earlier_of_two_duplicates_wins_when_both_look_like_messages():
+    """序列表决：真实消息先到，重存的行/灰条后到，所以并列时取更早的那条。"""
+    from qsick.protocol.elements import Element
+
+    original = Message(9301, 8, 1000, "group", 44, 77, account="77",
+                       elements=[Element("text", {"text": "a"})])
+    restamped = Message(9302, 8, 1300, "group", 44, 77, account="77",
+                        elements=[Element("text", {"text": "b"})])
+    chosen = MilkyBridge._preferred([restamped, original])
+    assert chosen is not None and chosen.message_id == 9301

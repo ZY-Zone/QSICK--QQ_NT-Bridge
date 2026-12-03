@@ -143,8 +143,14 @@ def _message(value: Any) -> dict[str, Any]:
 def _forward(value: Any) -> dict[str, Any]:
     out = _aliases(value, {"message_seq": ("seq",)})
     sender = out.get("sender")
-    if "sender_name" not in out and isinstance(sender, dict) and "nickname" in sender:
-        out["sender_name"] = sender["nickname"]
+    if "sender_name" not in out:
+        # 载荷的转发节点用 OneBot 形状：昵称在顶层 `nickname`，段在 `content`。
+        if isinstance(sender, dict) and "nickname" in sender:
+            out["sender_name"] = sender["nickname"]
+        elif "nickname" in out:
+            out["sender_name"] = out["nickname"]
+    if "message" not in out and isinstance(out.get("content"), list):
+        out["message"] = out["content"]
     _require(out, "message_seq", "time", "sender_name", "avatar_url")
     _segments(out)
     return out
@@ -189,7 +195,9 @@ def convert(api: str, data: Any) -> Any:
     if api == "get_login_info":
         return _require(_aliases(data, {"uin": ("user_id",)}), "uin", "nickname")
     if api == "get_user_profile":
-        return _require(_aliases(data, {"bio": ("personal_note",)}), "nickname")
+        # `bio`（个性签名）在载荷侧叫 `long_nick`（`baseInfo.longNick` 的直译），
+        # 两个名字都认，免得上游为了一个别名再转一次。
+        return _require(_aliases(data, {"bio": ("personal_note", "long_nick")}), "nickname")
     if api == "get_custom_face_url_list":
         out = _list(data, "urls", lambda value: value)
         if not all(isinstance(url, str) for url in out["urls"]):

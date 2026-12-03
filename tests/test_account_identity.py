@@ -255,3 +255,68 @@ def _runtime_account_status(runtime, account):
     from qsick.runtime import Runtime
 
     return Runtime.account_status(runtime, account)
+
+
+def test_get_msg_finds_the_message_in_the_accounts_own_store():
+    """`ctx.store` 是主实例的空库；真实消息在账号自己的实例库里。
+
+    原先只查 `ctx.store`，于是每条消息都"不在缓存里"，转问载荷的 `messageRefs`（会话一重启
+    就空），最后报"这条消息本会话没见过"——像消息不存在，其实是查错了库。
+    """
+    from qsick.onebot.actions.message.get_msg import _handle
+    from qsick.protocol.elements import Element
+    from qsick.protocol.message import Message
+    from qsick.storage import MemoryStore
+
+    primary = MemoryStore()          # 主实例库：空
+    account_store = MemoryStore()    # 请求账号自己的实例库：有消息
+    message = Message(7001, 11, 1700000000, "group", 22, 33, account=ACCOUNTS.account,
+                      elements=[Element("text", {"text": "found"})])
+    account_store.put(message)
+
+    hub = SimpleNamespace(names=lambda: ["C1"],
+                          get=lambda _: SimpleNamespace(account=ACCOUNTS.account, store=account_store))
+    runtime = SimpleNamespace(_logins=two_accounts(), store=primary, cache_store=primary, instances=hub)
+    from qsick.onebot.context import ActionContext
+
+    ctx = ActionContext(runtime=runtime, transport=SimpleNamespace(), config=SimpleNamespace(),
+                        store=primary, rkey=None, media=None,
+                        login=SimpleNamespace(logged_in=True, online=True, uin=ACCOUNTS.account,
+                                              nickname="member", kicked=False,
+                                              security_kicked=False, kick_reason=""),
+                        account=ACCOUNTS.account)
+    out = asyncio.run(_handle(ctx, message_id=7001))
+    assert out["message_id"] == 7001
+    assert "found" in str(out)
+
+
+def test_get_msg_falls_back_to_the_payload_when_no_store_has_it():
+    from qsick.onebot.actions.message.get_msg import _handle
+    from qsick.storage import MemoryStore
+
+    calls = []
+
+    async def fake_call(ctx, op, params, where=""):
+        calls.append((op, params))
+        return {"message_id": 7002, "time": 1, "chat": {"type": "group", "id": 22},
+                "sender": {"uin": 33, "nickname": "x"}, "elements": []}
+
+    import qsick.onebot.actions.message.get_msg as module
+
+    original = module.call
+    module.call = fake_call
+    try:
+        runtime = SimpleNamespace(_logins=two_accounts(), store=MemoryStore(),
+                                  cache_store=MemoryStore(), instances=None)
+        from qsick.onebot.context import ActionContext
+
+        ctx = ActionContext(runtime=runtime, transport=SimpleNamespace(), config=SimpleNamespace(),
+                            store=runtime.store, rkey=None, media=None,
+                            login=SimpleNamespace(logged_in=True, online=True, uin=ACCOUNTS.account,
+                                                  nickname="member", kicked=False,
+                                                  security_kicked=False, kick_reason=""),
+                            account=ACCOUNTS.account)
+        asyncio.run(_handle(ctx, message_id=7002))
+    finally:
+        module.call = original
+    assert calls and calls[0][0] == "message.get"

@@ -361,3 +361,54 @@ def _dynamic_targets() -> set[str]:
             name, _ = resolver(dict(params))
             targets.add(name)
     return targets
+
+
+def test_user_profile_reports_the_signature_as_bio():
+    """`bio`（个性签名）在载荷侧叫 `long_nick`，两个名字都要认。"""
+    from protocols.milky.replies import convert
+
+    out = convert("get_user_profile", {
+        "user_id": 123, "nickname": "茜特菈莉", "long_nick": "签名一句",
+        "qid": "qid-1", "sex": "female", "age": 20,
+    })
+    assert out["bio"] == "签名一句"
+    assert out["qid"] == "qid-1"
+
+
+def test_group_created_time_is_read_from_the_payload_field_name():
+    """载荷给 `create_time`，Milky 的 GroupEntity 叫 `created_time`。"""
+    from protocols.milky.replies import convert
+
+    # 单体 API 会包一层 `{group: …}`（`_single` 的约定），字段本身是载荷给的直传。
+    out = convert("get_group_info", {
+        "group_id": 456, "group_name": "G", "member_count": 4, "max_member_count": 200,
+        "create_time": 1700000000, "description": "简介",
+    })["group"]
+    assert out["created_time"] == 1700000000
+    assert out["description"] == "简介"
+
+
+def test_a_forwarded_message_accepts_the_onebot_node_shape():
+    """载荷的转发节点是 OneBot 形状（nickname / content），Milky 要 sender_name / segments。"""
+    from protocols.milky.replies import convert
+
+    out = convert("get_forwarded_messages", {"messages": [{
+        "user_id": 1094950020, "nickname": "韵诗剑道", "time": 1700000000,
+        "message_seq": 4242,
+        "avatar_url": "https://q.qlogo.cn/headimg_dl?dst_uin=1094950020&spec=0&img_type=jpg",
+        "content": [{"type": "text", "data": {"text": "hi"}}],
+    }]})["messages"][0]
+    assert out["message_seq"] == 4242
+    assert out["sender_name"] == "韵诗剑道"
+    assert out["avatar_url"].startswith("https://q.qlogo.cn/")
+    assert out["segments"][0]["type"] == "text"
+
+
+def test_a_forwarded_message_without_avatar_is_refused_not_invented():
+    from protocols.milky.replies import ReplyConversionError, convert
+    import pytest
+
+    with pytest.raises(ReplyConversionError, match="avatar_url"):
+        convert("get_forwarded_messages", {"messages": [{
+            "message_seq": 1, "time": 1700000000, "nickname": "x", "content": [],
+        }]})

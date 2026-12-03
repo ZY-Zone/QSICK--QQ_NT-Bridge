@@ -1205,3 +1205,83 @@ test('login.info prefers the nickname the client already reports', async () => {
   assert.equal((await d.execute('login.info')).nickname, 'Alice');
   assert.equal(asked, 0, '客户端已经给出昵称时不该再查');
 });
+
+
+test('group.info passes through the extra GroupEntity fields when the host reports them', async () => {
+  // Milky 的 GroupEntity 还要 remark / created_time / description / question / announcement；
+  // 群详情事件的字段名没有公开契约，所以按已知写法都试一遍，命中就给、没命中就不写。
+  const svc = eventGroup({ getGroupDetailInfo(code) {
+    this.emit('onGroupDetailInfoChange', {
+      groupCode: code, groupName: 'Detail', memberNum: 4, maxMemberNum: 500,
+      groupRemark: '备注', createTime: 1700000000, groupMemo: '简介',
+      groupQuestion: '问题', groupNotice: '公告', ownerUin: '123',
+    });
+    return { result: 0 };
+  } });
+  assert.deepEqual(await fixture({ Group: svc }).execute('get_group_info', { group_id: 456 }), {
+    group_id: 456, group_name: 'Detail', member_count: 4, max_member_count: 500,
+    remark: '备注', description: '简介', question: '问题', announcement: '公告',
+    create_time: 1700000000, owner: '123',
+  });
+});
+
+test('group.info omits the extra fields the host did not report', async () => {
+  const svc = eventGroup({ getGroupDetailInfo(code) {
+    this.emit('onGroupDetailInfoChange', { groupCode: code, groupName: 'Bare', memberNum: 1, maxMemberNum: 10 });
+    return { result: 0 };
+  } });
+  const out = await fixture({ Group: svc }).execute('get_group_info', { group_id: 456 });
+  for (const key of ('remark create_time description question announcement owner'.split(' '))) {
+    assert.equal(key in out, false, `${key} 不该凭空出现`);
+  }
+});
+
+test('the profile op exposes qid, signature and category only when the host provides them', async () => {
+  const withExtras = fixture({ Profile: { getUserDetailInfoByUin(uin) {
+    return { result: 0, detail: { uin, uid: U, simpleInfo: {
+      coreInfo: { uin, uid: U, nick: 'Alice', remark: 'A' },
+      baseInfo: { sex: 2, age: 23, qid: 'qid-1', longNick: '签名', categoryId: 7 } } } };
+  } } });
+  const info = await withExtras.execute('get_stranger_info', { user_id: 123 });
+  assert.equal(info.qid, 'qid-1');
+  assert.equal(info.long_nick, '签名');
+  assert.equal(info.category_id, 7);
+
+  // 宿主没给（或给空串）时不要写出这些键：空值比缺失更容易被当成"有"。
+  const plain = fixture({ Profile: { getUserDetailInfoByUin(uin) {
+    return { result: 0, detail: { uin, uid: U, simpleInfo: profile(uin) } };
+  } } });
+  const bare = await plain.execute('get_stranger_info', { user_id: 123 });
+  for (const key of ['qid', 'long_nick', 'category_id']) assert.equal(key in bare, false, key);
+});
+
+
+test('forward nodes carry the sequence and a public avatar URL for Milky', async () => {
+  // Milky 的 IncomingForwardedMessage 要 message_seq + avatar_url；OneBot 的 node 段没有这两项，
+  // 所以由载荷补上（附加字段，OneBot 消费者忽略）。头像是公开的 qlogo 模板，不需要 rkey。
+  const codec = {
+    normalizeMessage(raw) {
+      return { seq: raw.msgSeq, time: 1700000000, sender: { uin: raw.senderUin, nickname: '韵诗剑道' },
+               elements: [{ type: 'text', data: { text: 'hi' } }] };
+    },
+  };
+  const Msg = { async getMultiMsg() { return { result: 0, msgList: [{ msgSeq: 4242, senderUin: '1094950020' }] }; } };
+  const d = fixture({ Msg }, { codec });
+  const out = await d.execute('forward.get', { res_id: 'resource-1', chat: { type: 'group', id: '456' } });
+  const node = out.message[0].data;
+  assert.equal(node.message_seq, 4242);
+  assert.equal(node.avatar_url, 'https://q.qlogo.cn/headimg_dl?dst_uin=1094950020&spec=0&img_type=jpg');
+  assert.equal(node.nickname, '韵诗剑道');
+});
+
+test('a forward node with no sender UIN gets no invented avatar URL', async () => {
+  const codec = {
+    normalizeMessage(raw) {
+      return { seq: 1, time: 1, sender: { uin: '0', nickname: '' }, elements: [] };
+    },
+  };
+  const Msg = { async getMultiMsg() { return { result: 0, msgList: [{}] }; } };
+  const d = fixture({ Msg }, { codec });
+  const node = (await d.execute('forward.get', { res_id: 'resource-1', chat: { type: 'group', id: '456' } })).message[0].data;
+  assert.equal(node.avatar_url, '');
+});
