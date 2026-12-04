@@ -1214,3 +1214,27 @@
     initPowerMenu();
   });
 })();
+
+
+/* ------------------------------------------------------------ 启动器内嵌协议
+ *
+ * QSICKmanager 用 iframe 嵌 WebUI：刷新按钮不能重新导航（会回到总览页），
+ * 深色/浅色也要跟随启动器，而不是跟随系统的 prefers-color-scheme。
+ * 只接受回环地址发来的消息。
+ */
+(function () {
+  var LOOPBACK = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/;
+  window.addEventListener("message", function (event) {
+    if (!LOOPBACK.test(event.origin || "")) return;
+    var data = event.data || {};
+    if (data.type === "qsick:reload") {
+      window.location.reload();
+      return;
+    }
+    if (data.type === "qsick:theme" &&
+        (data.theme === "dark" || data.theme === "light" || data.theme === "system")) {
+      try { localStorage.setItem("qsick.theme", data.theme); } catch (_) {}
+      if (typeof window.qsickApplyTheme === "function") window.qsickApplyTheme();
+    }
+  });
+})();
