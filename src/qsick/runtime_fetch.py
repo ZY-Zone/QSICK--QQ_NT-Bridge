@@ -47,6 +47,27 @@ GITHUB_INSTALLER_URL = (
     "qq-packages-20260813-1d08f1d4/QQ_9.9.33_260813_x64_01.exe"
 )
 
+#: 可选：给 GitHub 下载套一层 gh-proxy。为空表示直连（默认）。
+#:
+#: 直连是默认值，理由写在 `qqnt_get.download_installer`：镜像会把安装包经第三方转发一次。
+#: 但国内链路上直连经常握手就超时，所以留一个**显式**开关：QSICK 启动器在国内默认走
+#: gh-proxy，把这个变量设成代理前缀（例如 https://gh-proxy.com/）。安装包的 sha256 校验
+#: 不因此改变，镜像换掉内容仍然会被发现。
+GITHUB_PROXY_ENV = "QSICK_GITHUB_PROXY"
+
+
+def github_proxy() -> str:
+    """返回配置的 gh-proxy 前缀（带结尾 `/`），没配置时为空串。"""
+    prefix = os.environ.get(GITHUB_PROXY_ENV, "").strip()
+    if not prefix:
+        return ""
+    return prefix if prefix.endswith("/") else prefix + "/"
+
+
+def github_url() -> str:
+    """实际要访问的安装包地址（配置了代理就加前缀）。"""
+    return github_proxy() + GITHUB_INSTALLER_URL
+
 #: 探测第一条源最多等多久（秒）。
 #:
 #: 5 秒是"能连上就能连上"的量级：够一次 DNS + TLS 握手，不够拖住整个启动。超时就跳到第二条，
@@ -375,9 +396,10 @@ def _fetch_from_github(runtime: Path) -> bool:
     module = _qqnt_get_module()
     if module is None:
         raise RuntimeDownloadError("找不到 qqnt_get.py，无法使用 GitHub 源")
-    if not _github_reachable(GITHUB_INSTALLER_URL):
+    url = github_url()
+    if not _github_reachable(url):
         raise RuntimeDownloadError(f"GitHub 源 {GITHUB_PROBE_TIMEOUT:.0f} 秒内没有响应")
-    _log().info("从 GitHub 获取官方安装包", url=GITHUB_INSTALLER_URL)
+    _log().info("从 GitHub 获取官方安装包", url=url, proxy=bool(github_proxy()))
     # `--dir` 显式给定：默认值是脚本所在目录，而这里的目标与它无关。
     # `--github-only`：`qqnt_get` 自身也带服务器兜底，但这里已经有自己的源顺序了；
     # 不关掉它，失败时会先被它切去服务器，上面那条"GitHub 失败"的分支就再也不会被走到，

@@ -151,3 +151,37 @@ def test_qqnt_get_only_falls_back_when_not_asked_to_stay_on_github():
     source = (ROOT / "qqnt_get.py").read_text(encoding="utf-8")
     assert "--github-only" in source
     assert '"--github-only"' in (ROOT / "src" / "qsick" / "runtime_fetch.py").read_text(encoding="utf-8")
+
+
+def test_qqnt_get_honours_the_explicit_proxy_env(monkeypatch):
+    """`QSICK_GITHUB_PROXY` 是显式开关：不设就直连，设了就把地址整体套到代理后面。
+
+    这是给启动器用的：国内直连 GitHub 经常握手就超时，但默认行为必须仍然是直连，
+    代理只能是调用方明确要求的结果。
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("qqnt_get_proxy_probe", ROOT / "qqnt_get.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    seen: list[str] = []
+    monkeypatch.setattr(module, "_download_one", lambda url, *args, **kwargs: seen.append(url))
+
+    monkeypatch.delenv("QSICK_GITHUB_PROXY", raising=False)
+    module.download_installer("unused.exe")
+    assert seen[-1] == module.GITHUB_URL
+
+    monkeypatch.setenv("QSICK_GITHUB_PROXY", "https://proxy.example/")
+    module.download_installer("unused.exe")
+    assert seen[-1] == "https://proxy.example/" + module.GITHUB_URL
+
+
+def test_runtime_fetch_exposes_the_same_proxy_switch(monkeypatch):
+    monkeypatch.delenv(runtime_fetch.GITHUB_PROXY_ENV, raising=False)
+    assert runtime_fetch.github_proxy() == ""
+    assert runtime_fetch.github_url() == runtime_fetch.GITHUB_INSTALLER_URL
+
+    monkeypatch.setenv(runtime_fetch.GITHUB_PROXY_ENV, "https://proxy.example")
+    assert runtime_fetch.github_proxy() == "https://proxy.example/"
+    assert runtime_fetch.github_url().startswith("https://proxy.example/https://github.com/")

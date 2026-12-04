@@ -299,7 +299,13 @@ def create_app(runtime: "Runtime") -> FastAPI:
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        # 允许被本机页面嵌入（QSICK 启动器把 WebUI 放在自己的窗口里，源是
+        # http://127.0.0.1:<manager port>，与这里不同源）。用 CSP 的 frame-ancestors
+        # 表达"只信本机"，比 X-Frame-Options 的 SAMEORIGIN 精确：远端仍然嵌不进来。
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*",
+        )
         if request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=3600"
         return response

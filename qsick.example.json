@@ -18,8 +18,7 @@
     "dedupe_seconds": 120,
     "dedupe_max": 4096,
     "serialize_sends": true,
-    "cache_seconds": 30,
-    "throttle": true
+    "cache_seconds": 30
   },
   "webui": {
     "host": "127.0.0.1",

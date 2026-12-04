@@ -178,6 +178,13 @@ def show_info(title: str, message: str) -> None:
 #: unreachable or the machine is offline, which is exactly when a frozen distribution needs it.
 FETCH_FLAG = "--fetch-runtime"
 
+#: Do not open the default browser.
+#:
+#: The manager owns the WebUI (it embeds it in one of its own windows), so a launch
+#: from there must not pop a browser tab as well. Stripped before the arguments reach
+#: `qsick.__main__`, which does not know the flag.
+NO_BROWSER_FLAG = "--no-browser"
+
 #: Arguments that must never wait on the client download.
 #:
 #: `--version` / `--help` answer immediately and have nothing to do with the QQ client; `--no-serve`
@@ -305,6 +312,11 @@ def main(argv: list[str] | None = None) -> int:
     log_path = redirect_streams(root)
 
     arguments = list(argv if argv is not None else sys.argv[1:])
+    # The manager passes this: it shows the WebUI itself, so opening a browser tab too
+    # would be a second, unwanted window. Stripped so `qsick.__main__` never sees it.
+    no_browser = NO_BROWSER_FLAG in arguments
+    if no_browser:
+        arguments = [item for item in arguments if item != NO_BROWSER_FLAG]
     # Dispatched before anything else: this command must not care whether a QSICK instance is already
     # running, and it must not try to start one.
     if arguments and arguments[0] == FETCH_FLAG:
@@ -351,6 +363,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # The WebUI port and host come from the config, because the already-running check has to probe
     # the same address the server will bind.
+    # config 必须先绑定：配置加载失败时下面的 runtime 门禁会用到它，
+    # 原来只兜了 host/port，`runtime_gate_needed(config, …)` 会抛
+    # UnboundLocalError（实测：配置里多一个 loader 不认的字段就让 QSICK 起不来）。
+    config: object = None
     try:
         config = load_config()
         host, port = config.webui.host, int(config.webui.port)
@@ -366,8 +382,9 @@ def main(argv: list[str] | None = None) -> int:
     if not arguments and qsick_is_running(host, port):
         # `start.bat` did the same and waited for a keypress; with no console the only sensible
         # action is to show the instance that is already there.
-        print(f"QSICK already answering on {url}; opening it instead of starting a second copy")
-        open_browser(url)
+        print(f"QSICK already answering on {url}; {'' if no_browser else 'opening it instead of starting a second copy'}")
+        if not no_browser:
+            open_browser(url)
         return 0
 
     print(f"QSICK {__version__} starting; WebUI {url}")
@@ -385,7 +402,8 @@ def main(argv: list[str] | None = None) -> int:
                        f"可以手动重试：QSICK.exe --fetch-runtime")
             return 4
 
-    schedule_browser(url)
+    if not no_browser:
+        schedule_browser(url)
     try:
         code = qsick_main(arguments)
     except SystemExit as exc:

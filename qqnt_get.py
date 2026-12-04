@@ -139,26 +139,37 @@ def _download_one(url: str, dest: str, expect: int | None, timeout: float = 60) 
 
 def download_installer(dest: str, expect_size: int | None = None,
                        timeout: float = GITHUB_TIMEOUT) -> str:
-    """纯 GitHub 直连下载，只有这一个地址，不经过任何镜像或代理。
+    """下载官方安装包。
 
-    这里曾经挂着一串 gh-proxy 镜像（ghfast.top、gh-proxy.com……），按顺序在失败时逐个换。
-    去掉它们有两个理由：
+    默认直连 GitHub，只有这一个地址，不经过任何镜像或代理。这里曾经挂着一串 gh-proxy
+    镜像（ghfast.top、gh-proxy.com……），按顺序在失败时逐个换；去掉它们是因为：
 
     * 镜像会把安装包经第三方转发一次。安装包本身有 sha256 校验，篡改能被发现，但"把 300 MB
       的软件分发给谁的服务器"这件事本身不该顺手做掉；
     * 它们的可用性不受控。真正需要的兜底是**我们自己的服务器**，那是我们知道它是什么、
       由谁维护的地址，而不是十几个陌生域名。
+
+    但国内直连 GitHub 经常握手就超时，所以留一个**显式**开关：环境变量
+    ``QSICK_GITHUB_PROXY``（例如 ``gh-proxy.com`` 这个前缀）会把地址整体套到代理后面。
+    调用方明确要求时才走代理；sha256 校验不因此改变，镜像换掉内容仍然会被发现。
     """
-    log("  直连 GitHub（%.0f 秒超时）" % timeout)
+    prefix = (os.environ.get("QSICK_GITHUB_PROXY", "") or "").strip()
+    if prefix and not prefix.endswith("/"):
+        prefix += "/"
+    url = prefix + GITHUB_URL
+    if prefix:
+        log("  经 gh-proxy 下载（%.0f 秒超时）: %s" % (timeout, prefix))
+    else:
+        log("  直连 GitHub（%.0f 秒超时）" % timeout)
     try:
-        _download_one(GITHUB_URL, dest, expect_size, timeout)
+        _download_one(url, dest, expect_size, timeout)
     except Exception as exc:                          # noqa: BLE001
         log("")
         if os.path.exists(dest) and os.path.getsize(dest) == 0:
             os.remove(dest)
-        raise RuntimeError("GitHub 直连失败: %s: %s" % (type(exc).__name__, exc)) from exc
+        raise RuntimeError("下载失败: %s: %s" % (type(exc).__name__, exc)) from exc
     log("")
-    return GITHUB_URL
+    return url
 
 
 def sha256_file(path: str) -> str:

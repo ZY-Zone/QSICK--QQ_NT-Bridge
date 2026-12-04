@@ -39,6 +39,12 @@ IS_WINDOWS = os.name == "nt"
 
 CREATE_SUSPENDED = 0x00000004
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+# 不给子进程建控制台：QQNT 是 Chromium 那套，读资源里的 PNG 会往 stderr 打
+# "libpng warning: iCCP: cHRM chunk does not match sRGB"；启动器是 GUI 程序，
+# 没有地方接这行输出，Windows 就会为它新建一个 cmd 窗口，用户看到黑框一闪。
+CREATE_NO_WINDOW = 0x08000000
+STARTF_USESHOWWINDOW = 0x00000001
+SW_HIDE = 0
 MEM_COMMIT = 0x1000
 MEM_RESERVE = 0x2000
 MEM_RELEASE = 0x8000
@@ -306,6 +312,9 @@ def launch_suspended(exe: Path, arguments: str = "", workdir: Path | None = None
 
     si = STARTUPINFOW()
     si.cb = ctypes.sizeof(si)
+    # 不显示窗口：QQ 本体是给用户点的 GUI，headless 这条路上它不该露脸。
+    si.dwFlags |= STARTF_USESHOWWINDOW
+    si.wShowWindow = SW_HIDE
     pi = PROCESS_INFORMATION()
 
     command = f'"{exe}"'
@@ -313,7 +322,7 @@ def launch_suspended(exe: Path, arguments: str = "", workdir: Path | None = None
         command += " " + arguments
     cmd_buf = ctypes.create_unicode_buffer(command)
 
-    creation = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP
+    creation = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     ok = _kernel32.CreateProcessW(
         str(exe), cmd_buf, None, None, False, creation,
         None,
