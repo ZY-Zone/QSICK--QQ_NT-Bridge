@@ -33,6 +33,33 @@ _ENVELOPE_KEYS = ("event_type", "time", "self_id")
 #: ``"off"`` —— 旧行为，直接丢弃。留作回退。
 UNMAPPED_FORWARD = "extension"
 
+#: QSICK 在 Milky 下会发出的 `event_type`（转换器实际产出的那些）。
+#:
+#: `qsick_extension` 是 QSICK 自己的扩展事件（源事件没有对应 Milky 类型时用它，
+#: 客户端按未知类型忽略即可）。
+EVENT_TYPES: tuple[str, ...] = (
+    "message_receive",
+    "message_recall",
+    "bot_offline",
+    "friend_file_upload",
+    "friend_nudge",
+    "friend_request",
+    "group_admin_change",
+    "group_disband",
+    "group_essence_message_change",
+    "group_file_upload",
+    "group_invitation",
+    "group_join_request",
+    "group_member_decrease",
+    "group_member_increase",
+    "group_message_reaction",
+    "group_mute",
+    "group_name_change",
+    "group_nudge",
+    "group_whole_mute",
+    "qsick_extension",
+)
+
 #: 扩展事件的 `event_type`。Milky 的 21 个判别值里没有它，所以客户端按未知类型忽略，
 #: 但事件本身没有丢：来源和原载荷都在。
 EXTENSION_EVENT = "qsick_extension"

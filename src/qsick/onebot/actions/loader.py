@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from ... import log as logmod
 from .. import models
+from ..meta import install_meta_actions
 from ..registry import ActionError, ActionRegistry, ActionSpec, Param
 from .base import Action, PlannedAction
 
@@ -55,6 +56,9 @@ def build_registry(catalog: dict[str, Any] | None = None) -> ActionRegistry:
             registry.alias(alias, target)
         except ValueError as exc:
             log.error("alias rejected", alias=alias, target=target, error=str(exc))
+
+    # 协议自描述：这两个动作没有参数，返回注册表里的动作名与事件名。
+    install_meta_actions(registry)
 
     implemented = sum(1 for spec in registry._actions.values() if spec.status == "implemented")
     log.info(

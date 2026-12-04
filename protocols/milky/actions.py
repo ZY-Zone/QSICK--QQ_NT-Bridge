@@ -403,6 +403,15 @@ LOCAL: dict[str, str] = {
 }
 
 
+#: 元动作：不经过动作层，由适配器本地回答。
+META_APIS: tuple[str, str] = ("action_list", "event_list")
+
+
+def api_names() -> list[str]:
+    """当前协议端可用的全部 Milky API 名（含两个元动作）。"""
+    return sorted(set(SUPPORTED) | set(DYNAMIC) | set(LOCAL) | set(META_APIS))
+
+
 def canonical(api: str) -> str:
     """Milky API 名 -> 内部动作名。不认识就抛，不猜。"""
     name = str(api or "").strip()

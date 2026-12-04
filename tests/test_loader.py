@@ -38,7 +38,8 @@ def test_json_drives_registration():
         "aliases": {"send_group_poke": "send_group_msg"},
     }
     registry = build_registry(catalog)
-    assert registry.names() == ["send_group_msg", "send_group_poke"]
+    # 元动作（action_list / event_list）由 loader 统一追加，因此也在这份清单里。
+    assert registry.names() == ["action_list", "event_list", "send_group_msg", "send_group_poke"]
     assert registry.get("send_group_poke").name == "send_group_msg"
 
 

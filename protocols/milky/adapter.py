@@ -79,6 +79,15 @@ class MilkyProtocol(ChatProtocol):
         被谁包着。
         """
         name = str(api or "").strip()
+        # 协议自描述：两个元动作由适配器自己回答，不进动作层。
+        if name == "action_list":
+            names = actions.api_names()
+            return {"status": "ok", "retcode": 0, "message": "",
+                    "data": {"actions": names, "count": len(names)}}
+        if name == "event_list":
+            types = list(events.EVENT_TYPES)
+            return {"status": "ok", "retcode": 0, "message": "",
+                    "data": {"events": types, "count": len(types)}}
         if name != "get_impl_info":
             return None
         caps = self.capabilities()
@@ -225,7 +234,7 @@ class MilkyProtocol(ChatProtocol):
             "unknown_segments": "passthrough",
             # 实际能翻译的 API 数量，供状态页与文档核对。三类拒绝分开计数：
             # "参数对不上"与"根本没有接口"是两种不同的缺口，混在一起就判断不出下一步该做什么。
-            "apis_supported": len(actions.SUPPORTED) + len(actions.DYNAMIC),
+            "apis_supported": len(actions.SUPPORTED) + len(actions.DYNAMIC) + len(actions.META_APIS),
             "apis_needs_translation": len(actions.NEEDS_TRANSLATION),
             "apis_no_action": len(actions.NO_ACTION),
             # 按设计不支持的那一组单独计数：它与"底层没做"是两种缺口。
