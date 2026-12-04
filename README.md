@@ -23,7 +23,13 @@
 ***
 
 ## 快速上手
-前往 http://www.sickcc.online/QSICK/ 以快速上手QSICK
+**推荐：下载 QSICKmanager（启动器）直接开始使用**——单文件 EXE，向导里自动准备 Python、uv、QSICK 源码与 QQ 客户端，之后一键启动、停止与更新：
+
+<https://github.com/ZY-Zone/QSICK--QQ_NT-Bridge/releases/download/M1/QSICK-Manager.exe>
+
+也可以访问站点快速上手：<http://www.sickcc.online/QSICK/>
+
+安装与启动的三种方式（QSICKmanager / 源码运行 / 构建运行）见文档快速开始：<http://www.sickcc.online/QSICK/docs/manager>
 
 ## 文档
 
