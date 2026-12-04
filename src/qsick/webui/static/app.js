@@ -1237,4 +1237,16 @@
       if (typeof window.qsickApplyTheme === "function") window.qsickApplyTheme();
     }
   });
+
+  // 告诉启动器"我现在在哪一页"：管理器整页重载时可以恢复到同一页，而不是回总览。
+  function reportLocation() {
+    try {
+      window.parent.postMessage({
+        type: "qsick:location",
+        path: window.location.pathname + window.location.search
+      }, "*");
+    } catch (_) {}
+  }
+  reportLocation();
+  window.addEventListener("pageshow", reportLocation);
 })();
