@@ -14,11 +14,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import pathlib
 import re
+import shutil
+import subprocess
+import tempfile
 import unicodedata
 import urllib.error
 import urllib.request
+import uuid
+import zipfile
 from typing import Any
 
 EXPORT_DIR = "downloads"
@@ -171,3 +177,91 @@ def name_for(message_id: int, index: int, suggested: str, url: str) -> str:
         return safe_name(stem, fallback=f"{message_id}_{index}{default_ext}")
     digest = hashlib.sha1(f"{message_id}:{index}".encode()).hexdigest()[:8]
     return safe_name(f"{message_id}_{index}_{digest}{default_ext}", fallback=f"{message_id}_{index}{default_ext}")
+
+
+#: 打包用的 7-Zip。没有它时退回 zip，安装包名字也跟着换扩展名，不伪装成 7z。
+def find_7z() -> str | None:
+    """找一个可用的 7z 可执行文件；QSICK_7Z 可显式指定。"""
+    env = os.environ.get("QSICK_7Z", "").strip()
+    if env:
+        candidate = pathlib.Path(env)
+        if candidate.is_file():
+            return str(candidate)
+    for name in ("7z", "7za", "7zr"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if not base:
+            continue
+        candidate = pathlib.Path(base) / "7-Zip" / "7z.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _unique_path(directory: pathlib.Path, name: str) -> pathlib.Path:
+    """同目录下不覆盖已有文件的名字。"""
+    candidate = directory / name
+    if not candidate.exists():
+        return candidate
+    stem, dot, suffix = name.rpartition(".")
+    for index in range(1, 1000):
+        candidate = directory / (f"{stem}-{index}.{suffix}" if dot else f"{name}-{index}")
+        if not candidate.exists():
+            return candidate
+    raise OSError(f"cannot find a free name for {name!r} in {directory}")
+
+
+def package_directory(staging: pathlib.Path, base_name: str) -> dict[str, Any]:
+    """把 staging 里的文件打成一个包，返回 ``{path, kind, fallback}``。
+
+    优先 7-Zip（``.7z``）；机器上没有 7z 时退回 zip，并用 ``.zip`` 命名——
+    扩展名必须和实际格式一致，不能让浏览器把一个 zip 当 7z 打开。
+    """
+    base = safe_name(base_name, fallback="message-files")
+    seven = find_7z()
+    if seven:
+        archive = _unique_path(staging.parent, base + ".7z")
+        command = [seven, "a", "-t7z", "-y", str(archive), "."]
+        try:
+            completed = subprocess.run(
+                command, cwd=str(staging), capture_output=True, text=True, timeout=600,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            completed = None
+            error = f"{type(exc).__name__}: {exc}"
+        else:
+            error = (completed.stderr or completed.stdout or "").strip()[-300:]
+        if completed is not None and completed.returncode == 0 and archive.is_file():
+            return {"path": archive, "kind": "7z", "fallback": ""}
+        try:
+            archive.unlink(missing_ok=True)
+        except OSError:
+            pass
+        reason = error or "7z 退出异常"
+    else:
+        reason = "没有找到 7z"
+
+    archive = _unique_path(staging.parent, base + ".zip")
+    try:
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+            for path in sorted(staging.rglob("*")):
+                if path.is_file():
+                    bundle.write(path, path.relative_to(staging).as_posix())
+    except OSError as exc:
+        try:
+            archive.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise OSError(f"打包失败：{exc}") from exc
+    return {"path": archive, "kind": "zip", "fallback": reason}
+
+
+def new_package_dir(directory: pathlib.Path) -> pathlib.Path:
+    """在下载目录里开一个临时打包目录，打包完成后由调用方删除。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    staging = directory / (".package-" + uuid.uuid4().hex[:12])
+    staging.mkdir(parents=True, exist_ok=False)
+    return staging

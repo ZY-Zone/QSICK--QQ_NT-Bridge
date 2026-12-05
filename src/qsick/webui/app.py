@@ -20,7 +20,7 @@ import re
 import secrets
 import shutil
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
@@ -1656,6 +1656,14 @@ def create_app(runtime: "Runtime") -> FastAPI:
     # could only answer "nothing to download". `mface` is an animated sticker and does carry a file id.
     _MEDIA_ELEMENT_TYPES = ("image", "file", "video", "mface", "record")
 
+    def _downloadable(item: Any, element: Any) -> bool:
+        """消息页与整包下载共用的“这个元素能否下载”判断。"""
+        kind = str(getattr(element, "type", "") or "")
+        if kind not in _MEDIA_ELEMENT_TYPES:
+            return False
+        # 私聊文件目前仍不提供缓存页下载入口（与页面原有行为一致）。
+        return not (kind == "file" and not getattr(item, "is_group", False))
+
     #: 账号下拉的数据源。它在每页消息都会用到，而"库里有哪几个账号"几小时才变一次；
     #: 每次请求都 `SELECT DISTINCT` 一遍是白花的钱。
     _ACCOUNTS_TTL = 10.0
@@ -1732,21 +1740,26 @@ def create_app(runtime: "Runtime") -> FastAPI:
         for item in items:
             links = []
             for index, the_element in enumerate(getattr(item, "elements", []) or []):
-                kind = str(getattr(the_element, "type", "") or "")
-                if kind not in _MEDIA_ELEMENT_TYPES:
+                if not _downloadable(item, the_element):
                     continue
+                kind = str(getattr(the_element, "type", "") or "")
                 data = getattr(the_element, "data", {}) or {}
                 name = str(data.get("file_name") or data.get("name") or "")
                 # The route does the fetching, so nothing has to be resolved while the page renders. A record whose
                 # token cannot be had at this moment therefore still gets a button, and the click reports the real
                 # reason instead of the link having quietly disappeared.
-                if kind == "file" and not item.is_group:
-                    continue
                 links.append({
                     "href": f"/messages/media/{item.message_id}/{index}",
                     "label": f"下载{'图片' if kind == 'image' else '文件' if kind == 'file' else kind}",
                     "title": name or kind,
                 })
+            if len(links) > 1:
+                # 一条消息多个可下载元素时，逐元素按钮会占满整列；合成一个整包入口。
+                links = [{
+                    "href": f"/messages/package/{item.message_id}",
+                    "label": "下载整包",
+                    "title": f"{len(links)} 个可下载元素，打包下载",
+                }]
             if links:
                 attachments[item.message_id] = links
         return {
@@ -2499,6 +2512,89 @@ def create_app(runtime: "Runtime") -> FastAPI:
         logmod.get_logger("WebUI.Messages").debug(
             "downloaded for the cache page", message_id=wanted, name=name, size=saved.get("size"))
         return RedirectResponse(f"/downloads/{quote(name)}")
+
+    @app.get("/messages/package/{message_id}")
+    async def message_package(message_id: str, request: Request) -> Any:
+        """把一条消息里所有可下载元素取到本地，打包后交给浏览器下载。
+
+        单个元素的下载分支（本地已缓存、群文件、图片 rkey、私聊文件 download_file）全部复用
+        ``message_media``，避免两条下载路径慢慢分叉；这里只负责收集、打包和错误归档。
+        """
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            wanted = int(message_id)
+        except (TypeError, ValueError):
+            return PlainTextResponse("bad message id", status_code=400)
+
+        try:
+            target = runtime.cache_store.get(wanted)
+        except Exception:  # noqa: BLE001 - 缺失记录是 404，不是 500
+            target = None
+        if target is None:
+            return PlainTextResponse("no such message", status_code=404)
+        elements = list(getattr(target, "elements", []) or [])
+        indices = [index for index, element in enumerate(elements) if _downloadable(target, element)]
+        if not indices:
+            return PlainTextResponse("this message has nothing to package", status_code=404)
+
+        directory = downloads.export_dir(_QSICK_ROOT)
+        staging = downloads.new_package_dir(directory)
+        saved: list[str] = []
+        errors: list[str] = []
+        try:
+            for index in indices:
+                element = elements[index]
+                data = getattr(element, "data", {}) or {}
+                suggested = str(data.get("file_name") or data.get("name") or "")
+                response = await message_media(str(wanted), index, request)
+                source: Path | None = None
+                if isinstance(response, FileResponse):
+                    source = Path(str(response.path))
+                elif isinstance(response, RedirectResponse):
+                    location = str(response.headers.get("location") or "")
+                    if location.startswith("/downloads/"):
+                        source = downloads.resolve_under(directory, unquote(location[len("/downloads/"):]))
+                    elif location.startswith(("http://", "https://")):
+                        remote_name = downloads.name_for(wanted, index, suggested, location)
+                        fetched = await downloads.save_remote(location, staging, remote_name)
+                        if fetched.get("ok"):
+                            saved.append(remote_name)
+                        else:
+                            errors.append(f"元素 {index}: {fetched.get('error')}")
+                        continue
+                if source is None or not source.is_file():
+                    body = getattr(response, "body", b"")
+                    detail = bytes(body).decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else ""
+                    errors.append(f"元素 {index}: {detail or '没有可下载内容'}")
+                    continue
+                name = downloads.name_for(wanted, index, suggested, str(source))
+                if (staging / name).exists():
+                    name = f"{index}_{name}"
+                try:
+                    shutil.copy2(source, staging / name)
+                except OSError as exc:
+                    errors.append(f"元素 {index}: 保存失败（{exc}）")
+                    continue
+                saved.append(name)
+
+            if not saved:
+                return PlainTextResponse(
+                    "所有元素都没能下载：\n" + "\n".join(errors), status_code=502)
+            if errors:
+                (staging / "下载失败的条目.txt").write_text("\n".join(errors), encoding="utf-8")
+            packed = downloads.package_directory(staging, f"message-{wanted}-{len(saved)}-files")
+        except Exception as exc:  # noqa: BLE001 - 打包/磁盘错误要如实回报
+            return PlainTextResponse(f"打包失败：{type(exc).__name__}: {exc}", status_code=500)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+        archive = Path(str(packed["path"]))
+        logmod.get_logger("WebUI.Messages").info(
+            "packaged message attachments", message_id=wanted, files=len(saved),
+            kind=packed.get("kind"), name=archive.name)
+        return RedirectResponse(f"/downloads/{quote(archive.name)}")
 
     @app.get("/downloads/{name:path}")
     async def downloads_file(name: str, request: Request) -> Any:
