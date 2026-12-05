@@ -112,6 +112,109 @@ def test_round_trip_of_an_image_segment_keeps_its_metadata():
     assert again == original
 
 
+def test_outgoing_image_uses_uri_not_incoming_resource_fields():
+    """Send-side image has `uri`; resource_id/temp_url belong to incoming events."""
+    assert codec.parts_to_outgoing_segments([{
+        "kind": "image", "file": "file:///C:/pic.png", "summary": "[图片]", "sub_type": 1,
+    }]) == [{
+        "type": "image",
+        "data": {"uri": "file:///C:/pic.png", "summary": "[图片]", "sub_type": "sticker"},
+    }]
+
+
+def test_outgoing_base64_image_keeps_the_base64_uri():
+    assert codec.parts_to_outgoing_segments([{
+        "kind": "image", "file": "base64://aGVsbG8=",
+    }]) == [{
+        "type": "image", "data": {"uri": "base64://aGVsbG8="},
+    }]
+    parts = codec.outgoing_segments_to_parts([{
+        "type": "image", "data": {"uri": "base64://aGVsbG8="},
+    }])
+    assert parts[0]["file"] == "base64://aGVsbG8="
+
+
+def test_outgoing_video_carries_thumb_uri_and_record_carries_uri():
+    assert codec.parts_to_outgoing_segments([{
+        "kind": "video", "file": "https://cdn/v.mp4", "thumb": "https://cdn/v.jpg",
+    }]) == [{
+        "type": "video",
+        "data": {"uri": "https://cdn/v.mp4", "thumb_uri": "https://cdn/v.jpg"},
+    }]
+    assert codec.parts_to_outgoing_segments([{
+        "kind": "record", "file": "base64://AAAA",
+    }]) == [{"type": "record", "data": {"uri": "base64://AAAA"}}]
+
+
+def test_outgoing_media_requires_a_uri_source_and_rejects_file_segments():
+    with pytest.raises(Exception):
+        codec.parts_to_outgoing_segments([{"kind": "image"}])
+    with pytest.raises(Exception):
+        codec.parts_to_outgoing_segments([{"kind": "file", "file_id": "f1", "file_name": "a.txt"}])
+
+
+def test_outgoing_image_request_decodes_to_an_internal_v11_media_segment():
+    parts = codec.outgoing_segments_to_parts([
+        {"type": "image", "data": {
+            "uri": "file:///C:/pic.png", "summary": "hi", "sub_type": "sticker"}},
+    ])
+    assert parts == [{
+        "kind": "image", "file": "file:///C:/pic.png", "url": "file:///C:/pic.png",
+        "summary": "hi", "sub_type": 1,
+    }]
+
+
+def test_outgoing_forward_segment_builds_v11_nodes():
+    nodes = codec.outgoing_segments_to_parts([{
+        "type": "forward",
+        "data": {"messages": [{
+            "user_id": 42, "sender_name": "A",
+            "segments": [{"type": "text", "data": {"text": "hi"}}],
+        }]},
+    }])
+    assert len(nodes) == 1
+    assert nodes[0]["type"] == "node"
+    assert nodes[0]["data"]["user_id"] == 42
+    assert nodes[0]["data"]["nickname"] == "A"
+    assert nodes[0]["data"]["content"] == [{"type": "text", "data": {"text": "hi"}}]
+
+
+def test_encode_action_turns_v11_image_into_milky_uri_segment():
+    from protocols.milky.adapter import MilkyProtocol
+
+    encoded = MilkyProtocol().encode_action("send_group_msg", {
+        "group_id": 1,
+        "message": [{"type": "image", "data": {"file": "file:///C:/pic.png"}}],
+    })
+    assert encoded["params"]["message"] == [{
+        "type": "image", "data": {"uri": "file:///C:/pic.png"},
+    }]
+
+
+def test_http_media_uri_is_materialized_before_native_send(monkeypatch, tmp_path):
+    import asyncio
+
+    from qsick.onebot import media_fetch
+    from qsick.onebot.actions.base import _materialize_http_media
+
+    target = tmp_path / "downloaded.png"
+    target.write_bytes(b"png")
+    seen = []
+
+    def fake_download(url):
+        seen.append(url)
+        return target
+
+    monkeypatch.setattr(media_fetch, "download_to_temp", fake_download)
+    elements = [{"type": "image", "data": {
+        "file": "https://cdn.example/a.png", "url": "https://cdn.example/a.png"}}]
+    result = asyncio.run(_materialize_http_media(elements))
+    assert seen == ["https://cdn.example/a.png"]
+    assert result[0]["data"]["file"] == str(target)
+    assert result[0]["data"]["file_id"] == str(target)
+    assert "url" not in result[0]["data"]
+
+
 def test_measurements_survive_the_whole_event_conversion():
     """The Milky encoder reads v11 segments, so the v11 segment must not drop them first."""
     import asyncio

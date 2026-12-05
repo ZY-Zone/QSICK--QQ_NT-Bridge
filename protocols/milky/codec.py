@@ -268,6 +268,171 @@ def parts_to_segments(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [wrap_segment(part_to_segment(part)) for part in parts if isinstance(part, dict)]
 
 
+# --------------------------------------------------------------------- 发送侧
+#
+# 发送段与接收段不是同一套结构：接收的 image/record/video 带
+# `resource_id` / `temp_url` / 宽高/时长，发送时规范只接受 `uri`（以及可选的
+# summary / sub_type / thumb_uri）。把接收形状直接回给协议端，协议端会读不到
+# 必需的 `uri`，图片/语音/视频因此发不出去。以下函数只用于 API 入站，即
+# `send_*_message` 的 message 参数，不用于事件推送。
+
+
+def outgoing_segments_to_parts(segments: list[Any]) -> list[dict[str, Any]]:
+    """Milky 发送段数组 -> 内部部件数组（API 请求方向）。"""
+    if not isinstance(segments, list):
+        raise PartError("message segments must be an array")
+    parts: list[dict[str, Any]] = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise PartError(f"segment must be an object, got {type(segment).__name__}")
+        parts.extend(_outgoing_segment_to_parts(segment))
+    return parts
+
+
+def _outgoing_segment_to_parts(segment: dict[str, Any]) -> list[dict[str, Any]]:
+    flat = _unwrap_segment(segment)
+    tag = str(flat.get("type") or "").strip()
+    if not tag:
+        raise PartError("segment needs a 'type'")
+
+    # 文本、@、表情、回复的字段与接收方向相同。
+    if tag in ("text", "mention", "mention_all", "face", "reply"):
+        return [segment_to_part(flat)]
+
+    if tag in _MEDIA_TAGS:
+        if tag == "file":
+            # 规范没有发送侧 file 段；文件要走 upload_*_file，硬塞一个 file_id
+            # 到消息里会让协议端在反序列化 OutgoingSegment 时失败。
+            raise PartError(
+                "Milky message sending has no 'file' segment; use upload_group_file/upload_private_file"
+            )
+        uri = flat.get("uri")
+        if uri in (None, ""):
+            raise PartError(f"{tag} outgoing segment needs 'uri'")
+        part: dict[str, Any] = {"kind": tag, "file": str(uri), "url": str(uri)}
+        if tag == "image":
+            if flat.get("summary") not in (None, ""):
+                part["summary"] = str(flat["summary"])
+            if flat.get("sub_type") not in (None, ""):
+                part["sub_type"] = _sub_type_to_internal(flat["sub_type"])
+        elif tag == "video":
+            thumb = flat.get("thumb_uri")
+            if thumb not in (None, ""):
+                part["thumb"] = str(thumb)
+        return [part]
+
+    if tag == "forward":
+        messages = flat.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise PartError("forward outgoing segment needs a non-empty 'messages' array")
+        nodes: list[dict[str, Any]] = []
+        for message in messages:
+            if not isinstance(message, dict):
+                raise PartError("forwarded message must be an object")
+            segments = message.get("segments")
+            if not isinstance(segments, list):
+                raise PartError("forwarded message needs 'segments'")
+            content = [_to_onebot(part) for part in outgoing_segments_to_parts(segments)]
+            nodes.append({
+                "kind": KIND_UNKNOWN,
+                "type": "node",
+                "data": {
+                    "user_id": message.get("user_id") if message.get("user_id") is not None else 0,
+                    "nickname": str(message.get("sender_name") or ""),
+                    "content": content,
+                },
+            })
+        return nodes
+
+    if tag == "light_app":
+        payload = flat.get("json_payload")
+        if payload in (None, ""):
+            raise PartError("light_app outgoing segment needs 'json_payload'")
+        data: dict[str, Any] = {"data": str(payload)}
+        if flat.get("app_name") not in (None, ""):
+            data["app"] = str(flat["app_name"])
+        return [{"kind": KIND_UNKNOWN, "type": "json", "data": data}]
+
+    # 规范没有这个发送段（market_face/xml/markdown/file 等）。明确拒绝，不把
+    # 一个协议端无法反序列化的段发出去。
+    raise PartError(f"Milky has no outgoing segment type {tag!r}")
+
+
+def _to_onebot(part: dict[str, Any]) -> dict[str, Any]:
+    # 内部动作层的线格式仍是 v11 段；节点 content 需要先转成 v11。
+    from ..onebotv11.codec import part_to_segment as to_onebot
+
+    return to_onebot(part)
+
+
+def parts_to_outgoing_segments(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """内部部件数组 -> Milky API 可接受的发送段数组。
+
+    这是 ``encode_action`` 用于 WebUI/插件测试的发送侧表达式；真实网络发送
+    走 ``outgoing_segments_to_parts`` 的反方向。只在这里补发送侧字段，事件
+    推送继续用 ``parts_to_segments`` 的接收形状。
+    """
+    out: list[dict[str, Any]] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        out.extend(_part_to_outgoing_segments(part))
+    return [wrap_segment(segment) for segment in out]
+
+
+def _part_to_outgoing_segments(part: dict[str, Any]) -> list[dict[str, Any]]:
+    kind = str(part.get("kind") or "")
+    if kind in (KIND_TEXT, KIND_AT, KIND_EMOTION, KIND_REPLY):
+        return [part_to_segment(part)]
+    if kind in _MEDIA_TAGS:
+        if kind == "file":
+            raise PartError(
+                "Milky message sending has no 'file' segment; use upload_group_file/upload_private_file"
+            )
+        uri = next((part.get(key) for key in ("file", "url", "file_id", "path")
+                    if part.get(key) not in (None, "")), None)
+        if uri is None:
+            raise PartError(f"{kind} outgoing segment needs a file or uri")
+        segment: dict[str, Any] = {"type": kind, "uri": str(uri)}
+        if kind == "image":
+            if part.get("summary") not in (None, ""):
+                segment["summary"] = str(part["summary"])
+            if part.get("sub_type") is not None:
+                sub_type = _sub_type_to_milky(part["sub_type"])
+                if sub_type:
+                    segment["sub_type"] = sub_type
+        elif kind == "video":
+            thumb = part.get("thumb") or part.get("thumb_uri")
+            if thumb not in (None, ""):
+                segment["thumb_uri"] = str(thumb)
+        return [segment]
+    if kind == KIND_UNKNOWN:
+        tag = str(part.get("type") or "")
+        data = part.get("data") if isinstance(part.get("data"), dict) else {}
+        if tag in ("json", "light_app"):
+            payload = data.get("json_payload", data.get("data"))
+            if payload in (None, ""):
+                raise PartError("light_app outgoing segment needs 'json_payload'")
+            return [{"type": "light_app", "json_payload": str(payload)}]
+        if tag == "node":
+            content = data.get("content")
+            if not isinstance(content, list):
+                raise PartError("forward node needs a content array")
+            messages = [{
+                "user_id": data.get("user_id") if data.get("user_id") is not None else 0,
+                "sender_name": str(data.get("nickname") or ""),
+                "segments": parts_to_outgoing_segments(content),
+            }]
+            return [{"type": "forward", "messages": messages}]
+        if tag == "forward":
+            # 内部有时把 forward 的 id 放在 data.id；发送侧没有 id 形式，不能硬编。
+            raise PartError("forward sending needs node messages, not a forward_id")
+        if tag in ("mface", "market_face"):
+            raise PartError("Milky has no outgoing market_face segment")
+        raise PartError(f"Milky has no outgoing segment type {tag!r}")
+    raise PartError(f"Milky has no outgoing segment for internal kind {kind!r}")
+
+
 def wrap_segment(flat: dict[str, Any]) -> dict[str, Any]:
     """扁平段 -> `{"type", "data"}`。"""
     return {"type": flat.get("type"), "data": {k: v for k, v in flat.items() if k != "type"}}

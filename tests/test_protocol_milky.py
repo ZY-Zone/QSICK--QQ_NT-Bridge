@@ -124,14 +124,14 @@ class TestActions:
             "message": [
                 {"type": "text", "text": "hi"},
                 {"type": "mention", "user_id": 42},
-                {"type": "image", "resource_id": "uuid-1", "temp_url": "https://x/a.png"},
-                {"type": "file", "file_id": "f1", "file_name": "a.txt"},
-                {"type": "light_app", "data": '{"app":"x"}'},
+                {"type": "image", "uri": "https://x/a.png"},
+                {"type": "light_app", "json_payload": '{"app":"x"}'},
             ]})
         kinds = [E.from_onebot(segment).type for segment in params["message"]]
-        assert kinds == ["text", "at", "image", "file", "json"]
+        assert kinds == ["text", "at", "image", "json"]
+        assert params["message"][2]["data"]["file"] == "https://x/a.png"
         # `light_app`/`xml` carry a string `data`, which must not be mistaken for a v11 segment.
-        assert E.from_onebot(params["message"][4]).data["data"] == '{"app":"x"}'
+        assert E.from_onebot(params["message"][3]).data["data"] == '{"app":"x"}'
 
     def test_an_unimplemented_api_fails_loudly(self, milky):
         """翻过去会让客户端收到成功、却什么也没发生——比明确的失败更坏。"""
@@ -301,6 +301,14 @@ class TestEvents:
                 "post_type": "meta_event", "meta_event_type": "heartbeat",
                 "time": 1, "self_id": "1", "status": {"online": True},
             })
+
+    def test_a_heartbeat_is_silently_skipped_by_the_pipeline(self, milky):
+        # encode_event is the strict single-event API and still raises; the pipeline uses
+        # encode_events, where an unexpressible meta event means "nothing to send", not a WARN.
+        assert milky.encode_events({
+            "post_type": "meta_event", "meta_event_type": "heartbeat",
+            "time": 1, "self_id": "1", "status": {"online": True},
+        }) == []
 
     def test_a_heartbeat_reporting_offline_becomes_bot_offline(self, milky):
         event = milky.encode_event({

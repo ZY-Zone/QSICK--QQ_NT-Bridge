@@ -197,8 +197,41 @@ def public_entity_data(data: dict[str, Any]) -> dict[str, Any]:
             if key in public and (value is None or isinstance(value, (str, int, float, bool)))}
 
 
+async def _materialize_http_media(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """HTTP(S) media URIs -> local temp paths before the native sender sees them.
+
+    The native media preparer accepts local paths, file:// and base64://, but not
+    http(s)://. Milky's OutgoingSegment spec accepts all three URI schemes, so a
+    remote image would otherwise reach the preparer as a non-existent local path.
+    """
+    import asyncio
+
+    from ..media_fetch import MediaFetchError, download_to_temp
+
+    for element in elements:
+        if not isinstance(element, dict) or element.get("type") not in {"image", "record", "video", "file"}:
+            continue
+        data = element.get("data")
+        if not isinstance(data, dict):
+            continue
+        reference = next((data.get(key) for key in ("file", "file_id", "path", "url")
+                          if isinstance(data.get(key), str) and data.get(key).strip()), "")
+        if not reference.lower().startswith(("http://", "https://")):
+            continue
+        try:
+            local = await asyncio.to_thread(download_to_temp, reference)
+        except MediaFetchError as exc:
+            raise ActionError(f"{element.get('type')}: cannot download {reference}: {exc}",
+                              models.UPSTREAM) from exc
+        data["file"] = str(local)
+        data["file_id"] = str(local)
+        data.pop("url", None)
+    return elements
+
+
 async def send_message(ctx: ActionContext, chat: dict[str, Any], message: Any, auto_escape: bool) -> dict[str, Any]:
     payload = {"chat": chat, "elements": message_to_elements(message, auto_escape)}
+    payload["elements"] = await _materialize_http_media(payload["elements"])
     # Media gets the longer budget; a plain text send keeps the short one so a wedged session is still reported
     # quickly instead of being waited on for a minute and a half.
     slow = any(str(element.get("type") or "") in SLOW_SEND_TYPES for element in payload["elements"])

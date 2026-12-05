@@ -114,6 +114,17 @@ class MilkyProtocol(ChatProtocol):
         """内部动作 -> Milky 调用。给 WebUI 的动作测试器与插件用。"""
         api = actions.api_for(action)
         body = actions.encode_params(action, params)
+        message = body.get("message")
+        if isinstance(message, list) and message:
+            # WebUI/插件给的是 v11/内部段；Milky 的动作请求必须用发送侧
+            # OutgoingSegment（image/record/video 的 uri、forward 的 messages）。
+            from ..onebotv11.codec import segments_to_parts as v11_segments_to_parts
+
+            if any(isinstance(item, dict) and "kind" in item for item in message):
+                parts = message
+            else:
+                parts = v11_segments_to_parts(message)
+            body["message"] = codec.parts_to_outgoing_segments(parts)
         return {"action": api or action, "params": body}
 
     def _to_internal_segments(self, segments: list[Any]) -> list[Any]:
@@ -142,8 +153,13 @@ class MilkyProtocol(ChatProtocol):
             if isinstance(segment.get("data"), dict) and "type" in segment:
                 parts.append(segment)
                 continue
-            part = segment if "kind" in segment else codec.segment_to_part(segment)
-            parts.append(to_onebot(part))
+            if "kind" in segment:
+                parts.append(to_onebot(segment))
+                continue
+            # API 的 message 是 OutgoingSegment（image/record/video 用 uri，forward 用
+            # messages），不是事件里的 IncomingSegment；用错转换器会让图片在协议端
+            # 反序列化时缺 uri。
+            parts.extend(to_onebot(part) for part in codec.outgoing_segments_to_parts([segment]))
         return parts
 
     # ------------------------------------------------------------- 事件推送
@@ -167,7 +183,12 @@ class MilkyProtocol(ChatProtocol):
         So it is derived here rather than invented upstream, which would put a non-v11 notice
         on every OneBot client.
         """
-        primary = self.encode_event(event)
+        primary = events.convert(event)
+        if primary is None:
+            # Heartbeat/lifecycle and other events Milky has no representation for are
+            # intentionally skipped. Returning [] is a silent skip; raising here made the
+            # pipeline log a WARN every 15 seconds for every heartbeat.
+            return []
         derived = events.friend_file_upload(event)
         return [primary, derived] if derived is not None else [primary]
 
