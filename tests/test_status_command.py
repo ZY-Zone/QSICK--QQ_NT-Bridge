@@ -58,7 +58,7 @@ def test_the_reply_is_the_five_agreed_lines():
         "版本：0.3.0",
         "账号：%s" % ACCOUNTS.account,
         "运行时间：1小时 2分 3秒",
-        "欢迎访问http://www.sickcc.online/QSICK",
+        "欢迎访问https://www.sickcc.online/QSICK",
     ]
 
 

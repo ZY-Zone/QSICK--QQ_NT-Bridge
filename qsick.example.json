@@ -47,7 +47,7 @@
     "enabled": true,
     "max_tier": "core",
     "watch": true,
-    "market_url": "http://sickcc.online/QSICK/plugins-market",
+    "market_url": "https://sickcc.online/QSICK/plugins-market",
     "market_timeout": 8.0,
     "allow_remote_install": true
   },

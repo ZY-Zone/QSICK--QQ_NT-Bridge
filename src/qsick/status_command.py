@@ -15,7 +15,7 @@ from __future__ import annotations
 COMMAND = "#QS"
 
 #: Where the reply points people who want to know more.
-SITE = "http://www.sickcc.online/QSICK"
+SITE = "https://www.sickcc.online/QSICK"
 
 
 def is_status_command(text: str) -> bool:

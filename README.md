@@ -27,9 +27,9 @@
 
 <https://github.com/ZY-Zone/QSICK--QQ_NT-Bridge/releases/download/M1/QSICK-Manager.exe>
 
-也可以访问站点快速上手：<http://www.sickcc.online/QSICK/>
+也可以访问站点快速上手：<https://www.sickcc.online/QSICK/>
 
-安装与启动的三种方式（QSICKmanager / 源码运行 / 构建运行）见文档快速开始：<http://www.sickcc.online/QSICK/docs/manager>
+安装与启动的三种方式（QSICKmanager / 源码运行 / 构建运行）见文档快速开始：<https://www.sickcc.online/QSICK/docs/manager>
 
 ## 文档
 

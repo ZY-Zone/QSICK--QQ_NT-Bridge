@@ -151,7 +151,7 @@ class PluginConfig:
     max_tier: str = "core"
     watch: bool = True
     # Plugin market: metadata lives on the server, archives on GitHub/Gitee.
-    market_url: str = "http://sickcc.online/QSICK/plugins-market"
+    market_url: str = "https://sickcc.online/QSICK/plugins-market"
     market_timeout: float = 8.0
     # Installing runs third-party code; requires the WebUI to be authenticated.
     allow_remote_install: bool = True
