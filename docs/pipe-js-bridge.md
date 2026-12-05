@@ -95,10 +95,9 @@ JS 线程上。
 既然窗口短暂，就不要试图赶上它。
 
 ```python
-from qsick.headless import HeadlessManager
+from qsick.transport.kernel_api import StartupApi
 
-manager = HeadlessManager("headlessClient")
-api = manager.startup_api("C1")
+api = StartupApi("headlessClient/C1")
 
 api.add("process.version")
 api.add("global.__qsick.methods('NodeIKernelMsgService').length")
@@ -248,7 +247,6 @@ t4: 8
 | `tests/test_bridge_pipe.py` | 管道协议与错误处理 |
 | `tests/test_kernel_api.py` | JS 生成、参数序列化、错误映射 |
 | `tests/test_task_queue.py` | 队列协议、去重、窗口未命中 |
-| `tests/test_kernel_api_wiring.py` | manager 接线 |
 
 ## 已知边界
 

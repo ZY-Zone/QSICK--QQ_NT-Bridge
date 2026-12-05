@@ -813,7 +813,6 @@ class Runtime:
             self._watch_account_network(), name="qsick-net-watch"))
         if self.config.headless_auto_start:
             self._tasks.append(asyncio.create_task(self._auto_headless(), name="qsick-headless"))
-            self._tasks.append(asyncio.create_task(self._watch_kicked(), name="qsick-kick-watch"))
         if self.config.pipe_auto_start and self.config.pipe_auto_start_session:
             self._tasks.append(asyncio.create_task(
                 self._auto_pipe_session(), name="qsick-pipe-autostart"))
@@ -876,23 +875,6 @@ class Runtime:
                      pid=(result or {}).get("pid"))
         except Exception as exc:  # noqa: BLE001 - startup must not die over this
             log.warn("pipe auto-start failed", tmp_id=tmp_id, error=f"{type(exc).__name__}: {exc}")
-
-    async def _watch_kicked(self) -> None:
-        """Restart sessions QQ killed, but only where the user opted in."""
-        from .headless import HeadlessManager
-        while not self._stopping.is_set():
-            await asyncio.sleep(5)
-            if self._stopping.is_set():
-                return
-            manager = HeadlessManager(self.config.headless_root)
-            try:
-                results = await asyncio.to_thread(manager.watch_kicked, self.config.webui.port)
-            except Exception as exc:  # noqa: BLE001 - the watcher must keep running
-                log.warn("kick watcher failed", error=f"{type(exc).__name__}: {exc}")
-                continue
-            for item in results:
-                log.info("auto relogin after kick", instance=item.get("id"),
-                         relogin=item.get("relogin"), error=item.get("error") or "")
 
     async def _auto_headless(self) -> None:
         """按实例的 autoStart 开关拉起实例，绝不自作主张。

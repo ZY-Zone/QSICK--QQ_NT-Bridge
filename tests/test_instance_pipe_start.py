@@ -241,7 +241,7 @@ def test_pipe_start_writes_unified_status(manager, monkeypatch):
     manager.start(item["id"])
 
     status = json.loads((manager.root / item["id"] / "data" / "status.json").read_text(encoding="utf-8"))
-    # 与 headless 共用字段，账户表 / 自动重登 / 聊天页才不用为 pipe 分支。
+    # 与 headless 共用字段，账户表 / 聊天页才不用为 pipe 分支。
     assert status["pid"] == 424242
     assert status["phase"] == "starting"
     assert status["transport"] == "pipe"

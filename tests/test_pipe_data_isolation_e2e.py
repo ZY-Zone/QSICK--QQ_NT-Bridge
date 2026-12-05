@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from qsick.headless import HeadlessManager
+from qsick.transport.kernel_api import StartupApi
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTANCE = ROOT / "headlessClient" / "C1"

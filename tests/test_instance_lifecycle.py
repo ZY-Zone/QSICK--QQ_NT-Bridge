@@ -161,11 +161,12 @@ def test_auto_start_can_be_switched_on_and_persists(tmp_path: Path):
     manager = make_manager(tmp_path)
     path = write_instance(manager.root, "C0", "headless")
 
-    result = manager.set_auto_start("C0", True)
-
-    assert result["auto_start"] is True
     meta = json.loads((path / "instance.json").read_text(encoding="utf-8"))
-    assert meta["autoStart"] is True
+    meta["autoStart"] = True
+    (path / "instance.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    result = manager._get("C0").to_dict()
+    assert result["auto_start"] is True
 
     # A fresh manager (as after a restart) must see the same value.
     assert make_manager(tmp_path)._get("C0").to_dict()["auto_start"] is True
@@ -176,7 +177,10 @@ def test_auto_start_switch_is_per_instance(tmp_path: Path):
     write_instance(manager.root, "C0", "headless")
     write_instance(manager.root, "C1", "headless")
 
-    manager.set_auto_start("C0", True)
+    meta_path = manager.root / "C0" / "instance.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["autoStart"] = True
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
 
     assert manager._get("C0").to_dict()["auto_start"] is True
     assert manager._get("C1").to_dict()["auto_start"] is False

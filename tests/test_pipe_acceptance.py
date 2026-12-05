@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from qsick.headless import HeadlessManager
+from qsick.transport.kernel_api import StartupApi
 from qsick.transport import inject
 
 ROOT = Path(__file__).resolve().parents[1]

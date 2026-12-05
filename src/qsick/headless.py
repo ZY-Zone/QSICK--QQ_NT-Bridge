@@ -18,7 +18,6 @@ import socket
 import subprocess
 import sys
 import time
-import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -55,8 +54,6 @@ PIPE_PORT_MAX = 9198
 #: Legacy fixed port, kept as the fallback for instances created before per-session ports existed.
 PIPE_PORT = 9199
 
-_LOGIN_LOCKS: dict[str, threading.Lock] = {}
-_LOGIN_LOCKS_GUARD = threading.Lock()
 HOST_JS = Path(__file__).with_name("headless_host.js")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1360,44 +1357,6 @@ def default_runtime_dir() -> Path:
     return legacy
 
 
-#: 自动重登的等待档位（秒）。由用户在下拉里选，落盘到 instance.json。
-#:
-#: 为什么给下限 5 秒而不是更短：被踢之后立刻重登会让腾讯侧看到"同一账号秒级
-#: 反复登录"，那本身就是风控特征。5 秒是"让上一步真的完成"的量级，不是惩罚。
-#: 档位上限给到 4 小时，因为账号被风控时，快重登只会加深标记，等久一点反而
-#: 更容易成功。
-RELOGIN_DELAY_CHOICES: tuple[int, ...] = (
-    5,          # 5 秒
-    60,         # 1 分钟
-    600,        # 10 分钟
-    1800,       # 30 分钟
-    3600,       # 1 小时
-    4 * 3600,   # 4 小时
-)
-
-#: 没有显式配置时用的档位。
-DEFAULT_RELOGIN_DELAY = 600
-
-#: 界面上的档位标签。
-RELOGIN_DELAY_LABELS: dict[int, str] = {
-    5: "5 秒",
-    60: "1 分钟",
-    600: "10 分钟",
-    1800: "30 分钟",
-    3600: "1 小时",
-    4 * 3600: "4 小时",
-}
-
-
-def _normalize_delay(value: Any) -> int:
-    """把落盘值收敛到一个合法的重登档位，坏数据不该让重登失效。"""
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_RELOGIN_DELAY
-    return number if number in RELOGIN_DELAY_CHOICES else DEFAULT_RELOGIN_DELAY
-
-
 #: 实例类型。老实例的 instance.json 里没有这个字段，一律按 headless 处理——
 #: 它们本来就是那么建的，不能因为升级就把已有实例判成别的类型。
 INSTANCE_KINDS: tuple[str, ...] = ("headless", "pipe")
@@ -1408,32 +1367,6 @@ def _normalize_kind(value: Any) -> str:
     return text if text in INSTANCE_KINDS else "headless"
 
 
-def _retry_remaining(instance_id: str, delay_seconds: int | None = None) -> float | None:
-    """距离自动重登还有多少秒。
-
-    以"首次观测到被踢"为起点，用用户选的档位减去已等待时间。返回 ``None`` 表示
-    "不会再有下一次"（已熔断），而不是 ``inf``：``inf`` 传进模板既不能整除也不
-    好显示，索性在这里就收敛成可判定的形状。
-    """
-    from .backoff import BOOK, KICK_CLOCK
-
-    if BOOK.entry(instance_id).exhausted:
-        return None
-    if delay_seconds is None:
-        return 0.0
-    remaining = KICK_CLOCK.remaining(instance_id, delay_seconds)
-    if remaining is None:
-        return 0.0
-    return round(remaining, 1)
-
-
-def _retry_exhausted(instance_id: str) -> bool:
-    """连续失败过多，已经停止自动重试。"""
-    from .backoff import BOOK
-
-    return BOOK.entry(instance_id).exhausted
-
-
 @dataclass(slots=True)
 class Instance:
     id: str
@@ -1442,9 +1375,6 @@ class Instance:
     avatar: str = ""
     port: int = 0
     pid: int = 0
-    auto_relogin: bool = False
-    #: 被踢后等待多久才重登（秒）。只有 ``auto_relogin`` 打开时才起作用。
-    auto_relogin_delay: int = DEFAULT_RELOGIN_DELAY
     #: QSICK 启动时是否自动拉起这个实例。
     #:
     #: 默认关闭：启动就拉起全部实例会让每个账号立刻占用内存和网络，而多数时候
@@ -1537,16 +1467,6 @@ class Instance:
             if qr:
                 status["qr"] = qr
 
-    def last_account(self) -> dict[str, str]:
-        try:
-            data = json.loads((self.path / "data" / "login.json").read_text(encoding="utf-8"))
-            uin, uid = str(data.get("uin") or ""), str(data.get("uid") or "")
-            if re.fullmatch(r"[1-9]\d{0,19}", uin) and re.fullmatch(r"u_[A-Za-z0-9_-]+", uid):
-                return {"uin": uin, "uid": uid}
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
-        return {}
-
     def is_process_alive(self) -> bool:
         """Whether this session's QQ process still exists, independent of its status file.
 
@@ -1620,23 +1540,9 @@ class Instance:
             "qr": str(status.get("qr") or ""),
             "error": str(status.get("error") or ""),
             "nickname": str(status.get("nickname") or ""),
-            "last_qq": self.last_account().get("uin", ""),
-            "can_quick_login": bool(self.last_account()),
-            "auto_start": self.auto_start,
-            "auto_relogin": self.auto_relogin,
-            "auto_relogin_delay": self.auto_relogin_delay,
-            "auto_relogin_delay_label": RELOGIN_DELAY_LABELS.get(
-                self.auto_relogin_delay, f"{self.auto_relogin_delay} 秒"),
             "kicked": kicked,
             "kick_reason": str(status.get("error") or "") if kicked else "",
             "security_kicked": bool(status.get("security_kicked_type")),
-            # 退避状态要可见：否则开了"自动重新登陆"却一直不动，用户会以为坏了。
-            # 这些字段让界面能说明"还要等多久"或"已停止自动重试"。
-            #
-            # ``next_retry_in`` 一律转成有限的秒数（熔断时给 None），免得模板里
-            # 出现 inf，既要防整除异常又要防显示成 "inf 分钟后"。
-            "next_retry_in": _retry_remaining(self.id, self.auto_relogin_delay),
-            "retry_exhausted": _retry_exhausted(self.id),
             "auto_start": self.auto_start,
             # 数据目录按 QQ 自己的方式来取，不猜、不造。
             #
@@ -1962,8 +1868,6 @@ class HeadlessManager:
                     avatar=str(meta.get("avatar") or ""),
                     port=int(meta.get("port") or 0),
                     auto_start=bool(meta.get("autoStart")),
-                    auto_relogin=bool(meta.get("autoRelogin")),
-                    auto_relogin_delay=_normalize_delay(meta.get("autoReloginDelay")),
                     name=str(meta.get("name") or ""),
                     kind=_normalize_kind(meta.get("kind")),
                 ).to_dict()
@@ -2229,149 +2133,9 @@ class HeadlessManager:
             avatar=str(meta.get("avatar") or ""),
             port=int(meta.get("port") or 0),
             auto_start=bool(meta.get("autoStart")),
-            auto_relogin=bool(meta.get("autoRelogin")),
-            auto_relogin_delay=_normalize_delay(meta.get("autoReloginDelay")),
             name=str(meta.get("name") or ""),
             kind=_normalize_kind(meta.get("kind")),
         )
-
-    def set_auto_start(self, instance_id: str, enabled: bool) -> dict[str, Any]:
-        """开关单个实例的"随 QSICK 启动"。
-
-        默认关闭。启动就拉起全部实例会让每个账号立刻占内存和网络，而用户通常只用
-        其中一个；要不要自动起来应当由人决定，而不是由程序猜。
-        """
-        instance = self._get(instance_id)
-        meta_path = instance.path / "instance.json"
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-        except (OSError, json.JSONDecodeError):
-            meta = {}
-        if not isinstance(meta, dict):
-            meta = {}
-        meta["autoStart"] = bool(enabled)
-        meta.setdefault("id", instance.id)
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-        return self._get(instance_id).to_dict()
-
-    def set_auto_relogin(self, instance_id: str, enabled: bool,
-                         delay_seconds: int | None = None) -> dict[str, Any]:
-        """Persist the 自动重新登陆 switch (and its delay) for one instance."""
-        instance = self._get(instance_id)
-        meta_path = instance.path / "instance.json"
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-        except (OSError, json.JSONDecodeError):
-            meta = {}
-        if not isinstance(meta, dict):
-            meta = {}
-        meta["autoRelogin"] = bool(enabled)
-        if delay_seconds is not None:
-            # 只接受预设档位，别让调用方塞任意值——这个数字直接决定重登节拍，
-            # 大到离谱等于永不重登，小到离谱就是风控加速器。
-            if int(delay_seconds) not in RELOGIN_DELAY_CHOICES:
-                raise ValueError(f"不支持的自动重登时延：{delay_seconds}")
-            meta["autoReloginDelay"] = int(delay_seconds)
-        meta.setdefault("id", instance.id)
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-        return self._get(instance_id).to_dict()
-
-    def recover_kicked(self, instance_id: str, core_port: int = DEFAULT_WEBUI_PORT,
-                       *, respect_cooldown: bool = False) -> dict[str, Any]:
-        """Restart an instance QQ kicked, then try the cached login.
-
-        Only allowed when the user enabled 自动重新登陆 for it; otherwise the user
-        decides what happens.
-
-        重试必须受 :mod:`qsick.backoff` 约束：被踢之后秒级反复重登，在腾讯侧看
-        就是"脚本在疯狂重连"，只会让风控咬得更紧。这里会在冷却未到时直接拒绝，
-        并把剩余时间告诉调用方。
-        """
-        from .backoff import BOOK, describe_remaining
-
-        instance = self._get(instance_id)
-        if not instance.auto_relogin:
-            raise ValueError("该实例未开启自动重新登陆")
-        # ``respect_cooldown`` 只有自动路径会传 True：时间控制由 watch_kicked 的
-        # 被踢计时器负责，这里的退避账本是第二道保险（挡"重登成功但立刻又被踢"
-        # 的连续失败）。手动点重登时不该被它拦住——用户已经明确要求再试一次。
-        if respect_cooldown and not BOOK.ready(instance_id):
-            wait = BOOK.remaining(instance_id)
-            raise ValueError(
-                f"重登冷却中，{describe_remaining(wait)}再试"
-                + ("（连续失败过多，已停止自动重试，请手动处理）"
-                   if wait == float("inf") else "")
-            )
-        self.stop(instance_id)
-        started = self.start(instance_id, core_port, auto_login=True)
-        result: dict[str, Any] = {"account": started, "relogin": False, "error": ""}
-        if instance.last_account():
-            try:
-                # 等一会儿再登录：宿主刚起来就要 session，失败率反而更高，
-                # 而失败就意味着又一轮重试。这个等待是"让上一步真的完成"，
-                # 不是"惩罚"，所以比退避本身短。
-                time.sleep(2.5)
-                login = self.quick_login(instance_id, core_port)
-                result["account"] = login.get("account", started)
-                result["relogin"] = bool(login.get("accepted"))
-                if result["relogin"]:
-                    BOOK.succeed(instance_id)
-                else:
-                    why = str(login.get("message") or "宿主没有接受快捷登录")
-                    delay = BOOK.fail(instance_id, why)
-                    result["error"] = why
-                    result["next_retry_in"] = delay
-            except Exception as exc:  # noqa: BLE001 - report the reason to the UI
-                why = str(exc)
-                delay = BOOK.fail(instance_id, why)
-                result["error"] = why
-                result["next_retry_in"] = delay
-        else:
-            # 没有可复用的登录态：重试也不会变好，别把它算进退避账本，
-            # 但要说明为什么不继续。
-            result["error"] = "没有可复用的登录记录，需要手动登录"
-        return result
-
-    def watch_kicked(self, core_port: int = DEFAULT_WEBUI_PORT) -> list[dict[str, Any]]:
-        """Recover kicked instances that opted into 自动重新登陆.
-
-        判断依据是**客户端状态**（``phase == "kicked"``，含被 stop() 保留到
-        ``previous_phase`` 的痕迹），而不是"上次重登失败过"。识别到被踢的那一刻
-        起，按用户选定的档位开始计时；计时未到就什么都不做。
-
-        早先的实现每 5 秒就会重登一次，而被风控的账号几乎立刻又被踢，于是形成
-        持续的高频重登——那正是风控最敏感的特征。
-        """
-        from .backoff import KICK_CLOCK
-
-        results: list[dict[str, Any]] = []
-        for path in self._dirs():
-            instance = self._get(path.name)
-            state = instance.status()
-            # 被踢后 host 常会退出，随后 stop() 会把 phase 改写成 stopped 并把
-            # 原因记进 previous_phase。两种拼写都要认，否则开了自动重登也永远
-            # 不会触发。
-            kicked = (str(state.get("phase") or "") == "kicked"
-                      or str(state.get("previous_phase") or "") == "kicked")
-            # 没被踢就把计时清掉：下次被踢要重新从零开始等满整个档位，
-            # 而不是沿用上一次的旧时钟。
-            if not kicked:
-                KICK_CLOCK.clear(path.name)
-                continue
-            if not instance.auto_relogin:
-                KICK_CLOCK.clear(path.name)
-                continue
-            # 第一次看到这个实例被踢 → 开始计时。此后每 5 秒来问一次都只是
-            # 查表，不会重置时钟。
-            KICK_CLOCK.start(path.name)
-            if not KICK_CLOCK.elapsed_enough(path.name, instance.auto_relogin_delay):
-                continue
-            try:
-                outcome = self.recover_kicked(path.name, core_port, respect_cooldown=True)
-            except Exception as exc:  # noqa: BLE001 - keep watching the others
-                outcome = {"account": instance.to_dict(), "relogin": False, "error": str(exc)}
-            results.append({"id": path.name, **outcome})
-        return results
 
     def start(self, instance_id: str, core_port: int = DEFAULT_WEBUI_PORT, auto_login: bool = True) -> dict[str, Any]:
         instance = self._get(instance_id)
@@ -2526,8 +2290,7 @@ class HeadlessManager:
         代价：**窗口会出现**。这是不改受校验文件的必然结果——原版入口就是建窗口的
         那个。至少它一定能启动，而不是卡在「文件已损坏」上。
 
-        状态写进 ``data/status.json``，与 headless 共用同一套字段，这样账户表、
-        自动重登、聊天页都不需要为 pipe 单独分支。
+        状态写进 ``data/status.json``，与 headless 共用同一套字段，这样账户表、聊天页都不需要为 pipe 单独分支。
         """
         from . import instance_template
 
@@ -2780,45 +2543,6 @@ class HeadlessManager:
         log.info("pipe 实例已启动", instance=instance.id, pid=process.pid)
         return instance.to_dict()
 
-    def quick_login(self, instance_id: str, core_port: int = DEFAULT_WEBUI_PORT) -> dict[str, Any]:
-        instance = self._get(instance_id)
-        key = str(instance.path.resolve())
-        with _LOGIN_LOCKS_GUARD:
-            lock = _LOGIN_LOCKS.setdefault(key, threading.Lock())
-        if not lock.acquire(blocking=False):
-            raise RuntimeError("该实例正在尝试登录，请勿重复点击")
-        try:
-            return self._quick_login(instance_id, core_port)
-        finally:
-            lock.release()
-
-    def _quick_login(self, instance_id: str, core_port: int) -> dict[str, Any]:
-        instance = self._get(instance_id)
-        if not instance.last_account():
-            raise ValueError("该实例没有可用的上次登录记录，请先扫码登录")
-        if not instance.to_dict()["running"]:
-            self.start(instance_id, core_port, auto_login=False)
-        host_config = json.loads((instance.path / "config.json").read_text(encoding="utf-8"))
-        port = int(host_config.get("port") or instance.port)
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/quick-login", method="POST",
-            headers={"Authorization": "Bearer " + str(host_config.get("bridgeToken") or "")})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        try:
-            with opener.open(request, timeout=18) as response:
-                result = json.loads(response.read(65536).decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            try:
-                message = json.loads(exc.read(65536).decode("utf-8")).get("error")
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                message = ""
-            raise RuntimeError(message or f"快捷登录失败（HTTP {exc.code}）") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise RuntimeError("无法连接实例登录服务，请确认实例已启动") from exc
-        if not isinstance(result, dict) or not result.get("ok"):
-            raise RuntimeError(str(result.get("error") if isinstance(result, dict) else "快捷登录响应异常"))
-        return {"account": instance.to_dict(), "accepted": bool(result.get("accepted")),
-                "already_logged_in": bool(result.get("already_logged_in"))}
-
     def refresh(self, instance_id: str) -> dict[str, Any]:
         instance = self._get(instance_id)
         data = instance.to_dict()
@@ -2917,61 +2641,6 @@ class HeadlessManager:
             meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         time.sleep(0.3)
         return instance.to_dict()
-
-    def kernel_api(self, instance_id: str):
-        """Returns the typed kernel API for a ``pipe`` instance.
-
-        Only pipe instances have the injected DLL and therefore the control pipe.
-        Headless instances run their own Node host, so they reach the same kernel
-        services directly through ``wrapper.node`` -- ``headless_actions.cjs`` covers
-        them, and routing those through a pipe would add a hop for nothing.
-
-        Note the limitation: the pipe can only be *used* while QQ's JS thread is still
-        running, which is a couple of seconds after injection. For work after that, see
-        ``startup_api``.
-        """
-        from .transport.kernel_api import api_for_instance
-
-        instance = self._get(instance_id)
-        meta_path = instance.path / "instance.json"
-        kind = ""
-        if meta_path.is_file():
-            try:
-                kind = str(json.loads(meta_path.read_text(encoding="utf-8"))
-                           .get("kind") or "")
-            except (OSError, json.JSONDecodeError):
-                kind = ""
-        if kind and kind != "pipe":
-            raise RuntimeError(
-                f"实例 {instance_id} 是 {kind} 类型；kernel_api 只适用于 pipe 实例")
-
-        api = api_for_instance(instance.path)
-        if not api.ready(timeout=5):
-            raise RuntimeError(
-                f"实例 {instance_id} 的控制管道未就绪（{api.client.pipe_path}）。\n"
-                "  可能原因：DLL 未注入、QQ 尚未启动完成、或 JS 运行时还没被接管。")
-        return api
-
-    def startup_api(self, instance_id: str):
-        """Returns an API that runs work during the instance's startup window.
-
-        Use this for anything that has to happen after launch. QQ's JS main thread only
-        executes napi calls while it initialises and then goes idle, so a request made
-        later cannot be serviced -- queued work has to be in place first:
-
-            api = manager.startup_api("C1")
-            api.add_methods("msg")
-            api.write()            # before start()
-            manager.start("C1")
-            results = api.wait()
-
-        ``write()`` before ``start()`` is the caller's step on purpose: doing it
-        implicitly would produce a timeout that looks like a failure.
-        """
-        from .transport.kernel_api import StartupApi
-
-        instance = self._get(instance_id)
-        return StartupApi(instance.path)
 
     def delete(self, instance_id: str) -> bool:
         """删除实例：停掉它，再把目录移进 .trash。

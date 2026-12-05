@@ -648,17 +648,7 @@ const server = http.createServer(async (request, response) => {
     }
     return;
   }
-  if (request.url === "/quick-login" && request.method === "POST") {
-    try {
-      const result = await quickLogin.attempt();
-      reply(response, 200, { ok: true, ...result });
-    } catch (error) {
-      debug("manual quick login failed [" + (error.code || "ERROR") + "]: " + error.message);
-      reply(response, error.code === "BUSY" ? 409 : error.code === "NO_HISTORY" ? 404 : 502,
-        { ok: false, code: error.code || "LOGIN_FAILED", error: String(error.message || error) });
-    }
-    return;
-  }
+
   if (request.url === "/refresh" && request.method === "POST") {
     try {
       if (!login) throw new Error("login service is not ready");
