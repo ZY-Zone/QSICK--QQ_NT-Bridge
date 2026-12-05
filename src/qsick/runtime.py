@@ -2852,7 +2852,7 @@ class Runtime:
         chart_started = time.monotonic()
         charts = self.chart_data()
         chart_ms = (time.monotonic() - chart_started) * 1000
-        return self._assemble_info(charts, chart_ms)
+        return self._assemble_info(charts, chart_ms, chart_offloaded=False)
 
     async def info_async(self) -> dict[str, Any]:
         """同 :meth:`info`，但把 ``chart_data()`` 放到线程执行。
@@ -2864,9 +2864,10 @@ class Runtime:
         chart_started = time.monotonic()
         charts = await asyncio.to_thread(self.chart_data)
         chart_ms = (time.monotonic() - chart_started) * 1000
-        return self._assemble_info(charts, chart_ms)
+        return self._assemble_info(charts, chart_ms, chart_offloaded=True)
 
-    def _assemble_info(self, charts: dict[str, Any], chart_ms: float = 0.0) -> dict[str, Any]:
+    def _assemble_info(self, charts: dict[str, Any], chart_ms: float = 0.0,
+                       *, chart_offloaded: bool = False) -> dict[str, Any]:
         started = time.monotonic()
         timeline: list[tuple[str, float]] = []
 
@@ -2947,7 +2948,9 @@ class Runtime:
             "error_counts": logmod.counts(),
             "quote": {"text": self.quote[0], "source": self.quote[1]} if self.quote else None,
         }
-        total = chart_ms + (time.monotonic() - started) * 1000
+        loop_ms = (time.monotonic() - started) * 1000
+        # charts 在线程里跑时，它不再占用事件循环；WARN 只看循环上的时间。
+        total = loop_ms if chart_offloaded else loop_ms + chart_ms
         if total > 100:
             # 只在真的慢的时候说话，避免把正常状态刷成噪音。分段耗时按顺序列出来，一看就知道该修哪段。
             sections = ", ".join(
