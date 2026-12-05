@@ -192,6 +192,37 @@ class TestTheGate:
             runtime.config.webui.access_token = ""
 
 
+def test_the_login_page_is_standalone(runtime, tmp_path):
+    """登录页不再继承控制台布局：没有导航、没有页脚，只有一个居中的入口。"""
+    from qsick.webui import app as app_module
+
+    application = create_app(runtime)
+    store = AuthStore(path=tmp_path / "auth.json")
+    store.load()
+    store.set_password(PASSWORD)
+    application.state.auth = store
+
+    with TestClient(application) as web:
+        response = web.get("/login")
+
+    assert response.status_code == 200
+    body = response.text
+    assert "auth-panel" in body
+    assert "进入控制台" in body
+    assert 'class="bubbles"' in body
+    assert 'id="password"' in body
+    # 旧布局的顶栏导航、电源菜单和版本页脚都不应出现。
+    assert 'class="topbar"' not in body
+    assert "<nav" not in body
+    assert "powerWrap" not in body
+    # 左侧宣传文案整块删掉，只剩居中的登录入口。
+    assert "回到你的" not in body
+    assert 'class="hero"' not in body
+    # 独立页不加载控制台的轮询脚本；密码页只在提交时请求。
+    assert "/static/app.js" not in body
+    assert "/static/htmx-lite.js" not in body
+
+
 class TestSecurityEndpoints:
     def test_setting_then_changing_the_password(self, runtime):
         with TestClient(create_app(runtime)) as web:

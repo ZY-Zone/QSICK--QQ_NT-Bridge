@@ -1,40 +1,985 @@
-{% extends "base.html" %}
-{% block title %}登录{% endblock %}
-{% block content %}
-<div class="login-wrap">
-  <section class="card login-card">
-    <div class="login-brand"><span class="logo">QS</span><strong>QSICK 控制台</strong></div>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>QSICK · 登录</title>
+  <link rel="icon" href="/favicon.ico" />
+  <script>
+    (function () {
+      try {
+        var theme = localStorage.getItem("qsick.theme") || "system";
+        var dark = theme === "dark" ||
+          (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.documentElement.dataset.themeChoice = theme;
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --font-ui: "Noto Sans SC", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+      --font-display: "Outfit", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 
-    {% if error %}<p class="errmsg">{{ error }}</p>{% endif %}
+      --blue-50: #eef4ff;
+      --blue-100: #dfe9ff;
+      --blue-200: #c2d6ff;
+      --blue-300: #95b8ff;
+      --blue-400: #5b8cff;
+      --blue-500: #2f6bff;
+      --blue-600: #1d4ed8;
+      --yellow-300: #ffe08a;
+      --yellow-400: #ffcf4d;
+      --yellow-500: #f5b800;
+      --yellow-600: #d99b00;
 
-    {% if needs_password %}
-    <p class="muted">输入 WebUI 密码以继续。会话有效期 {{ session_minutes }} 分钟，有操作会自动续期。</p>
-    <form method="post" action="/login" class="stack">
-      <input type="hidden" name="next" value="{{ next }}" />
-      <label>密码
-        <input type="password" name="password" autofocus autocomplete="current-password" required />
-      </label>
-      <button type="submit" class="primary">登入</button>
-    </form>
-    {% endif %}
+      --ink: #0a1a38;
+      --ink-2: #1d355e;
+      --muted: #566a90;
+      --muted-2: #7b8db0;
+      --bg: #f3f7ff;
+      --glass: rgba(255, 255, 255, 0.62);
+      --glass-strong: rgba(255, 255, 255, 0.82);
+      --glass-border: rgba(255, 255, 255, 0.8);
+      --stroke: rgba(18, 51, 109, 0.1);
+      --stroke-strong: rgba(18, 51, 109, 0.18);
+      --shadow: 0 34px 90px -38px rgba(17, 45, 105, 0.52);
+      --shadow-lg: 0 48px 120px -48px rgba(13, 40, 100, 0.58);
+      --grad-blue: linear-gradient(135deg, #2f6bff 0%, #1d4ed8 55%, #1b3a8f 100%);
+      --grad-brand: linear-gradient(115deg, #1d4ed8 0%, #5b8cff 42%, #ffcf4d 100%);
+      --grad-yellow: linear-gradient(135deg, #ffe08a, #ffcf4d 55%, #f5b800);
+      --bubble-stroke: rgba(255, 255, 255, 0.7);
+      --bubble-glow: rgba(47, 107, 255, 0.12);
+    }
 
-    {% if token_login %}
-    <details class="login-token" {% if not needs_password %}open{% endif %}>
-      <summary>改用访问 token</summary>
-      <p class="faint">token 在 <code>qsick.json</code> 的 <code>webui.access_token</code>，适合脚本与 API 客户端。</p>
-      <form method="post" action="/login" class="stack">
-        <input type="hidden" name="next" value="{{ next }}" />
-        <label>访问 token
-          <input type="password" name="token" autocomplete="off" {% if not needs_password %}autofocus{% endif %} />
-        </label>
-        <button type="submit">登入</button>
-      </form>
-    </details>
-    {% endif %}
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --ink: #eaf1ff;
+      --ink-2: #c3d4f5;
+      --muted: #8ba1c9;
+      --muted-2: #6b80a8;
+      --bg: #050b18;
+      --glass: rgba(15, 28, 54, 0.58);
+      --glass-strong: rgba(19, 35, 65, 0.78);
+      --glass-border: rgba(126, 164, 255, 0.18);
+      --stroke: rgba(140, 174, 255, 0.12);
+      --stroke-strong: rgba(140, 174, 255, 0.22);
+      --shadow: 0 34px 90px -38px rgba(0, 0, 0, 0.78);
+      --shadow-lg: 0 50px 130px -50px rgba(0, 0, 0, 0.92);
+      --bubble-stroke: rgba(170, 205, 255, 0.22);
+      --bubble-glow: rgba(91, 140, 255, 0.16);
+    }
 
-    {% if not needs_password and not token_login %}
-    <p class="muted">当前没有设置密码，也没有配置访问 token，控制台处于开放状态。</p>
-    {% endif %}
-  </section>
-</div>
-{% endblock %}
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      overflow-x: hidden;
+      font-family: var(--font-ui);
+      font-size: 15px;
+      line-height: 1.75;
+      color: var(--ink);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    button, input { font: inherit; color: inherit; }
+    button { border: 0; background: none; cursor: pointer; }
+
+    /* ---------------------------------------------------------- 背景 */
+    .bg {
+      position: fixed;
+      inset: 0;
+      z-index: -4;
+      overflow: hidden;
+      pointer-events: none;
+      background:
+        radial-gradient(1300px 800px at 8% -12%, #e4efff 0%, rgba(228, 239, 255, 0) 62%),
+        radial-gradient(1100px 700px at 96% -6%, #fff6dc 0%, rgba(255, 246, 220, 0) 58%),
+        radial-gradient(1200px 900px at 50% 110%, #e7f0ff 0%, rgba(231, 240, 255, 0) 60%),
+        linear-gradient(180deg, #f7faff 0%, #eef4ff 48%, #f7faff 100%);
+    }
+
+    html[data-theme="dark"] .bg {
+      background:
+        radial-gradient(1200px 800px at 8% -12%, #0d1f45 0%, rgba(13, 31, 69, 0) 62%),
+        radial-gradient(1000px 700px at 96% -6%, #1b2038 0%, rgba(27, 32, 56, 0) 58%),
+        radial-gradient(1200px 900px at 50% 110%, #0a1a3a 0%, rgba(10, 26, 58, 0) 60%),
+        linear-gradient(180deg, #050b18 0%, #071022 48%, #050b18 100%);
+    }
+
+    .bg::before {
+      content: "";
+      position: absolute;
+      inset: -2px;
+      background-image:
+        linear-gradient(rgba(29, 78, 216, 0.055) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(29, 78, 216, 0.055) 1px, transparent 1px);
+      background-size: 76px 76px;
+      -webkit-mask-image: radial-gradient(120% 90% at 50% 0%, #000 20%, transparent 78%);
+      mask-image: radial-gradient(120% 90% at 50% 0%, #000 20%, transparent 78%);
+    }
+
+    html[data-theme="dark"] .bg::before {
+      background-image:
+        linear-gradient(rgba(122, 164, 255, 0.07) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(122, 164, 255, 0.07) 1px, transparent 1px);
+    }
+
+    .blob {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(86px);
+      opacity: 0.44;
+      will-change: transform;
+    }
+
+    .blob-blue {
+      width: 44vw;
+      height: 44vw;
+      min-width: 380px;
+      min-height: 380px;
+      left: -8vw;
+      top: -10vw;
+      background: radial-gradient(circle at 35% 35%, #bfd8ff, #5b8cff 55%, rgba(91, 140, 255, 0) 72%);
+      animation: drift-a 26s ease-in-out infinite alternate;
+    }
+
+    .blob-yellow {
+      width: 34vw;
+      height: 34vw;
+      min-width: 300px;
+      min-height: 300px;
+      right: -6vw;
+      top: 4vh;
+      background: radial-gradient(circle at 55% 45%, #ffe9a8, #ffcf4d 52%, rgba(255, 207, 77, 0) 72%);
+      opacity: 0.42;
+      animation: drift-b 31s ease-in-out infinite alternate;
+    }
+
+    .blob-cyan {
+      width: 40vw;
+      height: 40vw;
+      min-width: 320px;
+      min-height: 320px;
+      left: 38%;
+      bottom: -18vw;
+      background: radial-gradient(circle at 50% 40%, #bcd9ff, #6ea4ff 50%, rgba(110, 164, 255, 0) 72%);
+      opacity: 0.4;
+      animation: drift-c 36s ease-in-out infinite alternate;
+    }
+
+    html[data-theme="dark"] .blob { opacity: 0.4; }
+    html[data-theme="dark"] .blob-yellow { opacity: 0.28; }
+
+    @keyframes drift-a {
+      0% { transform: translate3d(0, 0, 0) scale(1); }
+      50% { transform: translate3d(7vw, 6vh, 0) scale(1.12); }
+      100% { transform: translate3d(-3vw, 10vh, 0) scale(0.98); }
+    }
+    @keyframes drift-b {
+      0% { transform: translate3d(0, 0, 0) scale(1); }
+      50% { transform: translate3d(-6vw, 12vh, 0) scale(1.18); }
+      100% { transform: translate3d(2vw, -4vh, 0) scale(1.02); }
+    }
+    @keyframes drift-c {
+      0% { transform: translate3d(0, 0, 0) scale(1.04); }
+      50% { transform: translate3d(-8vw, -6vh, 0) scale(0.94); }
+      100% { transform: translate3d(5vw, -12vh, 0) scale(1.1); }
+    }
+
+    .grain {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      pointer-events: none;
+      opacity: 0.035;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+    }
+
+    html[data-theme="dark"] .grain { opacity: 0.06; }
+
+    /* 气泡：向上漂浮，每颗有独立的起点、大小、速度与横向漂移。 */
+    .bubbles {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .bubble {
+      position: absolute;
+      left: var(--x);
+      bottom: -16vh;
+      width: var(--s);
+      height: var(--s);
+      border-radius: 50%;
+      border: 1px solid rgba(47, 107, 255, 0.2);
+      background:
+        radial-gradient(circle at 30% 25%, #fff, rgba(231, 241, 255, 0.7) 25%, rgba(149, 184, 255, 0.3) 58%, rgba(47, 107, 255, 0.1) 100%);
+      box-shadow:
+        inset 0 0 22px rgba(255, 255, 255, 0.75),
+        0 12px 32px var(--bubble-glow);
+      opacity: 0;
+      animation: bubble-rise var(--d, 20s) linear infinite;
+      animation-delay: var(--delay, 0s);
+      will-change: transform, opacity;
+    }
+
+    .bubble::after {
+      content: "";
+      position: absolute;
+      left: 20%;
+      top: 16%;
+      width: 32%;
+      height: 22%;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.92);
+      filter: blur(1.5px);
+      transform: rotate(-28deg);
+    }
+
+    .bubble.yellow {
+      border-color: rgba(245, 184, 0, 0.28);
+      background:
+        radial-gradient(circle at 30% 25%, #fff, rgba(255, 248, 215, 0.82) 25%, rgba(255, 207, 77, 0.35) 58%, rgba(245, 184, 0, 0.12) 100%);
+      box-shadow:
+        inset 0 0 22px rgba(255, 255, 255, 0.72),
+        0 12px 30px rgba(245, 184, 0, 0.14);
+    }
+
+    .bubble.deep {
+      border-color: rgba(29, 78, 216, 0.22);
+      background:
+        radial-gradient(circle at 32% 26%, rgba(255, 255, 255, 0.9), rgba(188, 213, 255, 0.55) 28%, rgba(91, 140, 255, 0.28) 62%, rgba(29, 78, 216, 0.1) 100%);
+    }
+
+    @keyframes bubble-rise {
+      0% { transform: translate3d(0, 0, 0) scale(0.72); opacity: 0; }
+      8% { opacity: 0.88; }
+      55% { opacity: 0.62; }
+      100% { transform: translate3d(var(--drift, 24px), -124vh, 0) scale(1.14); opacity: 0; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .bubble, .blob { animation: none !important; }
+      .bubble { display: none; }
+    }
+
+    /* ---------------------------------------------------------- 页面骨架 */
+    .page {
+      position: relative;
+      z-index: 1;
+      width: min(1240px, 100%);
+      min-height: 100vh;
+      margin: 0 auto;
+      padding: 26px 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .masthead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .brand-logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      box-shadow: 0 8px 20px -8px rgba(17, 45, 105, 0.4);
+    }
+
+    html[data-theme="dark"] .brand-logo { background: #0d1f3b; border-color: rgba(126, 164, 255, 0.2); }
+
+    .brand-name {
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-badge {
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 8px;
+      border-radius: 999px;
+      background: rgba(255, 207, 77, 0.22);
+      color: var(--yellow-600);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    html[data-theme="dark"] .brand-badge { color: var(--yellow-300); background: rgba(255, 207, 77, 0.12); }
+
+    .local-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 32px;
+      padding: 0 12px;
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      background: var(--glass);
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+
+    .local-pill i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #22c55e;
+      box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.14);
+    }
+
+    .layout {
+      flex: 0 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+
+    /* ---------------------------------------------------------- 左侧品牌 */
+    .hero { max-width: 640px; }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 34px;
+      padding: 0 15px 0 12px;
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      background: var(--glass);
+      color: var(--ink-2);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      box-shadow: 0 10px 30px -18px rgba(17, 45, 105, 0.45);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .eyebrow .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--blue-500);
+      box-shadow: 0 0 0 4px rgba(47, 107, 255, 0.16);
+    }
+
+    .eyebrow .sep {
+      width: 1px;
+      height: 12px;
+      background: var(--stroke-strong);
+    }
+
+    .eyebrow .accent { color: var(--yellow-600); }
+    html[data-theme="dark"] .eyebrow .accent { color: var(--yellow-300); }
+
+    .hero h1 {
+      margin: 24px 0 0;
+      font-family: var(--font-display);
+      font-size: clamp(2.9rem, 5.3vw, 4.9rem);
+      font-weight: 800;
+      line-height: 1.03;
+      letter-spacing: -0.04em;
+      text-wrap: balance;
+    }
+
+    .hero h1 .grad {
+      background: var(--grad-brand);
+      background-size: 220% 220%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      color: transparent;
+      animation: shimmer 10s ease-in-out infinite;
+    }
+
+    .hero h1 .hl {
+      position: relative;
+      display: inline-block;
+      padding: 0 4px;
+      z-index: 0;
+      white-space: nowrap;
+    }
+
+    .hero h1 .hl::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      left: -2px;
+      right: -2px;
+      bottom: 0.08em;
+      height: 0.42em;
+      border-radius: 5px;
+      background: linear-gradient(90deg, rgba(255, 207, 77, 0.85), rgba(255, 224, 138, 0.5));
+      transform-origin: left;
+      animation: hl-in 0.9s 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+
+    @keyframes shimmer {
+      0%, 100% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+    }
+    @keyframes hl-in {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+
+    .hero-lead {
+      max-width: 33rem;
+      margin: 22px 0 0;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.95;
+    }
+
+    .hero-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 26px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 11px;
+      border: 1px solid var(--stroke);
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.42);
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.02em;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    html[data-theme="dark"] .chip { background: rgba(15, 28, 54, 0.42); }
+
+    .chip i {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--blue-500);
+    }
+
+    .chip.yellow i { background: var(--yellow-500); }
+
+    .hero-stats {
+      display: flex;
+      align-items: center;
+      max-width: 430px;
+      margin-top: 32px;
+      padding-top: 22px;
+      border-top: 1px solid var(--stroke);
+    }
+
+    .stat {
+      padding: 0 24px;
+      border-left: 1px solid var(--stroke);
+    }
+
+    .stat:first-child { padding-left: 0; border-left: 0; }
+
+    .stat-num {
+      font-family: var(--font-display);
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.1;
+      letter-spacing: -0.01em;
+    }
+
+    .stat-num em { font-style: normal; color: var(--blue-500); }
+    .stat-num .unit { font-size: 12px; color: var(--muted-2); font-weight: 500; }
+    .stat-label { margin-top: 4px; color: var(--muted-2); font-size: 11.5px; letter-spacing: 0.04em; }
+
+    /* ---------------------------------------------------------- 右侧登录面板 */
+    .auth-panel {
+      position: relative;
+      width: min(438px, 100%);
+      padding: 30px 32px 24px;
+      border: 1px solid var(--glass-border);
+      border-radius: 28px;
+      background: linear-gradient(180deg, var(--glass-strong), var(--glass));
+      box-shadow: var(--shadow-lg);
+      backdrop-filter: blur(28px) saturate(1.16);
+      -webkit-backdrop-filter: blur(28px) saturate(1.16);
+    }
+
+    .auth-panel::before {
+      content: "";
+      position: absolute;
+      top: -1px;
+      left: 32px;
+      right: 32px;
+      height: 2px;
+      border-radius: 2px;
+      background: linear-gradient(90deg, transparent, var(--blue-500), var(--yellow-400), transparent);
+    }
+
+    .panel-brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 20px;
+    }
+
+    .panel-brand img {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.9);
+      box-shadow: 0 8px 20px -10px rgba(17, 45, 105, 0.45);
+    }
+
+    html[data-theme="dark"] .panel-brand img { background: #0d1f3b; border-color: rgba(126, 164, 255, 0.2); }
+
+    .panel-brand-name {
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .panel-version {
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 8px;
+      border-radius: 999px;
+      background: rgba(255, 207, 77, 0.2);
+      color: var(--yellow-600);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    html[data-theme="dark"] .panel-version { color: var(--yellow-300); background: rgba(255, 207, 77, 0.12); }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .panel-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted-2);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    .panel-kicker svg { color: var(--blue-500); }
+
+    .panel-tag {
+      display: inline-flex;
+      align-items: center;
+      height: 24px;
+      padding: 0 9px;
+      border: 1px solid rgba(255, 207, 77, 0.4);
+      border-radius: 7px;
+      background: rgba(255, 207, 77, 0.15);
+      color: var(--yellow-600);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    html[data-theme="dark"] .panel-tag { color: var(--yellow-300); }
+
+    .auth-panel h2 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 28px;
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+    }
+
+    .panel-hint {
+      margin: 8px 0 24px;
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.75;
+    }
+
+    .errmsg {
+      margin: 0 0 16px;
+      padding: 10px 12px;
+      border: 1px solid rgba(180, 35, 24, 0.18);
+      border-radius: 10px;
+      background: rgba(180, 35, 24, 0.08);
+      color: #b42318;
+      font-size: 12.5px;
+      text-align: left;
+    }
+
+    html[data-theme="dark"] .errmsg { color: #f97066; }
+
+    .field-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 7px;
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .field-label .hint {
+      color: var(--muted-2);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 400;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 48px;
+      padding: 0 9px 0 13px;
+      border: 1px solid var(--stroke-strong);
+      border-radius: 11px;
+      background: rgba(255, 255, 255, 0.58);
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+
+    html[data-theme="dark"] .input-wrap { background: rgba(7, 16, 34, 0.5); }
+
+    .input-wrap:focus-within {
+      border-color: var(--blue-400);
+      background: rgba(255, 255, 255, 0.8);
+      box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.13);
+    }
+
+    html[data-theme="dark"] .input-wrap:focus-within { background: rgba(7, 16, 34, 0.72); }
+
+    .input-wrap input {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--ink);
+      font-size: 14.5px;
+      letter-spacing: 0.04em;
+    }
+
+    .input-wrap input::placeholder { color: var(--muted-2); letter-spacing: 0; }
+
+    .eye {
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      color: var(--muted-2);
+    }
+
+    .eye:hover { background: rgba(47, 107, 255, 0.1); color: var(--blue-500); }
+    .eye .eye-closed { display: none; }
+    .eye.visible .eye-open { display: none; }
+    .eye.visible .eye-closed { display: block; }
+
+    .primary {
+      width: 100%;
+      height: 48px;
+      margin-top: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      border-radius: 11px;
+      background: var(--grad-blue);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      box-shadow: 0 14px 28px -14px rgba(29, 78, 216, 0.7);
+      transition: transform 0.08s ease, filter 0.16s ease;
+    }
+
+    .primary:hover { filter: brightness(1.06); }
+    .primary:active { transform: translateY(1px); }
+    .primary .arrow { font-size: 17px; line-height: 1; color: var(--yellow-300); }
+
+    .panel-foot {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-top: 20px;
+      padding-top: 15px;
+      border-top: 1px solid var(--stroke);
+      color: var(--muted-2);
+      font-size: 10.5px;
+      line-height: 1.6;
+    }
+
+    .panel-foot svg { flex: 0 0 auto; color: var(--blue-400); }
+
+    .token-login {
+      margin-top: 14px;
+      color: var(--muted);
+      font-size: 11.5px;
+      text-align: left;
+    }
+
+    .token-login summary {
+      cursor: pointer;
+      list-style: none;
+      text-align: center;
+      user-select: none;
+      color: var(--muted-2);
+    }
+
+    .token-login summary::-webkit-details-marker { display: none; }
+    .token-login summary:hover { color: var(--blue-500); }
+    .token-login form { margin-top: 10px; }
+    .token-login .input-wrap { height: 42px; }
+    .token-login .primary { height: 40px; margin-top: 9px; font-size: 12.5px; }
+
+    .copyright {
+      margin: 15px 0 0;
+      text-align: center;
+      color: var(--muted-2);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.04em;
+    }
+
+    .foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-top: 12px;
+      color: var(--muted-2);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.03em;
+    }
+
+    .foot span { opacity: 0.9; }
+
+    @media (max-width: 980px) {
+      .page { padding: 22px 24px 18px; }
+      .page { padding: 24px 18px; }
+      .auth-panel { width: min(438px, 100%); }
+    }
+
+    @media (max-width: 620px) {
+      .page { padding: 18px 16px 14px; }
+      .brand-name { font-size: 18px; }
+      .local-pill { display: none; }
+      .layout { padding-top: 26px; gap: 24px; }
+      .hero-lead { font-size: 14px; }
+      .hero-stats { display: none; }
+      .auth-panel { padding: 27px 20px 22px; border-radius: 22px; }
+      .auth-panel::before { left: 20px; right: 20px; }
+      .auth-panel h2 { font-size: 25px; }
+      .foot { flex-direction: column; align-items: flex-start; gap: 4px; }
+    }
+  </style>
+</head>
+<body data-page="login">
+  <div class="bg" aria-hidden="true">
+    <div class="blob blob-blue"></div>
+    <div class="blob blob-yellow"></div>
+    <div class="blob blob-cyan"></div>
+  </div>
+  <div class="bubbles" aria-hidden="true">
+    <span class="bubble" style="--x: 5%; --s: 24px; --d: 18s; --delay: -2s; --drift: 42px;"></span>
+    <span class="bubble yellow" style="--x: 12%; --s: 12px; --d: 24s; --delay: -13s; --drift: -26px;"></span>
+    <span class="bubble deep" style="--x: 19%; --s: 36px; --d: 28s; --delay: -7s; --drift: 34px;"></span>
+    <span class="bubble" style="--x: 28%; --s: 16px; --d: 16s; --delay: -10s; --drift: -38px;"></span>
+    <span class="bubble yellow" style="--x: 36%; --s: 42px; --d: 32s; --delay: -18s; --drift: 56px;"></span>
+    <span class="bubble" style="--x: 44%; --s: 20px; --d: 21s; --delay: -5s; --drift: -30px;"></span>
+    <span class="bubble deep" style="--x: 53%; --s: 10px; --d: 15s; --delay: -9s; --drift: 22px;"></span>
+    <span class="bubble" style="--x: 61%; --s: 30px; --d: 26s; --delay: -15s; --drift: -48px;"></span>
+    <span class="bubble yellow" style="--x: 70%; --s: 18px; --d: 19s; --delay: -3s; --drift: 30px;"></span>
+    <span class="bubble deep" style="--x: 78%; --s: 48px; --d: 34s; --delay: -22s; --drift: -60px;"></span>
+    <span class="bubble" style="--x: 86%; --s: 14px; --d: 17s; --delay: -6s; --drift: 26px;"></span>
+    <span class="bubble yellow" style="--x: 92%; --s: 28px; --d: 23s; --delay: -12s; --drift: -34px;"></span>
+    <span class="bubble deep" style="--x: 48%; --s: 8px; --d: 13s; --delay: -1s; --drift: 18px;"></span>
+    <span class="bubble" style="--x: 67%; --s: 10px; --d: 14s; --delay: -11s; --drift: -20px;"></span>
+    <span class="bubble" style="--x: 3%; --s: 56px; --d: 35s; --delay: -24s; --drift: 70px;"></span>
+    <span class="bubble yellow" style="--x: 16%; --s: 34px; --d: 27s; --delay: -16s; --drift: -44px;"></span>
+    <span class="bubble" style="--x: 33%; --s: 12px; --d: 12s; --delay: -4s; --drift: 18px;"></span>
+    <span class="bubble deep" style="--x: 57%; --s: 26px; --d: 22s; --delay: -19s; --drift: 52px;"></span>
+    <span class="bubble" style="--x: 74%; --s: 40px; --d: 30s; --delay: -8s; --drift: -38px;"></span>
+    <span class="bubble yellow" style="--x: 89%; --s: 10px; --d: 15s; --delay: -14s; --drift: 24px;"></span>
+  </div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <div class="page">
+    
+
+    <main class="layout">
+      
+
+      <section class="auth-panel" aria-label="登录">
+        <div class="panel-brand">
+          <img src="/static/logo.png?v={{ asset_version }}" alt="" width="36" height="36" />
+          <span class="panel-brand-name">QSICK</span>
+          <span class="panel-version">v{{ info.version }}</span>
+        </div>
+
+        <div class="panel-head">
+          <span class="panel-kicker">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4.5" y="10" width="15" height="10.5" rx="2.6"/><path d="M8 10V7.2a4 4 0 1 1 8 0V10"/>
+            </svg>
+            Access control
+          </span>
+          <span class="panel-tag">LOCAL</span>
+        </div>
+
+        <h2>进入控制台</h2>
+        <p class="panel-hint">输入 WebUI 访问密码。会话有效期内有操作会自动续期。</p>
+
+        {% if error %}<p class="errmsg">{{ error }}</p>{% endif %}
+
+        {% if needs_password %}
+        <form method="post" action="/login">
+          <input type="hidden" name="next" value="{{ next }}" />
+          <label class="field-label" for="password">
+            <span>访问密码</span>
+            <span class="hint">PASSWORD</span>
+          </label>
+          <div class="input-wrap">
+            <input id="password" type="password" name="password" placeholder="输入密码以继续"
+                   autofocus autocomplete="current-password" required />
+            <button class="eye" type="button" id="toggle-password" aria-label="显示密码" title="显示密码">
+              <svg class="eye-open" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/>
+              </svg>
+              <svg class="eye-closed" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 3 18 18"/><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.2 3.8M6.7 6.7A17 17 0 0 0 2.5 12S6 18 12 18c1.3 0 2.4-.3 3.5-.7"/>
+              </svg>
+            </button>
+          </div>
+          <button class="primary" type="submit">进入控制台 <span class="arrow" aria-hidden="true">→</span></button>
+        </form>
+        {% endif %}
+
+        {% if token_login %}
+        <details class="token-login" {% if not needs_password %}open{% endif %}>
+          <summary>改用访问 token</summary>
+          <form method="post" action="/login">
+            <input type="hidden" name="next" value="{{ next }}" />
+            <label class="field-label" for="token">
+              <span>访问 token</span>
+              <span class="hint">TOKEN</span>
+            </label>
+            <div class="input-wrap">
+              <input id="token" type="password" name="token" placeholder="粘贴 token"
+                     autocomplete="off" {% if not needs_password %}autofocus{% endif %} />
+            </div>
+            <button class="primary" type="submit">使用 token 进入</button>
+          </form>
+        </details>
+        {% endif %}
+
+        <div class="panel-foot">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+          <span>仅监听 {{ info.webui.host }}:{{ info.webui.port }} · 密码不会离开本机</span>
+        </div>
+        <p class="copyright">© 2026 QSICK</p>
+      </section>
+    </main>
+
+    
+  </div>
+
+  <script>
+    // 管理器把主题作为 postMessage 发进来（跨源只能这样）；独立登录页也要跟着深浅色。
+    (function () {
+      function applyTheme(choice) {
+        var dark = choice === "dark" ||
+          (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.documentElement.dataset.themeChoice = choice;
+      }
+      window.addEventListener("message", function (event) {
+        var origin = event.origin || "";
+        if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return;
+        var data = event.data || {};
+        if (data.type !== "qsick:theme") return;
+        if (data.theme !== "light" && data.theme !== "dark" && data.theme !== "system") return;
+        applyTheme(data.theme);
+        try { localStorage.setItem("qsick.theme", data.theme); } catch (_) {}
+      });
+    })();
+
+    (function () {
+      var input = document.getElementById("password");
+      var toggle = document.getElementById("toggle-password");
+      if (!input || !toggle) return;
+      toggle.addEventListener("click", function () {
+        var visible = input.type === "password";
+        input.type = visible ? "text" : "password";
+        toggle.classList.toggle("visible", visible);
+        toggle.setAttribute("aria-label", visible ? "隐藏密码" : "显示密码");
+        toggle.title = visible ? "隐藏密码" : "显示密码";
+        input.focus();
+      });
+    })();
+  </script>
+</body>
+</html>
