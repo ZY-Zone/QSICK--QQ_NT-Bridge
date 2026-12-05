@@ -11,7 +11,7 @@ WebUI 是 QSICK 的操作面板，与内核同进程运行（FastAPI + Jinja2）
 | `/logs` | SSE 实时日志，按级别 / 4 个分类组 / 搜索过滤，暂停、自动滚动、复制、下载、服务端清空 |
 | `/actions` | 全部 247 个动作，按内核 / 适配器 / 类别过滤，带结果可复制的 JSON 测试器 |
 | `/messages` | 消息库，支持文本/会话搜索、分页、JSON 接口 |
-| `/accounts` | 账户管理：上半是 **pipe session**（新增、启动、关闭、删除、端口、自启动），下半是 headless 实例（已不推荐），支持扫码登录与踢线后自动重登 |
+| `/accounts` | 账户管理：只管理 **pipe session**（新增、启动、关闭、删除、端口、自启动）；headless 实例的创建与逐实例维护已从 WebUI 移除 |
 | `/plugins` | 横向插件行：启用开关、配置 / 更新 / 卸载 |
 | `/plugins/market` | 远程市场：搜索、排序、点赞、安装/更新（受 `plugins.allow_remote_install` 约束） |
 | `/network` | OneBot 地址/端口/令牌、HTTP/WS/SSE 开关与路径、反向 WS 目标、WebUI 监听——即时生效；每条配置都归属一个实例 |
@@ -169,7 +169,6 @@ EXTemotions 聊天协议）和一整套 `/api/chat/*` 账户级接口，现在�
 | `/api/network/profiles` | 网络配置的增删改与即时应用 |
 | `/api/sessions` | pipe 会话的列表与新建（`POST` 起一个新进程；列表项带 `port` / `nowport` / `running` / `logged_in` / `port_changed`） |
 | `/api/sessions/{id}/{start,close,delete,port,status-command}` | 单个会话的生命周期与端口；`delete` 在 DLL 被占用时回 `409` |
-| `/api/accounts` | **仅 headless 实例**的列表与创建；pipe 会话有独立接口，两者生命周期不同 |
 | `/api/chat/groups`、`/api/chat/messages`、`/api/chat/send` | 保留的 group-only 老端点 |
 | `/api/headless/event` | 宿主上报事件（回环地址 + 每实例随机令牌） |
 | `/api/plugins/*` | 插件列表、配置读写、安装/卸载 |

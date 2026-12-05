@@ -180,9 +180,7 @@ headless 不启动 `QQ.exe`，而是用裸 Node 进程直接 `require` `wrapper.
 | native 能力 | 只有 `wrapper.node` 暴露的那些 | 完整 |
 | 状态 | **弃用**，仅为兼容旧实例保留 | 主线 |
 
-旧入口（`POST /api/accounts`，`kind` 为 `headless` 或 `pipe`）仍可用，`/api/accounts`
-现在只列 headless 实例；pipe 会话有独立接口与独立小节，因为它们的生命周期是
-"每次启动一个进程"，与"删掉这个实例目录"不是一回事。
+WebUI 已移除 headless 实例的创建与逐实例维护入口（新建实例按钮、实例表、`/api/accounts` 及其子端点）；`/accounts` 页面现在只管理 pipe session。`HeadlessManager` 仍保留底层兼容能力，供旧实例与脚本直接调用。
 
 旧对话框里的两个坑，仍然值得记着：
 

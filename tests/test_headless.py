@@ -2,17 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qsick.config import RuntimeConfig
 from qsick.headless import HeadlessManager
-from qsick.runtime import Runtime
-from qsick.webui.app import create_app
 
-import httpx
 import pytest
-
-
-def client(runtime: Runtime) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(runtime)), base_url="http://ui")
 
 
 def test_manager_copies_instances(tmp_path: Path):
@@ -225,93 +217,3 @@ def test_prepare_runtime_never_falls_back_to_the_local_install(tmp_path: Path, m
 
     with pytest.raises(RuntimeError, match="runtime"):
         manager.prepare_runtime()
-
-
-@pytest.fixture()
-async def runtime(tmp_path: Path):
-    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
-    config.transport.mode = "mock"
-    config.headless_root = str(tmp_path / "headlessClient")
-    instance = Runtime(config)
-    await instance.start(serve=False)
-    try:
-        yield instance
-    finally:
-        await instance.stop()
-
-
-async def test_accounts_page_and_api(runtime: Runtime):
-    async with client(runtime) as web:
-        # Startup may create a first pipe instance on a device that has none, and that
-        # happens on a background task -- so the instance list can still be settling when
-        # this test begins. Assert about the instances this test itself controls rather than
-        # about the exact set at a random moment.
-        first = await web.post("/api/accounts")
-        assert first.status_code == 200
-        first_id = first.json()["account"]["id"]
-        assert first_id
-
-        page = await web.get("/accounts")
-        assert 'data-action="login"' in page.text
-
-        listed = (await web.get("/api/accounts")).json()["accounts"]
-        assert first_id in [item["id"] for item in listed]
-
-        created_second = await web.post("/api/accounts")
-        second_id = created_second.json()["account"]["id"]
-        assert second_id != first_id
-        # 删除限制已经取消：任何实例都能删，包括原先受保护的 C0 / Pipe。
-        # 目录会移进 .trash，所以误删可恢复。
-        removed = await web.delete(f"/api/accounts/{second_id}")
-        assert removed.status_code == 200
-
-        qr = await web.get(f"/api/accounts/{first_id}/qrcode")
-        assert qr.status_code == 200
-        assert qr.json()["account"]["phase"] == "stopped"
-        assert 'data-action="login"' in page.text
-        assert "login-panel" not in page.text
-        assert "modal-backdrop" not in page.text
-        assert 'id="qr-float"' in page.text
-        assert 'id="qr-float-close"' not in page.text
-        assert 'hx-trigger="every 5s"' in page.text
-        assert "warnmsg" not in page.text
-
-        login = await web.get(f"/accounts/{first_id}/login")
-        assert login.status_code == 200
-        assert 'risk-note' in login.text
-        # A blank QR box must explain itself instead of showing empty space.
-        assert 'id="qr-placeholder"' in login.text
-        assert 'id="refresh"' in login.text
-        assert 'risk-note' in login.text
-        embedded = await web.get(f"/accounts/{first_id}/login?embedded=1")
-        assert embedded.status_code == 200
-        assert 'id="close-top"' not in embedded.text
-
-
-async def test_account_table_shows_auto_relogin_switch_with_help(tmp_path):
-    from qsick.headless import Instance
-    from qsick.webui.app import templates
-    account = Instance("C1", tmp_path).to_dict()
-    html = templates.env.get_template("partials/accounts_table.html").render(accounts=[account])
-    assert "data-auto-relogin" in html
-    assert "自动重新登陆" in html
-    # The help marker must carry the explanation as a tooltip.
-    assert "help-dot" in html
-    assert "自动结束它的子进程并重新启动" in html
-    # Off by default.
-    assert "checked" not in html.split("data-auto-relogin", 1)[0].rsplit("<input", 1)[-1]
-
-
-async def test_kicked_status_is_labelled_not_generic_error(tmp_path):
-    import json as _json
-    from qsick.headless import Instance
-    from qsick.webui.app import templates
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "status.json").write_text(_json.dumps({
-        "phase": "kicked", "pid": 5, "updated_at": 9_999_999_999,
-        "error": "账号在另一台设备登录", "security_kicked_type": 1,
-    }), encoding="utf-8")
-    account = Instance("C1", tmp_path).to_dict()
-    html = templates.env.get_template("partials/accounts_table.html").render(accounts=[account])
-    assert "被安全策略踢下线" in html
-    assert "登录异常" not in html
