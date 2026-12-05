@@ -15,7 +15,8 @@ from qsick.onebot.meta import ONEBOT_EVENTS
 
 def _dispatch(registry, name: str):
     ctx = SimpleNamespace(runtime=SimpleNamespace(registry=registry))
-    return asyncio.run(registry.dispatch(name, {}, ctx))
+    # 真实调用（runtime.invoke）会带上 account；元动作必须能容忍这类额外参数。
+    return asyncio.run(registry.dispatch(name, {"account": "10001"}, ctx))
 
 
 def test_onebot_action_list_includes_itself_and_events():

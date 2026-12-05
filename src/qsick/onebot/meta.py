@@ -58,13 +58,13 @@ ONEBOT_EVENTS: tuple[str, ...] = (
 META_ACTIONS: tuple[str, ...] = ("action_list", "event_list")
 
 
-async def list_actions(ctx: Any) -> dict[str, Any]:
+async def list_actions(ctx: Any, **_params: Any) -> dict[str, Any]:
     """列出当前运行时注册的全部动作名（含插件动作与这两个元动作）。"""
     names = sorted(set(ctx.runtime.registry.names()))
     return {"actions": names, "count": len(names)}
 
 
-async def list_events(ctx: Any) -> dict[str, Any]:
+async def list_events(ctx: Any, **_params: Any) -> dict[str, Any]:
     """列出 OneBot v11 下 QSICK 会发出的事件名。"""
     return {"events": list(ONEBOT_EVENTS), "count": len(ONEBOT_EVENTS)}
 
