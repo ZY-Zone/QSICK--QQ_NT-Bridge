@@ -67,7 +67,7 @@ build\build_qqnt_shim.bat
 → `link`，最后用 `dumpbin` 自检：导出数必须是 102、入口点不能是 0、依赖只能是
 `KERNEL32.dll` / `ADVAPI32.dll`。
 
-`build/QQNT.dll` 是**运行时依赖**（headless 实例启动时会把它复制进该实例的 runtime），
+`build/QQNT.dll` 是**运行时依赖**（headless 实例启动时会把它复制进该实例目录），
 所以它以预编译形式入库，编译中间文件（`.obj/.lib/.exp/.pdb/.ilk/.tlog`）被 `.gitignore`
 排除。
 

@@ -811,6 +811,15 @@ class Runtime:
         # started by hand to activate its connection -- and to lose it when it logs out.
         self._tasks.append(asyncio.create_task(
             self._watch_account_network(), name="qsick-net-watch"))
+        # 客户端已经放进 headlessClient/Pipe 时，启动即接管为 pipe 实例（只写元数据，
+        # 不复制、不下载）；没有客户端就什么都不做，等 manager 放好再重启。
+        try:
+            from .headless import HeadlessManager
+
+            await asyncio.to_thread(
+                HeadlessManager(self.config.headless_root).ensure_pipe_client)
+        except Exception as exc:  # noqa: BLE001 - 接管失败不能拖垮启动
+            log.warn("pipe 客户端接管失败", error=f"{type(exc).__name__}: {exc}")
         if self.config.headless_auto_start:
             self._tasks.append(asyncio.create_task(self._auto_headless(), name="qsick-headless"))
         if self.config.pipe_auto_start and self.config.pipe_auto_start_session:
@@ -898,7 +907,6 @@ class Runtime:
             if not self.config.headless_auto_start:
                 return
 
-            await asyncio.to_thread(self._ensure_first_instance, manager)
 
             for item in manager.instances():
                 if not item.get("autoStart") or item.get("running"):
@@ -916,40 +924,6 @@ class Runtime:
             raise
         except Exception as exc:  # noqa: BLE001 - headless is optional
             log.warn("实例自动启动流程失败", error=f"{type(exc).__name__}: {exc}")
-
-    @staticmethod
-    def _ensure_first_instance(manager: Any) -> None:
-        """设备上没有任何实例时，建一个 pipe 实例。
-
-        为什么是 pipe：headless 实例要单独下载 runtime，而 pipe 用的是系统里已经
-        装好的 QQ，对刚拿到项目的人是唯一开箱即用的形态。
-
-        **不打开 autoStart。** 这是刻意的：QSICK 启动时不自动拉起任何实例，哪怕这个
-        pipe 实例是它自己刚建的。"建出来"和"现在就跑"是两件事——用户可能只是想先看看
-        界面，把 QQ 拉起来会立刻占用内存和网络。要它随启动自开，由账户管理页的开关
-        自己决定。
-
-        已有实例就什么都不做——包括不额外补建 pipe。用户可能全是 headless，
-        那也该由他自己决定要不要加一个 pipe。
-
-        "已有"必须同时看**两类**：headless 实例和 pipe 客户端目录。
-
-        `manager.instances()` 只返回 headless——pipe 从"不再算实例"起就被排除在外。
-        只看它的话，装好过一次 pipe 客户端之后每次启动都会判定"没有任何实例"，然后
-        尝试再建一个，而 `create()` 的单例检查又会拒绝，日志里每次多一条失败告警，
-        看起来像坏了，实际什么都不该发生。
-        """
-        if manager.instances():
-            return
-        if (Path(str(manager.root)) / manager.pipe_instance_id()).is_dir():
-            return
-        try:
-            created = manager.create(name="本机 QQ", kind="pipe")
-        except Exception as exc:  # noqa: BLE001 - 建不出来就只记日志
-            log.warn("首次初始化创建 pipe 实例失败",
-                     error=f"{type(exc).__name__}: {exc}")
-            return
-        log.info("首次初始化已创建 pipe 实例（未设为自动启动）", instance=created["id"])
 
     def _spawn_server(self, app: Any, host: str, port: int, label: str) -> uvicorn.Server:
         server = uvicorn.Server(

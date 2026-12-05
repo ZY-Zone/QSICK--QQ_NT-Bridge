@@ -7,41 +7,34 @@
 本页描述新增的 QQNT 桥接实现，不代表所有注册的 OneBot 动作都已实现。
 启动日志中的 adapter_modules 仅表示 Python 适配模块存在。
 
-## 客户端副本（`runtime/`）
+## 客户端目录（`headlessClient/Pipe/`）
 
-无头实例需要 QQ 的 `wrapper.node` 才能加载，因此项目需要一份完整的 QQNT 客户端
-副本。它放在**项目根**的 `runtime/`，所有实例共用同一份，且**不入库**（约 1.1 GB）。
+QQNT 客户端现在只有一份，直接放在 **pipe 实例目录** `headlessClient/Pipe/`。
+headless 实例也复用它：`host.js` 从 `Pipe/versions/<版本>/resources/app/wrapper.node`
+加载，不再有共享的 `runtime/`。
 
-首次运行时按下列顺序获取（`src/qsick/runtime_fetch.py`）：
+获取方式：
 
-1. **`runtime/` 已存在** → 直接使用，不下载、不覆盖用户手工放入的版本。
-2. **自动下载锁定版本** → `http://49.235.134.245/qq_got/QQNT-9.9.33-52230`。
-   下载到 `runtime.download.tar.gz`，用 HTTP Range 支持断点续传，校验 sha256
-   后解包到 `runtime.staging/`，确认 `wrapper.node`、`package.json`、`major.node`
-   齐全才整体换成 `runtime/`——半个包不会被当成可用客户端。
-3. **回退到本机 QQ** → 从 `%QSICK_QQ_DIR%` 或已安装的 QQNT 复制一份。
+1. **manager 下载/解包** → 直接落进 `headlessClient/Pipe/`（`--fetch-runtime --dir ...`）。
+2. **用户手工放入** → 把完整客户端（含 `QQ.exe`）放进去即可。
 
-相关开关：
-
-| 环境变量 | 作用 |
-| --- | --- |
-| `QSICK_RUNTIME_DIR` | 指定 runtime 目录（默认项目根 `runtime/`） |
-| `QSICK_RUNTIME_URL` | 指向镜像，默认上表那个地址 |
-| `QSICK_SKIP_RUNTIME_DOWNLOAD=1` | 关闭自动下载，自己准备目录 |
-| `QSICK_QQ_DIR` | 指定本机 QQNT 安装位置（下载失败时的回退来源） |
+QSICK 自己**不再下载**客户端：目录不完整时启动 headless 实例或新增 session 会明确报错，
+而不是偷偷下载一份。解包到 `Pipe/` 时只覆盖客户端文件，`instance.json`、`config.json`、
+`data/`、`owndata/`、`dll/` 等实例数据会保留。
 
 为什么锁定 9.9.33-52230：`wrapper.node` 的偏移与版本强相关，混用版本会出现
 "能加载但登录失败"。锁一份完整客户端，是为了让 `clientVer`/`qua` 与磁盘上的
 二进制始终一致。
 
-### 布局：完整客户端，不是只有应用层
+### 布局：完整客户端
 
-`runtime/` 保留客户端原始目录结构：
+`headlessClient/Pipe/` 同时是客户端目录和 pipe 实例目录：
 
 ```
-runtime/
-  QQ.exe                          ← 启动器（无头模式不用，但保留）
-  extension/
+headlessClient/Pipe/
+  QQ.exe                          ← 原版客户端入口
+  instance.json  config.json      ← pipe 实例元数据
+  data/  owndata/  dll/           ← 登录数据与会话数据
   versions/9.9.33-52230/
     QQNT.dll                      ← 客户端原生库原件（204 MB，保留不动）
     ffmpeg.dll                    ← Electron 组件（flue.dll 依赖它）
@@ -50,9 +43,6 @@ runtime/
       wrapper.node  (115 MB)
       package.json  major.node
 ```
-
-**`runtime/` 是纯客户端副本**，不往里写任何东西——它可能被当作模板硬链接给
-`pipe` 实例，混进别的东西会污染那些实例。
 
 **为什么不只抽 `resources/app`**：不丢原件（将来需要真客户端时直接可用）；
 而且 app 层里的库可能依赖上层组件——`wmpfsdk/runtime/flue.dll` 导入
@@ -85,7 +75,7 @@ headlessClient/C0/host.js  config.json  ...
 102 个，**缺口为 0**；原库其余 3283 个导出是 QQ 主程序用的，无头模式不碰。
 
 宿主通过 `config.json` 的 `appDir` 拿到 app 层路径，`runtime` 字段仍指向完整客户端根。
-旧的"应用层平铺"布局（`runtime/wrapper.node`）同样支持——`app_dir()` 会先看根目录。
+旧的"应用层平铺"布局（`Pipe/wrapper.node`）同样支持——`app_dir()` 会先看根目录。
 
 为什么用 IP 而不是域名下载：`sickcc.online` 前面挂了 Tencent EdgeOne，它会把
 **每一个路径**（连 `/healthz` 和站点根都一样）替换成 ICP 备案提示页，所以那个

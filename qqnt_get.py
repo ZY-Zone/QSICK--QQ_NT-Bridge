@@ -12,7 +12,7 @@ Bcj2.c 逐行移植），因此解压完全由 Python 自己完成。
     python qqnt_get.py --force        强制重新下载
     python qqnt_get.py --delete-source 解压完删掉安装包（省 300MB）
     python qqnt_get.py --source X.exe 直接使用本地安装包，不联网
-    python qqnt_get.py --dir D:\\out  解压到指定目录（默认 runtime\\）
+    python qqnt_get.py --dir D:\\out  解压到指定目录（默认 headlessClient\\Pipe）
     python qqnt_get.py --no-flatten   不把 Files\\ 里的内容上提一层
 """
 
@@ -932,7 +932,7 @@ def main(argv=None) -> int:
     here = script_dir()
     ap = argparse.ArgumentParser(
         description="下载 QQ NT 并解压到 runtime\\（纯标准库）")
-    ap.add_argument("--dir", default=os.path.join(here, "runtime"),
+    ap.add_argument("--dir", default=os.path.join(here, "headlessClient", "Pipe"),
                     help="解压目标目录，默认 <脚本目录>\\runtime")
     ap.add_argument("--source", default=None,
                     help="直接用本地安装包，不联网")

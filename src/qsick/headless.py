@@ -1350,8 +1350,8 @@ def default_runtime_dir() -> Path:
     env = os.environ.get("QSICK_RUNTIME_DIR")
     if env:
         return Path(env)
-    preferred = REPO_ROOT / "runtime"
-    legacy = REPO_ROOT / ROOT_NAME / "runtime"
+    preferred = REPO_ROOT / ROOT_NAME / PIPE_INSTANCE_ID
+    legacy = REPO_ROOT / "runtime"
     if preferred.is_dir() or not legacy.is_dir():
         return preferred
     return legacy
@@ -1365,6 +1365,16 @@ INSTANCE_KINDS: tuple[str, ...] = ("headless", "pipe")
 def _normalize_kind(value: Any) -> str:
     text = str(value or "").strip().lower()
     return text if text in INSTANCE_KINDS else "headless"
+
+
+def _pipe_client_ready(path: Path) -> bool:
+    """``Pipe/`` 里是否已经是一份可启动的 QQNT 客户端。"""
+    from .instance_template import detect_version
+
+    if not (path / "QQ.exe").is_file():
+        return False
+    version = detect_version(path)
+    return bool(version) and (path / "versions" / version / "resources" / "app" / "package.json").is_file()
 
 
 @dataclass(slots=True)
@@ -1580,10 +1590,9 @@ class Instance:
 class HeadlessManager:
     def __init__(self, root: Path | str = ROOT_NAME, runtime: Path | str | None = None) -> None:
         self.root = Path(root)
-        #: QQ 客户端副本。放在**项目根**而不是实例目录里：所有实例共用一份，
-        #: 而它能被 .gitignore 排除的同时保持路径稳定（不再随 headlessClient/
-        #: 一起被当成运行期垃圾）。旧布局是 headlessClient/runtime，仍然兼容。
-        self.runtime = Path(runtime) if runtime is not None else default_runtime_dir()
+        #: QQ 客户端就在 pipe 实例目录里（``headlessClient/Pipe``），不再有共享 runtime/。
+        #: ``runtime`` 参数只留给测试/离线场景显式指定。
+        self.runtime = Path(runtime) if runtime is not None else self.root / PIPE_INSTANCE_ID
         # Job guards are NOT stored here.
         #
         # HeadlessManager is built per WebUI request, so anything held on it dies with the
@@ -1781,6 +1790,18 @@ class HeadlessManager:
         """
         return PIPE_INSTANCE_ID
 
+    def ensure_pipe_client(self) -> dict[str, Any] | None:
+        """客户端已在 ``headlessClient/Pipe`` 时，接管为 pipe 实例（只写元数据）。
+
+        不复制客户端、不下载、不创建任何东西——目录里没有 QQNT 就直接返回 ``None``。
+        """
+        pipe = self.root / PIPE_INSTANCE_ID
+        if (pipe / "instance.json").is_file():
+            return None
+        if not _pipe_client_ready(pipe):
+            return None
+        return self.create(name="本机 QQ", kind="pipe")
+
     def start_session(self, port: int = 0, core_port: int = DEFAULT_WEBUI_PORT,
                       tmp_id: str = "") -> dict[str, Any]:
         """Launch one session from the shared client.
@@ -1803,6 +1824,11 @@ class HeadlessManager:
         chosen = int(port or 0)
         if chosen <= 0:
             chosen = allocate_pipe_port(self._reserved_ports())
+        self.ensure_pipe_client()
+        if not (self.root / PIPE_INSTANCE_ID / "instance.json").is_file():
+            raise RuntimeError(
+                "headlessClient/Pipe 里还没有可用的 QQ 客户端。\n"
+                "  请先让 manager 下载 QQNT，或把完整客户端放到该目录后再启动 session。")
         instance = self._get(PIPE_INSTANCE_ID)
         result = self._start_pipe(instance, core_port, port=chosen,
                                   tmp_id=str(tmp_id or "").strip())
@@ -1892,13 +1918,19 @@ class HeadlessManager:
 
         * ``headless`` —— 只有几个 json 加 host.js。启动时由 Node 加载共享的
           ``runtime/wrapper.node``，不占额外空间。
-        * ``pipe`` —— 铺一份完整 QQNT 客户端（模板用硬链接，磁盘上只多一份的
-          分量），并生成 ``launch.bat``，双击即可启动这个实例的 QQ。
+        * ``pipe`` —— 接管已经放在 ``headlessClient/Pipe`` 里的 QQNT 客户端，只补
+          ``instance.json`` / ``config.json`` / 端口与授权，不再复制客户端。
 
         ``name`` 是显示名，必须唯一。它和目录名分开：目录名保持 ``C0``/``C1``
         这样的稳定标识（配置、数据库路径都引用它），改名字不会让已有数据失联。
         """
-        from .instance_template import TemplateError, build_template, prepare_instance
+        from .instance_template import (
+            TemplateError,
+            _source_client,
+            detect_version,
+            prepare_instance,
+            write_launch,
+        )
 
         self.ensure()
         kind = _normalize_kind(kind)
@@ -1911,11 +1943,12 @@ class HeadlessManager:
         #
         # This is what makes the dll/ scheme coherent: one client means one `dll/` directory, so the set of
         # sessions is a single readable list rather than one list per copy.
+        pipe_source = None
         if kind == "pipe":
             # Checked on disk, not through `instances()`: that list is headless-only by design, so asking it
             # about the pipe client always reports "none present" and the singleton rule would never fire.
             existing_pipe = self.root / PIPE_INSTANCE_ID
-            if existing_pipe.is_dir():
+            if (existing_pipe / "instance.json").is_file():
                 name = ""
                 try:
                     meta = json.loads((existing_pipe / "instance.json").read_text(encoding="utf-8"))
@@ -1926,6 +1959,19 @@ class HeadlessManager:
                     f"已经存在 pipe 客户端「{name or PIPE_INSTANCE_ID}」。"
                     "pipe 客户端只能有一份——多开请用「新增 session」，那是把同一个客户端"
                     "再启动一次，不会复制文件。")
+            if existing_pipe.is_dir():
+                # 客户端已经放好了：接管它，不再复制。
+                if not _pipe_client_ready(existing_pipe):
+                    raise ValueError(
+                        "headlessClient/Pipe 已存在，但没有可用的 QQ 客户端"
+                        "（需要 QQ.exe 与 versions/<版本>/resources/app/package.json）。")
+            else:
+                pipe_source = _source_client()
+                if pipe_source is None or pipe_source == existing_pipe:
+                    raise TemplateError(
+                        "没有找到 QQNT 客户端。\n"
+                        "  请先把完整客户端放到 headlessClient/Pipe，"
+                        "或设置 QSICK_QQ_SOURCE 指向一份客户端。")
 
         label = str(name or "").strip()
         if label:
@@ -1956,14 +2002,7 @@ class HeadlessManager:
             instance_id = f"C{index}"
             path = self.root / instance_id
 
-        # pipe 实例要先确认模板可用，再动磁盘：模板生成失败时不要在
-        # headlessClient 下留一个半成品目录，否则用户看到的是一个永远起不来的
-        # 实例，还得手工删。
-        template = None
-        if kind == "pipe":
-            template = build_template()
-
-        (path / "data").mkdir(parents=True)
+        (path / "data").mkdir(parents=True, exist_ok=True)
         # A pipe session exposes its injected DLL's control API on its own port, so each one gets a
         # distinct number from the 7540 range. Two sessions on the same port would mean the second
         # DLL cannot bind, and that session would look started while being unreachable.
@@ -1984,12 +2023,20 @@ class HeadlessManager:
             port = 9100 + index
 
         summary: dict[str, object] = {}
-        if kind == "pipe" and template is not None:
-            try:
-                summary = prepare_instance(template, path, label or instance_id)
-            except (OSError, TemplateError) as exc:
-                shutil.rmtree(path, ignore_errors=True)
-                raise ValueError(f"pipe 实例创建失败：{exc}") from exc
+        version = ""
+        if kind == "pipe":
+            version = detect_version(path)
+            if pipe_source is not None:
+                # 测试/离线兜底：QSICK_QQ_SOURCE 指向一份客户端时复制进来。
+                try:
+                    summary = prepare_instance(pipe_source, path, label or instance_id)
+                except (OSError, TemplateError) as exc:
+                    shutil.rmtree(path, ignore_errors=True)
+                    raise ValueError(f"pipe 实例创建失败：{exc}") from exc
+                version = str(summary.get("version") or version)
+            else:
+                # 正常路径：客户端已经在 Pipe/，只补 launch.bat。
+                write_launch(path, label or instance_id)
 
         (path / "instance.json").write_text(
             json.dumps({
@@ -2011,7 +2058,7 @@ class HeadlessManager:
         if kind == "pipe":
             # pipe 实例不跑 host.js，宿主就是它自己那份 QQ.exe。
             config_payload["qqExe"] = str(path / "QQ.exe")
-            config_payload["version"] = summary.get("version", "")
+            config_payload["version"] = summary.get("version", "") or version
             # 记录 QQ 自己配置的数据根，供 WebUI 展示与授权核对。
             #
             # 不用「猜一个实例内的目录」：这个值的权威来源是 QQ 的
@@ -2040,59 +2087,20 @@ class HeadlessManager:
         return self._get(instance_id).to_dict()
 
     def prepare_runtime(self) -> tuple[Path, str, str, str]:
-        """Return ``(runtime dir, version, appid, qua)`` for the headless host.
+        """Return ``(app dir, version, appid, qua)`` for the headless host.
 
-        实例目录里的 ``runtime`` 一旦存在，它就是**事实来源**：版本号、appid 都从
-        它自己的 ``package.json`` / ``major.node`` 读，而不是从本机安装的 QQ 读。
-        否则用一份手工放进去的固定版本（例如 9.9.33-52230）替换了 runtime，
-        实例配置却仍标成机器上 QQ 自动升级后的版本，登录时 clientVer/qua 与真正的
-        二进制对不上。
-
-        获取顺序：
-          1. ``runtime/`` 已存在（项目根）——直接用；
-          2. 从项目自己的发布地址下载锁定版本（``runtime_fetch.ensure_runtime``）。
-
-        **没有第三步。** 早先下载失败时会退到"发现本机安装的 QQ 并复制一份"，
-        这条已经去掉，也不再读取本机安装的位置：
-
-        本机 QQ 会自己升级。用它复制出来的 runtime 版本号随机器而变，而我们注入的
-        垫片和 DLL 是按锁定版本（9.9.33-52230）做的——实测本机升到 9.9.37-54395 后
-        QQ.exe 在 ntdll 里以 0xc0000374（堆损坏）稳定崩溃。一个"取决于这台机器装了什么"
-        的运行时，项目其余部分无从保证正确。
-
-        所以拿不到 runtime 就明确失败，让用户知道该联网或手工放入，而不是悄悄用一份
-        版本不匹配的副本把问题推迟到崩溃现场。
+        客户端目录就是 ``headlessClient/Pipe``；这里**不再下载**。客户端由 manager
+        放好，或用户手工放进 Pipe，QSICK 只读取它自己的 ``package.json`` / ``major.node``
+        判断版本——不猜、不读本机安装的 QQ。
         """
         runtime = self.runtime
-        runtime.mkdir(parents=True, exist_ok=True)
-        shim = host_shim()
         from . import runtime_fetch
         if not runtime_fetch.runtime_ready(runtime):
-            # 下载锁定版本：它是唯一能保证版本一致（clientVer/qua 与二进制对得上）的来源。
-            try:
-                runtime_fetch.ensure_runtime(runtime, console=True)
-            except runtime_fetch.RuntimeDownloadError as exc:
-                raise RuntimeError(
-                    f"runtime 不可用，且下载失败：{exc}\n"
-                    f"  期望目录：{runtime}\n"
-                    f"  联网后重试，或手工把锁定的客户端放进这个目录。") from exc
-            except Exception as exc:  # noqa: BLE001 - 网络层异常类型很杂
-                raise RuntimeError(
-                    f"runtime 不可用，且下载异常：{type(exc).__name__}: {exc}\n"
-                    f"  期望目录：{runtime}\n"
-                    f"  联网后重试，或手工把锁定的客户端放进这个目录。") from exc
-            if not runtime_fetch.runtime_ready(runtime):
-                raise RuntimeError(
-                    f"runtime 下载后仍不可用。\n"
-                    f"  期望目录：{runtime}\n"
-                    f"  该目录下应当有 versions/<版本>/resources/app/wrapper.node。")
-        # runtime/ 是客户端的**纯副本**，不往里放任何东西——它可能被当作模板
-        # 硬链接给 pipe 实例，混进垫片会污染那些实例。
-        #
-        # 垫片改由每个实例自己持有：启动时复制进实例目录，并把实例目录加到
-        # PATH 上。Windows 解析 wrapper.node 的导入时会搜当前目录与 PATH，所以
-        # 实例目录里的 15 KB 垫片会盖过 versions/<ver>/ 那个 204 MB 原库
-        # （实测：PATH 含实例目录时加载的是垫片，见 tests/test_headless.py）。
+            raise RuntimeError(
+                "headless 实例需要 QQ 客户端，但客户端目录不可用：\n"
+                f"  期望目录：{runtime}\n"
+                "  请先把 QQNT 客户端放到 headlessClient/Pipe（manager 会负责下载与解包）。")
+        shim = host_shim()
         app = runtime_fetch.app_dir(runtime)
         version = _runtime_version(app)
         if not version:

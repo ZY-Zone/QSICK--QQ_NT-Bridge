@@ -172,37 +172,21 @@ def test_prepare_runtime_uses_the_local_runtime_without_downloading(tmp_path: Pa
     assert not (app / "QQNT.dll").exists()
 
 
-def test_prepare_runtime_downloads_when_missing(tmp_path: Path, monkeypatch):
-    """A missing runtime is fetched from the project's release host.
-
-    This replaces the old fallback to the machine's own QQ install. That fallback produced a runtime whose
-    version followed whatever the machine had auto-updated to, while the injected DLL stays built for the
-    locked version -- measured as a stable ntdll 0xc0000374 (heap corruption) crash once the local QQ had
-    moved to 9.9.37-54395.
-    """
-    runtime = tmp_path / "runtime"
+def test_prepare_runtime_does_not_download_when_missing(tmp_path: Path, monkeypatch):
+    """客户端由 manager 放进 ``headlessClient/Pipe``；QSICK 自己不再下载。"""
+    runtime = tmp_path / "Pipe"
     shim = tmp_path / "shim.dll"
     shim.write_bytes(b"shim")
 
-    def fake_download(target, *args, **kwargs):
-        app = target / "versions" / "9.9.33-52230" / "resources" / "app"
-        app.mkdir(parents=True, exist_ok=True)
-        (app / "wrapper.node").write_bytes(b"wrapper")
-        (app / "package.json").write_text('{"version": "9.9.33-52230"}', encoding="utf-8")
-        (app / "major.node").write_bytes(b"QQAppId/123456\x00")
-        (target / "QQ.exe").write_bytes(b"MZ")
-        return True
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("prepare_runtime 不该触发下载")
 
     monkeypatch.setattr("qsick.headless.host_shim", lambda: shim)
-    monkeypatch.setattr("qsick.runtime_fetch.ensure_runtime", fake_download)
-    # The machine's own install must never be consulted. A detector that would happily answer stands in
-    # for the real one; reaching it at all is the failure.
+    monkeypatch.setattr("qsick.runtime_fetch.ensure_runtime", must_not_download)
 
     manager = HeadlessManager(tmp_path / "headlessClient", runtime=runtime)
-    path, version, _appid, _qua = manager.prepare_runtime()
-
-    assert version == "9.9.33-52230"
-    assert path.name == "app"
+    with pytest.raises(RuntimeError, match="客户端"):
+        manager.prepare_runtime()
 
 
 def test_prepare_runtime_never_falls_back_to_the_local_install(tmp_path: Path, monkeypatch):

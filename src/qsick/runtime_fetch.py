@@ -245,6 +245,13 @@ def _download(url: str, target: Path, expected_size: int | None, expected_sha: s
     part.replace(target)
 
 
+#: 解包合并时要保留的顶层条目：这些是实例数据/元数据，不是客户端文件。
+PRESERVE_ON_EXTRACT = {
+    "instance.json", "config.json", "data", "owndata", "dll",
+    "launch.bat", "host.log", ".trash",
+}
+
+
 def _extract(archive: Path, runtime: Path) -> None:
     """把包里的客户端展开到 ``runtime/``，**保留完整客户端结构**。
 
@@ -314,9 +321,22 @@ def _extract(archive: Path, runtime: Path) -> None:
         shutil.rmtree(staging, ignore_errors=True)
         raise RuntimeDownloadError(f"解包结果不完整，缺少：{', '.join(missing)}")
 
-    if runtime.exists():
-        shutil.rmtree(runtime, ignore_errors=True)
-    staging.replace(runtime)
+    if not runtime.exists():
+        staging.replace(runtime)
+        return
+
+    # 目标目录就是 headlessClient/Pipe：解包只覆盖客户端文件，实例元数据与登录数据必须留下。
+    runtime.mkdir(parents=True, exist_ok=True)
+    for child in list(staging.iterdir()):
+        if child.name in PRESERVE_ON_EXTRACT:
+            continue
+        target = runtime / child.name
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        elif target.exists():
+            target.unlink()
+        shutil.move(str(child), str(target))
+    shutil.rmtree(staging, ignore_errors=True)
 
 
 def _archive_url(base: str, info: dict) -> str:

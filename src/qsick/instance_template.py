@@ -88,47 +88,29 @@ def template_path(version: str) -> Path:
     return template_root() / f"pipe-{version}"
 
 
+def pipe_client_dir() -> Path:
+    """QQ 客户端与 pipe 实例共用同一个目录：``headlessClient/Pipe/``。"""
+    return repo_root() / "headlessClient" / "Pipe"
+
+
 def runtime_root() -> Path:
-    """The one and only client source: `runtime/` in the project root."""
-    return repo_root() / RUNTIME_DIR_NAME
+    """兼容旧调用：客户端现在就在 ``headlessClient/Pipe/``，不再有共享 ``runtime/``。"""
+    return pipe_client_dir()
 
 
 def _source_client() -> Path | None:
-    """The client a pipe template is built from: `runtime/`, or nothing.
+    """可选的客户端来源：``QSICK_QQ_SOURCE``（测试/离线），否则已放好的 ``Pipe/``。
 
-    `runtime/` is the only source, on purpose. The machine's own QQ install is never consulted, and
-    neither is a `QQNT-*` folder someone left beside the project.
-
-    Why that rule exists: whatever client is used here determines the version stamped into
-    `instanceTemplates/pipe-<version>`, and the pipe client is then laid out from that template. Using
-    the local install meant a machine whose QQ had auto-updated to 9.9.37-54395 produced a 9.9.37 pipe
-    client, while the injected DLL and every reverse-engineering report target 9.9.33-52230 -- an
-    injection/version mismatch that crashed QQ.exe in ntdll with heap corruption. A version that varies
-    per machine is not something the rest of this project can be correct against.
-
-    Missing runtime is not an error here: the locked build is downloaded from the project's own release
-    host (`runtime_fetch.DEFAULT_BASE_URL`). `None` is returned only when neither the local copy nor the
-    download works, and `build_template` turns that into a message naming the expected directory.
-
-    `QSICK_QQ_SOURCE` still overrides, because tests and the odd offline repair need to point somewhere
-    else; it is an explicit opt-in rather than a discovery order.
+    正常流程由 manager 把 QQNT 直接放进 ``headlessClient/Pipe``，创建 pipe 时直接接管，
+    不再从 ``runtime/`` 复制。这个函数只服务两条特殊路径：
+    ``QSICK_QQ_SOURCE`` 显式指定的客户端，以及测试里构造的假客户端。
     """
-    from . import runtime_fetch
-
     override = os.environ.get("QSICK_QQ_SOURCE", "").strip()
     if override:
         client = Path(override)
         return client if (client / "QQ.exe").is_file() else None
-
-    runtime = runtime_root()
-    if runtime_fetch.runtime_ready(runtime):
-        return runtime
-    try:
-        runtime_fetch.ensure_runtime(runtime)
-    except Exception as exc:  # noqa: BLE001 - 下载失败要退化成"没有客户端"，由调用方解释
-        log.warn("runtime 下载失败", error=f"{type(exc).__name__}: {exc}", target=str(runtime))
-        return None
-    return runtime if runtime_fetch.runtime_ready(runtime) else None
+    pipe = pipe_client_dir()
+    return pipe if (pipe / "QQ.exe").is_file() else None
 
 
 def detect_version(client: Path) -> str:
@@ -386,6 +368,11 @@ def _check_manifest(app: Path, version: str) -> None:
     if declared and declared != version:
         log.warn("客户端版本与目录名不一致，可能无法启动",
                  declared=declared, directory=version, app=str(app))
+
+
+def write_launch(destination: Path, name: str) -> None:
+    """公开的 launch.bat 写入入口（创建/adopt pipe 时用）。"""
+    _write_launch(destination, name)
 
 
 def _write_launch(destination: Path, name: str) -> None:

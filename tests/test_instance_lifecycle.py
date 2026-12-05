@@ -186,42 +186,37 @@ def test_auto_start_switch_is_per_instance(tmp_path: Path):
     assert manager._get("C1").to_dict()["auto_start"] is False
 
 
-# -- first-run bootstrap ---------------------------------------------------
+# -- pipe client bootstrap ------------------------------------------------
 
-def test_first_run_creates_one_pipe_instance_but_does_not_autostart_it(tmp_path: Path):
-    """A fresh device gets a pipe instance, and nothing more.
-
-    It is created so the UI is usable immediately, but auto_start stays off: QSICK must not
-    launch any instance on startup, not even one it just created. Starting it is the user's
-    decision, made with the per-instance switch.
-    """
+def test_no_pipe_is_created_without_a_client(tmp_path: Path):
+    """没有客户端时不再自动创建 pipe：启动只做接管，不下载、不复制。"""
     manager = make_manager(tmp_path)
     assert manager.instances() == []
+
+    assert manager.ensure_pipe_client() is None
     assert not (manager.root / "Pipe").exists()
 
-    from qsick.runtime import Runtime
 
-    # The helper only touches metadata when no instance exists.
-    Runtime._ensure_first_instance(manager)
-
-    # The pipe client now lives outside the instance list, so assert on the directory it creates rather
-    # than on `instances()`, which reports headless instances only.
-    assert (manager.root / "Pipe").is_dir(), "首次运行应当在没有任何实例时建好 pipe 客户端"
-    meta = json.loads((manager.root / "Pipe" / "instance.json").read_text(encoding="utf-8"))
-    assert meta["kind"] == "pipe"
-    assert meta.get("autoStart") is not True, "首次创建的客户端不该被设为自动启动"
-
-
-def test_first_run_does_nothing_when_an_instance_exists(tmp_path: Path):
-    """A user who only wants headless instances must not get a pipe one forced on them."""
+def test_an_existing_client_is_adopted_as_a_pipe_instance(tmp_path: Path):
+    """客户端放进 ``headlessClient/Pipe`` 后，启动只补元数据，不重新复制客户端。"""
     manager = make_manager(tmp_path)
-    write_instance(manager.root, "C0", "headless", name="我的账号")
+    pipe = manager.root / "Pipe"
+    app = pipe / "versions" / "0.0.0-test" / "resources" / "app"
+    app.mkdir(parents=True)
+    (pipe / "QQ.exe").write_bytes(b"MZ fake")
+    (app / "wrapper.node").write_bytes(b"fake wrapper")
+    (app / "package.json").write_text('{"version": "0.0.0-test"}', encoding="utf-8")
 
-    from qsick.runtime import Runtime
+    adopted = manager.ensure_pipe_client()
 
-    Runtime._ensure_first_instance(manager)
-
-    assert [item["id"] for item in manager.instances()] == ["C0"]
+    assert adopted is not None and adopted["id"] == "Pipe"
+    assert adopted["kind"] == "pipe"
+    meta = json.loads((pipe / "instance.json").read_text(encoding="utf-8"))
+    assert meta["kind"] == "pipe"
+    # 客户端没被复制/破坏。
+    assert (pipe / "QQ.exe").read_bytes() == b"MZ fake"
+    # 幂等：再次调用不会再改。
+    assert manager.ensure_pipe_client() is None
 
 
 # -- account field ---------------------------------------------------------

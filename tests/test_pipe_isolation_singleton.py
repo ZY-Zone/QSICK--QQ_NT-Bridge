@@ -109,7 +109,7 @@ def test_pipe_instance_has_its_own_dll_and_config(manager, monkeypatch):
     assert config["port"] == config["session"]["port"]
 
 
-def test_starting_one_instance_does_not_rewrite_another_config(manager, monkeypatch):
+def test_starting_one_instance_does_not_rewrite_another_config(manager, monkeypatch, tmp_path):
     """A later launch must not disturb an earlier launch's DLL config.
 
     The original race: reading the config at start time and writing it back meant whichever instance
@@ -121,6 +121,18 @@ def test_starting_one_instance_does_not_rewrite_another_config(manager, monkeypa
     headless_instance = manager.create(name="无头", kind="headless")
 
     manager.start(pipe["id"])
+    # headless 启动只需要一个可读的客户端目录；宿主进程本身与本用例无关。
+    app = tmp_path / "client" / "versions" / "9.9.33-52230" / "resources" / "app"
+    monkeypatch.setattr(manager, "prepare_runtime",
+                        lambda: (app, "9.9.33-52230", "", ""))
+    shim = tmp_path / "QQNT.dll"
+    shim.write_bytes(b"shim")
+    monkeypatch.setattr("qsick.headless.host_shim", lambda: shim)
+    monkeypatch.setattr("qsick.headless.shutil.which", lambda name: "node.exe")
+    class _NoProcess:
+        pid = 4321
+    monkeypatch.setattr("qsick.headless.subprocess.Popen", lambda *a, **k: _NoProcess())
+    monkeypatch.setattr("qsick.headless.time.sleep", lambda _s: None)
     scratch = manager.session_dll_dir()
     first = [item for item in scratch.iterdir() if item.is_dir()]
     assert first

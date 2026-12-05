@@ -277,7 +277,10 @@ def run_runtime_fetch(root: Path, log_path: Path, arguments: list[str]) -> int:
         show_error(root, log_path, detail.strip().splitlines()[-1])
         return 3
 
-    print(f"fetching the QQ NT client into {root / 'runtime'}")
+    target = root / "headlessClient" / "Pipe"
+    if "--dir" not in arguments:
+        arguments = [*arguments, "--dir", str(target)]
+    print(f"fetching the QQ NT client into {target}")
     try:
         code = int(qqnt_get.main(arguments) or 0)
     except SystemExit as exc:
@@ -298,7 +301,7 @@ def run_runtime_fetch(root: Path, log_path: Path, arguments: list[str]) -> int:
         # Any argument-only invocation is exempt; a real fetch still gets its confirmation.
         informational = any(flag in arguments for flag in ("--help", "-h"))
         if not informational:
-            show_info("QSICK", f"QQ NT 客户端已就绪：\n{root / 'runtime'}")
+            show_info("QSICK", f"QQ NT 客户端已就绪：\n{target}")
     else:
         show_error(root, log_path, f"获取 QQ NT 失败，退出码 {code}")
     return code

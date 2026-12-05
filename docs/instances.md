@@ -174,9 +174,9 @@ headless 不启动 `QQ.exe`，而是用裸 Node 进程直接 `require` `wrapper.
 
 | | headless | pipe |
 | --- | --- | --- |
-| 怎么跑 | 裸 Node 加载 `runtime/wrapper.node` | 原版 `QQ.exe` + 注入 |
+| 怎么跑 | 裸 Node 加载 `headlessClient/Pipe/.../wrapper.node` | 原版 `QQ.exe` + 注入 |
 | 界面 | 无（扫码在 WebUI） | 有窗口，启动后被隐藏 |
-| 磁盘 | 全实例共用一份 `runtime/` | `Pipe/` 一份客户端，会话不复制 |
+| 磁盘 | 复用 `Pipe/` 里的客户端 | `Pipe/` 一份客户端，会话不复制 |
 | native 能力 | 只有 `wrapper.node` 暴露的那些 | 完整 |
 | 状态 | **弃用**，仅为兼容旧实例保留 | 主线 |
 
@@ -305,11 +305,9 @@ NapCat 与 SnowLuma 两项的结论来自其源码 / 二进制核对；SnowLuma 
 ## 9. 目录与不入库的东西
 
 ```
-headlessClient/          ← 整个不入库：登录态与客户端副本
-instanceTemplates/       ← pipe 模板（1.1 GB），不入库
-runtime/                 ← headless 共用的客户端副本，不入库
+headlessClient/          ← 整个不入库：Pipe 客户端、登录态与会话目录
 temp/                    ← 所有临时产物，不入库
 ```
 
-`headlessClient/` 里是登录态与客户端副本，都不该进版本历史。删除会话只删
+`headlessClient/` 里是客户端、登录态与会话目录，都不该进版本历史。删除会话只删
 `dll/<tmp_id>/`；要连客户端一起删，删整个 `Pipe/` 实例，再重建。
