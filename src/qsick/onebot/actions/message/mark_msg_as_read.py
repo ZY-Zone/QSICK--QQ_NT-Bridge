@@ -4,25 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from qsick.onebot import models
-from qsick.onebot.actions.base import (
-    Action,
-    ActionError,
-    call,
-    chat,
-    forward_node_json,
-    media_info,
-    member_json,
-    message_json,
-    message_json_payload,
-    message_to_elements,
-    send_message,
-)
-from qsick.protocol import elements as E
+from qsick.onebot.actions.base import Action, call
 
 
-async def _handle(ctx: Any, message_id: int = 0, **_: Any) -> None:
-    await call(ctx, "message.read", {"message_id": message_id}, "mark as read")
+async def _handle(ctx: Any, message_id: int = 0, group_id: Any = None,
+                  user_id: Any = None, message_seq: Any = None, **_: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {"message_id": message_id}
+    for key, value in (("group_id", group_id), ("user_id", user_id),
+                       ("message_seq", message_seq)):
+        if value not in (None, ""):
+            payload[key] = value
+    return await call(ctx, "message.read", payload, "mark as read")
 
 
 class MarkMsgAsReadAction(Action):

@@ -110,10 +110,16 @@ def test_mark_read_does_not_relabel_sequence():
     assert body["message_seq"] == 42
 
 
-@pytest.mark.parametrize("api", ["persist_group_file", "set_peer_pin"])
-def test_unmapped_or_missing_capabilities_remain_rejected(api):
+def test_persist_group_file_remains_rejected():
     with pytest.raises(UnknownAction):
-        resolve(api, {"notification_seq": 42, "initiator_uid": "u_test"})
+        resolve("persist_group_file", {"notification_seq": 42, "initiator_uid": "u_test"})
+
+
+def test_peer_pin_maps_to_the_real_action():
+    assert resolve("set_peer_pin", {
+        "message_scene": "group", "peer_id": 7, "is_pinned": False,
+    }) == ("set_peer_pin", {"message_scene": "group", "peer_id": 7, "is_pinned": False})
+    assert resolve("get_peer_pins", {}) == ("get_peer_pins", {})
 
 
 def test_group_request_decisions_use_notification_seq_as_flag():

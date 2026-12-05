@@ -217,7 +217,6 @@ const ALIASES = Object.freeze({
 });
 const UNRESOLVED = Object.freeze({
   'friend.remark': 'setBuddyRemark returns void; cached profile remark readback does not establish server-confirmed completion',
-  'friend.delete': 'delBuddy returns unknown; no verified completion result contract',
   // `group.special_title` used to be listed here as "No verified title-setting service signature".
   // That reading was right about the service -- there is none -- and wrong about the capability: it
   // is OIDB 0x8FC_2, and it works. Measured on a live session: the member's title changed and the
@@ -233,13 +232,6 @@ const UNRESOLVED = Object.freeze({
   'online.clients': 'Local OneBot action returns an empty placeholder; no verified complete native device-list contract',
   'model.show': 'Local OneBot model action returns a hardcoded placeholder, not native model data',
   'friend.online': 'UserStatus defines numeric codes but no online/offline enum; use friend.statuses for exact cached codes',
-  // 单向好友（NapCat 的 `get_unidirectional_friend_list`）走的是**自定义命令名**
-  // `MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0`，不是 `OidbSvc[TrpcTcp].0x…` 那种标准形态。
-  // 现有的 OIDB 通道按 command/sub_command 自己拼名字，拼不出这个服务前缀；请求体还是
-  // 「proto 里套 JSON 字符串」的非常规形状。两条都要先有通道支持才谈得上实现，所以这里如实
-  // 拒绝，而不是返回一个空列表让调用方以为"没有单向好友"。
-  'friend.unidirectional': 'Requires the MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0 command (custom '
-    + 'service prefix the OIDB channel cannot spell) with a JSON-in-protobuf body; not implemented',
   // Cookies and credentials are not kernel calls.
   //
   // The OneBot actions do not use this op any more: `get_cookies` / `get_credentials` /
@@ -271,7 +263,6 @@ const UNRESOLVED = Object.freeze({
   // NapCat reads them with `RequestUtil.HttpGetJson` against the qun.qq.com notice endpoint
   // (napcat-core/apis/webapi.ts `getGroupNotice`), and writes them the same way. No kernel method involved.
   '_get_group_notice': 'Group notices are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupNotice); no kernel equivalent',
-  '_send_group_notice': 'Setting a group notice uses the same HTTP endpoint as reading one; unavailable for the same reason',
 });
 const REQUIREMENTS = Object.freeze({
   'group.list': ['Group', 'getGroupList', 'addKernelGroupListener', 'removeKernelGroupListener'],
@@ -280,6 +271,15 @@ const REQUIREMENTS = Object.freeze({
   'group.admins': ['Group', 'getAllMemberList'], 'group.member_count': ['Group', 'getAllMemberList'],
   'group.share_link': ['Group', 'getJoinGroupLink'], 'group.share_ark': ['Group', 'getGroupRecommendContactArkJson'],
   'friend.info': ['Profile', 'getUserDetailInfoByUin'],
+  'set_qq_avatar': ['Profile', 'setHeader'],
+  'set_qq_profile': ['Profile', 'modifyDesktopMiniProfile', 'getUserDetailInfoByUin'],
+  'set_group_portrait': ['Group', 'setHeader'],
+  'message.read': ['Msg', 'setMsgRead'],
+  'friend.delete': ['Buddy', 'delBuddy', 'getBuddyListFromCache'],
+  'friend.delete.oidb': ['Msg', 'sendSsoCmdReqByContend'],
+  'peer.pin': ['Buddy', 'setTop'],
+  '_del_group_notice': ['Group', 'deleteGroupBulletin'],
+  '_upload_group_notice_image': ['Group', 'uploadGroupBulletinPic'],
   'group.mute': ['Group', 'setMemberShutUp'], 'group.whole_ban': ['Group', 'setGroupShutUp'],
   'group.name': ['Group', 'modifyGroupName'], 'group.remark': ['Group', 'modifyGroupRemark'],
   'group.card': ['Group', 'modifyMemberCardName', 'getAllMemberList'],
@@ -297,6 +297,8 @@ const REQUIREMENTS = Object.freeze({
   // 群打卡只走 OIDB 0xEB7_1，不需要内核方法；列 `Msg` 只为让能力上报有东西可查
   // （`capabilities()` 会对每一项做一次 service 探测）。
   'set_group_sign': ['Msg'],
+  // A custom SSO command rather than a kernel service; the transport method is still required.
+  'friend.unidirectional': ['Msg', 'sendSsoCmdReqByContend'],
   'friend.like': ['ProfileLike', 'setBuddyProfileLike'],
   'cache.clean': ['StorageClean', 'clearCacheDataByKeys'],
   'forward.get': ['Msg', 'getMultiMsg'],
@@ -704,6 +706,7 @@ function createActionDispatcher(options = {}) {
     if (description !== undefined) out.description = optionalText(description);
     if (question !== undefined) out.question = optionalText(question);
     if (announcement !== undefined) out.announcement = optionalText(announcement);
+    if (g.isTop !== undefined) out.is_top = Boolean(g.isTop);
     if (created !== undefined) out.create_time = optionalInteger(created);
     const owner = pick(g, ['ownerUin', 'ownerUid']);
     if (owner !== undefined) out.owner = optionalText(owner);
@@ -783,6 +786,10 @@ function createActionDispatcher(options = {}) {
     if (longNick !== undefined) out.long_nick = optionalText(longNick);
     const categoryId = pick(info.baseInfo, ['categoryId']);
     if (categoryId !== undefined) out.category_id = optionalInteger(categoryId);
+    const topTime = pick(c, ['topTime', 'top_time'])
+      ?? pick(info.baseInfo, ['topTime', 'top_time'])
+      ?? pick(info, ['topTime', 'top_time']);
+    if (topTime !== undefined) out.is_top = Boolean(String(topTime) && String(topTime) !== '0');
     return out;
   }
   function normalizeMember(m, groupId) {
@@ -1194,9 +1201,9 @@ function createActionDispatcher(options = {}) {
       if (!(profiles instanceof Map)) badResult('Profile lookup did not return a Map');
       if (session() !== s) fail('NOT_READY', 'QQNT session changed during friend lookup');
       const users = new Map([...uids].map(u => [u, normalizeUser(profiles.get(u), u)]));
+      if (op === 'friend.list') return [...users.values()];
       if (completeFacts) return [...users].map(([u, user]) => ({ ...user,
         ...(op === 'friend.statuses' ? normalizeStatus(profiles.get(u), user) : { relation_flags: normalizeRelations(profiles.get(u)) }) }));
-      if (op === 'friend.list') return [...users.values()];
       return categories.map(c => {
         if (typeof c.categroyName !== 'string' || c.categoryId === undefined || c.categroyMbCount === undefined) badResult('Category metadata is incomplete');
         // Preserve category membership/order, including empty categories; do not
@@ -1205,6 +1212,102 @@ function createActionDispatcher(options = {}) {
           categorySortId: resultInteger(c.categorySortId, 'categorySortId'), categoryName: c.categroyName,
           categoryMbCount: resultInteger(c.categroyMbCount, 'categoryMbCount'),
           onlineCount: resultInteger(c.onlineCount, 'onlineCount'), buddyList: [...new Set(c.buddyUids)].map(u => users.get(u)) };
+      });
+    }
+    if (op === 'friend.unidirectional') {
+      // QQ exposes this only as a custom SSO command, not a kernel service. The command is
+      // deliberately not an OIDB envelope: its payload is protobuf field 2 = subCommand and
+      // field 3 = a JSON request, which is why it goes through sendSsoCmdReqByContend directly.
+      //
+      // Contract: NapCatQQ GetUnidirectionalFriendList.ts and SnowLuma
+      // oidb-services/profile/get-unidirectional-friend-list.ts, both validated on this client.
+      const svc = service(s, 'Msg', ['sendSsoCmdReqByContend']);
+      const oidb = require('./headless_oidb.cjs');
+      const self = String((global.__qsickLoginBoot || {}).uin || options.getIdentity().uin || '');
+      if (!/^\d{1,20}$/.test(self)) fail('NOT_READY', 'The signed-in account is not known yet');
+      const request = {
+        uint64_uin: self,
+        uint64_top: 0,
+        uint32_req_num: 99,
+        bytes_cookies: '',
+      };
+      const packet = new oidb.ProtoWriter()
+        .varint(2, 0)
+        .bytes(3, JSON.stringify(request))
+        .toBuffer();
+      const response = await svc.sendSsoCmdReqByContend(
+        'MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0', packet);
+      if (response && typeof response === 'object' && response.result !== undefined
+          && response.result !== 0 && !response.rspbuffer && !response.rsp) {
+        fail('UPSTREAM', `unidirectional friend list rejected: result=${response.result} ${response.errMsg || ''}`.trim());
+      }
+      const raw = response && (response.rspbuffer || response.rsp);
+      if (!raw) badResult('unidirectional friend list returned no payload');
+      const buffer = Buffer.isBuffer(raw) ? raw
+        : Buffer.from(typeof raw === 'string' ? raw : String(raw), 'latin1');
+      // Some clients return this custom command's protobuf as a JS string whose declared
+      // field-4 length is larger than the bytes the binding hands back. The embedded JSON is
+      // still complete (measured: 4 rows in 696 bytes with a 765-byte length field), so a
+      // strict protobuf decode would reject a perfectly usable answer. Decode the envelope
+      // when possible, then fall back to the balanced JSON object in the raw bytes.
+      let fields = null;
+      try { fields = oidb.decode(buffer); } catch (_) { fields = null; }
+      if (fields) {
+        const errorCode = Number(firstOf(fields, 3) || 0);
+        const errorText = Buffer.from(firstOf(fields, 5) || Buffer.alloc(0)).toString('utf8');
+        if (errorCode !== 0) fail('UPSTREAM',
+          `unidirectional friend list failed: ${errorCode} ${errorText}`.trim());
+      }
+      let jsonText = fields
+        ? Buffer.from(firstOf(fields, 4) || Buffer.alloc(0)).toString('utf8') : '';
+      if (!jsonText) {
+        const start = buffer.indexOf(0x7b); // '{'
+        if (start < 0) badResult('unidirectional friend list has no JSON body');
+        let depth = 0;
+        let quoted = false;
+        let escaped = false;
+        let end = -1;
+        for (let at = start; at < buffer.length; at += 1) {
+          const byte = buffer[at];
+          if (quoted) {
+            if (escaped) escaped = false;
+            else if (byte === 0x5c) escaped = true;
+            else if (byte === 0x22) quoted = false;
+          } else if (byte === 0x22) quoted = true;
+          else if (byte === 0x7b) depth += 1;
+          else if (byte === 0x7d) {
+            depth -= 1;
+            if (depth === 0) { end = at + 1; break; }
+          }
+        }
+        if (end <= start) badResult('unidirectional friend list has no complete JSON object');
+        jsonText = buffer.subarray(start, end).toString('utf8');
+      }
+      if (!jsonText) badResult('unidirectional friend list has no JSON body');
+      let parsed;
+      try { parsed = JSON.parse(jsonText); } catch (e) {
+        badResult(`unidirectional friend list JSON is invalid (${buffer.length} bytes)`);
+      }
+      if (!object(parsed) || !Array.isArray(parsed.rpt_block_list)) {
+        badResult('unidirectional friend list is missing rpt_block_list');
+      }
+      if (parsed.ActionStatus !== undefined && parsed.ActionStatus !== 'OK') {
+        fail('UPSTREAM', `unidirectional friend list failed: ${parsed.ActionStatus} ${parsed.ErrorInfo || ''}`.trim());
+      }
+      const decodeField = value => {
+        if (typeof value !== 'string' || !value) return '';
+        try { return Buffer.from(value, 'base64').toString('utf8'); } catch (_) { return ''; }
+      };
+      return parsed.rpt_block_list.map(block => {
+        if (!object(block)) badResult('unidirectional friend row is not an object');
+        const uin = Number(block.uint64_uin);
+        return {
+          uin: Number.isSafeInteger(uin) ? uin : block.uint64_uin,
+          uid: String(block.str_uid || ''),
+          nick_name: decodeField(block.bytes_nick),
+          age: Number(block.uint32_age) || 0,
+          source: decodeField(block.bytes_source),
+        };
       });
     }
     if (op === 'friend.info') {
@@ -1216,6 +1319,121 @@ function createActionDispatcher(options = {}) {
       const out = normalizeUser(r.detail.simpleInfo, r.detail.uid);
       if (String(out.uin) !== uin) badResult('Profile core UIN mismatch');
       return out;
+    }
+    if (op === 'set_qq_avatar') {
+      const filePath = text(p.file_path ?? p.file ?? p.path, 'file_path', false);
+      const profile = service(s, 'Profile', ['setHeader']);
+      const response = await profile.setHeader(filePath);
+      const code = object(response) && response.result !== undefined ? Number(response.result) : 0;
+      if (code !== 0) {
+        fail('SERVICE_ERROR', String((object(response) && response.errMsg)
+          || `setHeader returned ${code}`), { serviceCode: code });
+      }
+      return { ok: true, file_path: filePath, result: code };
+    }
+    if (op === 'set_qq_profile') {
+      // The kernel call is atomic: omitted fields are overwritten, not preserved. Read the
+      // current profile first and merge only the fields the caller actually supplied.
+      const identity = await options.getIdentity();
+      const selfUin = id(identity.uin, 'uin');
+      const profile = service(s, 'Profile', ['modifyDesktopMiniProfile', 'getUserDetailInfoByUin']);
+      const current = await profile.getUserDetailInfoByUin(selfUin);
+      const detail = object(current) && object(current.detail) ? current.detail : {};
+      const simple = object(detail.simpleInfo) ? detail.simpleInfo : {};
+      const core = object(simple.coreInfo) ? simple.coreInfo : {};
+      const base = object(simple.baseInfo) ? simple.baseInfo : {};
+      const oldNick = text(core.nick ?? detail.nick ?? '', 'nickname', true);
+      const oldNote = text(base.longNick ?? detail.longNick ?? '', 'personal_note', true);
+      const oldSex = Number(base.sex ?? detail.sex ?? 0);
+      const nickname = p.nickname === undefined ? oldNick : text(p.nickname, 'nickname', false);
+      const personalNote = p.personal_note === undefined ? oldNote : text(p.personal_note, 'personal_note');
+      const sex = p.sex === undefined ? (Number.isFinite(oldSex) ? oldSex : 0) : Number(p.sex);
+      if (![0, 1, 2].includes(sex)) invalid('sex must be 0, 1 or 2');
+      const birthday = object(detail.birthday) ? {
+        birthday_year: String(detail.birthday.birthday_year ?? ''),
+        birthday_month: String(detail.birthday.birthday_month ?? ''),
+        birthday_day: String(detail.birthday.birthday_day ?? ''),
+      } : {
+        birthday_year: String(detail.birthday_year ?? ''),
+        birthday_month: String(detail.birthday_month ?? ''),
+        birthday_day: String(detail.birthday_day ?? ''),
+      };
+      const response = await profile.modifyDesktopMiniProfile({
+        nick: nickname, longNick: personalNote || '', sex, birthday, location: undefined,
+      });
+      const code = object(response) && response.result !== undefined ? Number(response.result) : 0;
+      if (code !== 0) {
+        fail('SERVICE_ERROR', String((object(response) && response.errMsg)
+          || `modifyDesktopMiniProfile returned ${code}`), { serviceCode: code });
+      }
+      return { nickname, personal_note: personalNote, sex, ok: true };
+    }
+    if (op === 'friend.delete.oidb') {
+      // 0x126B_0 is the packet NapCat/SnowLuma use for friend deletion. The kernel's
+      // delBuddy currently answers `req0x47d code=18 "取资料失败"` for a normal friend on
+      // this build, so the OIDB form is the fallback that can actually complete.
+      const userId = id(p.user_id, 'user_id');
+      const userUid = await resolveUid(userId);
+      const oidb = typeof options.loadModule === 'function'
+        ? options.loadModule('headless_oidb.cjs') : require('./headless_oidb.cjs');
+      const inner = new oidb.ProtoWriter()
+        .varint(1, 130)
+        .varint(2, 109)
+        .message(3, new oidb.ProtoWriter().varint(1, 8).varint(2, 8).varint(3, 50));
+      const body = new oidb.ProtoWriter()
+        .message(1, new oidb.ProtoWriter()
+          .bytes(1, userUid)
+          .message(2, inner)
+          .varint(3, bool(p, 'block') ? 1 : 0)
+          .varint(4, 1))
+        .toBuffer();
+      const sent = await sendOidbThrough(s, 0x126B, 0, body, 15000, 0);
+      if (sent && sent.errorCode !== undefined && Number(sent.errorCode) !== 0) {
+        fail('UPSTREAM', `delete friend OIDB failed: errorCode=${sent.errorCode} ${sent.errorMsg || ''}`.trim());
+      }
+      return { user_id: Number(userId), uid: userUid, removed: true, via: 'oidb-0x126B_0' };
+    }
+    if (op === 'friend.delete') {
+      const userId = id(p.user_id, 'user_id');
+      const userUid = await resolveUid(userId);
+      const buddy = service(s, 'Buddy', ['delBuddy', 'getBuddyListFromCache']);
+      const response = await buddy.delBuddy({
+        uid: userUid,
+        tempBlock: bool(p, 'temp_block'),
+        tempBothDel: bool(p, 'temp_both_del'),
+      });
+      if (object(response) && response.result !== undefined && Number(response.result) !== 0) {
+        fail('SERVICE_ERROR', String(response.errMsg || `delBuddy returned ${response.result}`));
+      }
+      // delBuddy is void/unknown on this build. A cached-list readback is the only objective
+      // confirmation available here; allow the client a short moment to apply the removal.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const categories = await buddy.getBuddyListFromCache(0, {});
+      if (!Array.isArray(categories)) badResult('Buddy cache did not return categories');
+      const stillThere = categories.some(category => object(category)
+        && Array.isArray(category.buddyUids) && category.buddyUids.includes(userUid));
+      if (stillThere) {
+        fail('SERVICE_ERROR', 'QQ accepted the delete but the friend is still in the buddy cache');
+      }
+      return { user_id: Number(userId), uid: userUid, removed: true };
+    }
+    if (op === 'peer.pin') {
+      const scene = String(p.message_scene ?? p.scene ?? '').toLowerCase();
+      const pinned = bool(p, 'is_pinned', true);
+      if (scene === 'group') {
+        const groupId = id(p.peer_id ?? p.group_id, 'peer_id');
+        const group = service(s, 'Group', ['setTop']);
+        await group.setTop(String(groupId), pinned);
+        return { message_scene: 'group', peer_id: Number(groupId), is_pinned: pinned, ok: true };
+      }
+      if (scene === 'friend') {
+        const userId = id(p.peer_id ?? p.user_id, 'peer_id');
+        const peerUid = await resolveUid(userId);
+        const buddy = service(s, 'Buddy', ['setTop']);
+        await buddy.setTop(peerUid, pinned);
+        return { message_scene: 'friend', peer_id: Number(userId), is_pinned: pinned, ok: true };
+      }
+      fail('UNSUPPORTED', 'set_peer_pin supports only friend and group scenes');
     }
     if (op === 'modify_custom_face') {
       // 改一条收藏表情的描述。NapCat 的 `set_custom_face_desc` 就是这个：
@@ -1350,6 +1568,46 @@ function createActionDispatcher(options = {}) {
     // Shapes follow NapCat: `message.get` resolves the peer from the msgId index and returns the message
     // itself, while history returns `{ messages: [...] }`. Both come back normalized, so the Python side runs
     // them through the same `message_json_payload` that received messages use.
+    if (op === 'message.read') {
+      const msgId = p.message_id === undefined ? '' : String(p.message_id);
+      if (!msgId) invalid('message_id is required');
+      const ref = options.messageRefs instanceof Map ? options.messageRefs.get(msgId) : undefined;
+      let chatType;
+      let peerUid;
+      let msgSeq;
+      if (object(ref) && object(ref.peer) && typeof ref.msgSeq === 'string') {
+        chatType = Number(ref.peer.chatType);
+        peerUid = String(ref.peer.peerUid);
+        msgSeq = ref.msgSeq;
+      } else {
+        // A message not indexed by this process still has a conversation on the event the
+        // caller received. The read receipt is per-conversation, so a peer and a sequence
+        // are sufficient -- but only when the caller actually supplied both.
+        const groupId = p.group_id === undefined ? undefined : id(p.group_id, 'group_id');
+        const userId = p.user_id === undefined ? undefined : id(p.user_id, 'user_id');
+        if (groupId !== undefined) {
+          chatType = 2;
+          peerUid = String(groupId);
+        } else if (userId !== undefined) {
+          chatType = 1;
+          peerUid = await resolveUid(userId);
+        } else {
+          fail('NOT_FOUND', 'No cached message reference; pass group_id or user_id with message_seq');
+        }
+        msgSeq = text(p.message_seq === undefined ? '' : String(p.message_seq), 'message_seq');
+        if (!msgSeq || msgSeq === '0') {
+          invalid('message_seq is required when the message is not cached');
+        }
+      }
+      if (chatType !== 1 && chatType !== 2) fail('UNSUPPORTED', 'Read receipts support only C2C and group messages');
+      const peer = { chatType, peerUid: String(peerUid), guildId: '' };
+      const msg = service(s, 'Msg', ['setMsgRead']);
+      const response = await msg.setMsgRead(peer);
+      if (object(response) && response.result !== undefined && Number(response.result) !== 0) {
+        fail('SERVICE_ERROR', String(response.errMsg || 'The read receipt was refused'));
+      }
+      return { message_id: msgId, message_seq: msgSeq, chat_type: chatType === 2 ? 'group' : 'private', read: true };
+    }
     if (op === 'message.get') {
       const msgId = id(p.message_id, 'message_id', true);
       const ref = options.messageRefs instanceof Map ? options.messageRefs.get(msgId) : undefined;
@@ -1455,7 +1713,9 @@ function createActionDispatcher(options = {}) {
     // positive canonical decimal ID" even though the handler below resolves `user_id` into a private
     // destination perfectly well. It never got the chance: this check ran first.
     const NO_GROUP_ID_OPS = new Set([
-      'friend.like', 'cache.clean', 'forward.get', 'media.download', 'recent.list',
+      'friend.like', 'friend.unidirectional', 'friend.delete', 'friend.delete.oidb',
+      'set_qq_avatar', 'set_qq_profile',
+      'message.read', 'peer.pin', 'cache.clean', 'forward.get', 'media.download', 'recent.list',
       'message.reactions', 'message.emoji_like', 'system.ocr', 'system.rkey', 'system.oidb_probe',
       // Addresses a chat by `scope`: a group by group_id, a private chat by user_id. Without the
       // exemption the private branch was unreachable -- it failed on the group_id check first.
@@ -2402,6 +2662,7 @@ function createActionDispatcher(options = {}) {
           remark: typeof row.remark === 'string' ? row.remark : '',
           last_message_id: row.msgId === undefined ? '' : String(row.msgId),
           last_time: resultInteger(row.msgTime, 'msgTime'),
+          is_top: Boolean(row.topFlag),
         });
       }
       // Preserve the native ordering, dropping entries we cannot describe.
@@ -4123,6 +4384,62 @@ function createActionDispatcher(options = {}) {
       error_code: sent && sent.errorCode !== undefined ? Number(sent.errorCode) : 0,
     };
   }
+    if (op === 'set_group_portrait') {
+      const groupId = id(p.group_id, 'group_id');
+      const filePath = text(p.file_path ?? p.file ?? p.path, 'file_path', false);
+      const group = service(s, 'Group', ['setHeader']);
+      const response = await group.setHeader(String(groupId), filePath);
+      const code = object(response) && response.result !== undefined ? Number(response.result) : 0;
+      if (code !== 0) {
+        fail('SERVICE_ERROR', String((object(response) && response.errMsg)
+          || `setHeader returned ${code}`), { serviceCode: code });
+      }
+      return { group_id: Number(groupId), file_path: filePath, ok: true, result: code };
+    }
+    if (op === '_upload_group_notice_image') {
+      const groupId = id(p.group_id, 'group_id');
+      const filePath = text(p.file_path ?? p.file, 'file_path', false);
+      const tipoff = service(s, 'TipOff', ['getPskey']);
+      const answer = await tipoff.getPskey(['qun.qq.com'], true);
+      const map = object(answer) ? answer.domainPskeyMap : null;
+      const pskey = map
+        ? (typeof map.get === 'function' ? map.get('qun.qq.com') : map['qun.qq.com'])
+        : '';
+      if (!pskey) fail('UPSTREAM', 'qun.qq.com pskey is unavailable; re-login may be required');
+      const group = service(s, 'Group', ['uploadGroupBulletinPic']);
+      const response = await group.uploadGroupBulletinPic(String(groupId), String(pskey), filePath);
+      if (!object(response)) badResult('uploadGroupBulletinPic returned no result');
+      const code = Number(response.errCode ?? response.result ?? 0);
+      if (code !== 0) {
+        fail('SERVICE_ERROR', String(response.errMsg || `uploadGroupBulletinPic returned ${code}`));
+      }
+      const info = object(response.picInfo) ? response.picInfo : {};
+      if (!info.id) badResult('uploadGroupBulletinPic returned no picture id');
+      return {
+        group_id: Number(groupId),
+        pic_id: String(info.id),
+        width: Number(info.width) || 0,
+        height: Number(info.height) || 0,
+      };
+    }
+    if (op === '_del_group_notice') {
+      const groupId = id(p.group_id, 'group_id');
+      const noticeId = text(p.notice_id, 'notice_id', false);
+      const tipoff = service(s, 'TipOff', ['getPskey']);
+      const answer = await tipoff.getPskey(['qun.qq.com'], true);
+      const map = object(answer) ? answer.domainPskeyMap : null;
+      const pskey = map
+        ? (typeof map.get === 'function' ? map.get('qun.qq.com') : map['qun.qq.com'])
+        : '';
+      if (!pskey) fail('UPSTREAM', 'qun.qq.com pskey is unavailable; re-login may be required');
+      const group = service(s, 'Group', ['deleteGroupBulletin']);
+      const response = await group.deleteGroupBulletin(String(groupId), String(pskey), noticeId);
+      if (object(response)) {
+        const code = Number(response.result ?? response.errCode ?? 0);
+        if (code !== 0) fail('SERVICE_ERROR', String(response.errMsg || response.errorMsg || `deleteGroupBulletin returned ${code}`));
+      }
+      return { group_id: Number(groupId), notice_id: noticeId, ok: true };
+    }
     const svc = service(s, 'Group', REQUIREMENTS[op].slice(1));
     let response;
     if (op === 'group.mute') {

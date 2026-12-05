@@ -46,11 +46,11 @@ class TestTheApiRoute:
 
     async def test_an_unimplemented_api_is_refused_not_silently_successful(self, runtime):
         async with client_for(runtime) as web:
-            response = await web.post("/api/get_peer_pins", json={})
+            response = await web.post("/api/persist_group_file", json={})
         body = response.json()
         assert body["status"] == "failed"
         assert body["retcode"] == -400
-        assert "置顶" in body["message"]
+        assert "转存" in body["message"]
 
     async def test_a_locally_answered_api_never_reaches_the_action_layer(self, runtime):
         async with client_for(runtime) as web:

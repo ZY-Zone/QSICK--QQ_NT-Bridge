@@ -55,6 +55,8 @@ SUPPORTED: dict[str, str] = {
     "get_login_info": "get_login_info",
     "get_user_profile": "get_stranger_info",
     "get_friend_list": "get_friend_list",
+    "get_peer_pins": "get_peer_pins",
+    "set_peer_pin": "set_peer_pin",
     "get_friend_info": "get_stranger_info",
     "get_group_list": "get_group_list",
     "get_group_info": "get_group_info",
@@ -267,7 +269,7 @@ def _group_notifications(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 #: `handle async message fail`（实机验证：同一 seq 带 `type=7` 立刻成功，见
 #: `实测/20261202T153422`）。`join_request` 的类型码是 7（列表里所有入群申请都是 7）。
 #: `invited_join_request` 的真实码还没有实测数据，所以**不猜**——留空让调用方看明确失败。
-_KERNEL_NOTIFY_TYPE = {"join_request": 7}
+_KERNEL_NOTIFY_TYPE = {"join_request": 7, "invited_join_request": 1}
 
 
 def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict[str, Any]]:
@@ -387,10 +389,7 @@ NO_ACTION: dict[str, str] = {
 #: 与 `NO_ACTION` 的区别是态度而不是原因：`NO_ACTION` 是"QQ 没有这个能力，也许将来会有"，
 #: 这里是"这条能力不在本程序范围内"。分开记的理由是失败信息要能如实回答调用方：
 #: 前者的答案是"底层没做"，后者的答案是"本程序没有这个 API"。
-UNSUPPORTED_BY_DESIGN: dict[str, str] = {
-    "get_peer_pins": "本程序不提供会话置顶能力，没有对应 API",
-    "set_peer_pin": "本程序不提供会话置顶能力，没有对应 API",
-}
+UNSUPPORTED_BY_DESIGN: dict[str, str] = {}
 
 
 # ------------------------------------------------------------- 适配器自己回答

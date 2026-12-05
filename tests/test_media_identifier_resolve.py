@@ -156,6 +156,12 @@ def test_the_transport_wraps_the_recent_contacts_alias_too():
     assert '"recent.list": "contacts"' in source
 
 
+def test_the_transport_wraps_the_unidirectional_friend_list():
+    """`friend.unidirectional` 回裸数组；不登记就会在传输层变成 1502 invalid payload。"""
+    source = pathlib_path().read_text(encoding="utf-8")
+    assert '"friend.unidirectional": "friends"' in source
+
+
 def pathlib_path():
     from pathlib import Path
 

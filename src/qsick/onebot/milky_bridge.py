@@ -459,6 +459,11 @@ class MilkyBridge:
         seq = _positive(body.get("message_seq"), "message_seq")
         mid, stored = await self._resolve(account, kind, peer, seq)
         params = {"account": account, "message_id": mid}
+        if api == "mark_message_as_read":
+            # The native read receipt is per-conversation; include the scope so it can work even
+            # when this process no longer has a messageRefs entry for the message.
+            params["group_id" if kind == "group" else "user_id"] = peer
+            params["message_seq"] = str(seq)
         if api == "set_group_essence_message":
             native = getattr(stored, "native", {}) or {}
             raw = getattr(stored, "raw", {}) or {}

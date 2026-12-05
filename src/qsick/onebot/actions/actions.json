@@ -55,12 +55,19 @@
       "module": "group/get_group_notice",
       "class": "GetGroupNoticeAction",
       "category": "group",
-      "summary": "",
+      "summary": "获取群公告列表（qun.qq.com Web API）",
       "status": "implemented",
-      "read_only": false,
-      "params": [],
-      "op": "_get_group_notice",
-      "wire": "pending"
+      "read_only": true,
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": true,
+          "default": null,
+          "desc": "群号"
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "_get_model_show",
@@ -506,6 +513,50 @@
           "required": true,
           "default": null,
           "desc": ""
+        }
+      ],
+      "wire": "core"
+    },
+    {
+      "name": "get_peer_pins",
+      "module": "friend/get_peer_pins",
+      "class": "GetPeerPinsAction",
+      "category": "friend",
+      "summary": "获取置顶好友和群",
+      "status": "implemented",
+      "read_only": true,
+      "params": [],
+      "wire": "core"
+    },
+    {
+      "name": "set_peer_pin",
+      "module": "friend/set_peer_pin",
+      "class": "SetPeerPinAction",
+      "category": "friend",
+      "summary": "设置好友或群置顶",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {
+          "name": "message_scene",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "friend 或 group"
+        },
+        {
+          "name": "peer_id",
+          "kind": "int",
+          "required": true,
+          "default": null,
+          "desc": "好友或群号"
+        },
+        {
+          "name": "is_pinned",
+          "kind": "bool",
+          "required": false,
+          "default": true,
+          "desc": "是否置顶"
         }
       ],
       "wire": "core"
@@ -1135,12 +1186,19 @@
       "module": "extended/get_essence_msg_list",
       "class": "GetEssenceMsgListAction",
       "category": "extended",
-      "summary": "",
+      "summary": "获取群精华消息列表（qun.qq.com Web API）",
       "status": "implemented",
-      "read_only": false,
-      "params": [],
-      "op": "get_essence_msg_list",
-      "wire": "pending"
+      "read_only": true,
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": true,
+          "default": null,
+          "desc": "群号"
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "get_file",
@@ -1496,7 +1554,7 @@
       "category": "group",
       "summary": "获取群荣誉信息",
       "status": "implemented",
-      "read_only": false,
+      "read_only": true,
       "params": [
         {
           "name": "group_id",

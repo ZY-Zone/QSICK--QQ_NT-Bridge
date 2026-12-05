@@ -1,4 +1,4 @@
-﻿id,路径,请求体,参数要求,简介,是否支持,实测,实测证据,备注
+id,路径,请求体,参数要求,简介,是否支持,实测,实测证据,备注
 ACT-INF-001,POST /can_send_image,{},无参数（传 {}）,是否可以发送图片,是,,,
 ACT-INF-002,POST /can_send_record,{},无参数（传 {}）,是否可以发送语音,是,,,
 ACT-INF-003,POST /get_login_info,{},无参数（传 {}）,获取登录号信息,是（端点按网络配置的 instance 绑定账号：不传 account 也返回 3905548034）,,,
@@ -112,7 +112,7 @@ ACT-STR-005,POST /test_download_stream,"{""error"":<bool>}",error(可选),测试
 ACT-STR-006,POST /upload_file_stream,"{""stream_id"":<string>,""chunk_data"":<string>,""chunk_index"":<int64>,""total_chunks"":<int64>,""file_size"":<int64>,""expected_sha256"":<string>,""is_complete"":<bool>,""filename"":<string>,""reset"":<bool>,""verify_only"":<bool>,""file_retention"":<int64>}",stream_id(必需)；chunk_data(可选)；chunk_index(可选)；total_chunks(可选)；file_size(可选)；expected_sha256(可选)；is_complete(可选)；filename(可选)；reset(可选)；verify_only(可选)；file_retention(可选),上传文件流,否,未实机调用；按载荷 op 清单判定（headless_actions.cjs + docs/payload-ops.md）,,动作已在核心层注册（PayloadAction，op 名与路径同名），但载荷层没有这个 op：headless_actions.cjs 的 REQUIREMENTS 表里找不到，未知 op 一律回 UNSUPPORTED（`Unsupported operation`）；docs/payload-ops.md 也把它列在「待实现操作」里。调用方拿到的是失败，而不是流。
 ACT-EXT-001,POST /_del_group_notice,"{""group_id"":<int64:QQ号>,""notice_id"":<string>,""fid"":<string>}",group_id(必需)；notice_id(必需·NapCat；可选·SnowLuma)；fid(可选，仅SnowLuma),删除群公告,是,,,
 ACT-EXT-002,POST /_get_friend_dress,"{""user_id"":<int64:QQ号>}",user_id(必需),获取指定 QQ 号正在使用的个性装扮（挂件/名片/来电/输入状态等）,是,,,仅 SnowLuma 提供（内部接口）：NapCat 未实现
-ACT-EXT-003,POST /_get_group_notice,"{""group_id"":<int64:QQ号>}",group_id(必需),获取群公告,否（实测 1502：群公告 HTTP 未实现；cookie 已可取）,2026-12-01 实机 1502,,
+ACT-EXT-003,POST /_get_group_notice,"{""group_id"":<int64:QQ号>}",group_id(必需),获取群公告,是（2026-12-05 实机：群公告列表与图片公告均通过）,2026-12-01 实机 1502,,
 ACT-EXT-004,POST /_get_model_show,"{""model"":<string>}",model(可选),获取机型显示,是,,,SnowLuma 为兼容占位（返回 mock 值）
 ACT-EXT-005,POST /_mark_all_as_read,{},无参数（传 {}）,标记所有消息已读,是,,,
 ACT-EXT-006,POST /_send_group_notice,"{""group_id"":<int64:QQ号>,""content"":<string>,""image"":<string>,""pinned"":<int64|string>,""type"":<int64|string>,""confirm_required"":<int64|string>,""is_show_edit_card"":<int64|string>,""tip_window_type"":<int64|string>,""send_to_new_members"":<bool>}",group_id(必需)；content(必需)；image(可选)；pinned(可选)；type(可选)；confirm_required(可选)；is_show_edit_card(可选)；tip_window_type(可选)；send_to_new_members(可选，仅SnowLuma),发送群公告,是,,,
@@ -149,7 +149,7 @@ ACT-EXT-036,POST /get_credentials,"{""domain"":<string>}",domain(必需·NapCat�
 ACT-EXT-037,POST /get_csrf_token,{},无参数（传 {}）,获取 CSRF Token,是,2026-12-01 实机：token=3403663（h5.qzone.qq.com 的 skey）,,
 ACT-EXT-038,POST /get_doubt_friends_add_request,"{""count"":<int64>}",count(可选),获取可疑好友申请,是,,,
 ACT-EXT-039,POST /get_emoji_likes,"{""group_id"":<int64:QQ号>,""message_id"":<int64>,""emoji_id"":<string>,""emoji_type"":<string>,""count"":<int64>}",group_id(可选，仅NapCat)；message_id(必需)；emoji_id(必需)；emoji_type(可选，仅NapCat)；count(可选，仅NapCat),获取消息表情点赞列表,是（独立动作：按 emoji_id 查回应者，count=0 全量分页）,2026-12-01 单测 8 条通过；待重启实机验证,,
-ACT-EXT-040,POST /get_essence_msg_list,"{""group_id"":<int64:QQ号>}",group_id(必需),获取群精华消息,否（客户端拒绝列出精华：errCode 5；设/取消可用，列不出）,2026-12-01 实机：客户端 errCode 5 拒绝列出（设/取消可用）,,
+ACT-EXT-040,POST /get_essence_msg_list,"{""group_id"":<int64:QQ号>}",group_id(必需),获取群精华消息,是（2026-12-05 实机：qun.qq.com 群 1059586487 返回 24 条精华）,2026-12-01 实机：客户端 errCode 5 拒绝列出（设/取消可用）,,
 ACT-EXT-041,POST /get_file,"{""file"":<string>,""file_id"":<string>,""chat_type"":<string>,""chat_id"":<int64>}",file(可选)；file_id(可选)；chat_type(可选，标识符不在缓存时必需)；chat_id(可选),获取文件,是（只给 file/file_id 时先跨库反查会话再取址；反查不到要求显式传 chat_type+chat_id）,2026-12-03 群文件 HTTP 200 / 2315046 B / image/jpeg（tjc-download.ftn.qq.com）；私聊文件 HTTP 200 / 129959 B（OIDB 0xE37_1200）,,群走 OIDB 0x6D6_2、私聊走 0xE37_1200；私聊要元素的 file10MMd5 作 fileHash
 ACT-EXT-042,POST /get_fileset_id,"{""share_code"":<string>}",share_code(必需),获取文件集 ID,是,,,
 ACT-EXT-043,POST /get_fileset_info,"{""fileset_id"":<string>}",fileset_id(必需),获取文件集信息,是,,,
@@ -179,7 +179,7 @@ ACT-EXT-066,POST /get_rkey,{},无参数（传 {}）,获取扩展 RKey,是,,,Snow
 ACT-EXT-067,POST /nc_get_rkey,{},无参数（传 {}）,获取 RKey,是,,,NapCat 独立注册的名称；SnowLuma 仅作为 get_rkey 的别名接受
 ACT-EXT-068,POST /get_rkey_server,{},无参数（传 {}）,获取 RKey 服务器,是,,,
 ACT-EXT-069,POST /get_share_link,"{""fileset_id"":<string>}",fileset_id(必需),获取文件分享链接,是,,,
-ACT-EXT-070,POST /get_unidirectional_friend_list,{},无参数（传 {}）,获取单向好友列表,否（需自定义命令名 MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0 + proto 内套 JSON；现有 OIDB 通道拼不出该服务前缀）,2026-12-03 实机返回 UNSUPPORTED 并带原因,,"已在载荷 UNRESOLVED 表登记：不返回空列表，否则调用方会误以为""没有单向好友"""
+ACT-EXT-070,POST /get_unidirectional_friend_list,{},无参数（传 {}）,获取单向好友列表,是（2026-12-05 实机：返回 4 条单向好友；自定义 OIDB 服务名已打通）,2026-12-03 实机返回 UNSUPPORTED 并带原因,,"已在载荷 UNRESOLVED 表登记：不返回空列表，否则调用方会误以为""没有单向好友"""
 ACT-EXT-071,POST /group_poke,"{""group_id"":<int64:QQ号>,""user_id"":<int64:QQ号>,""target_id"":<int64:QQ号>}",group_id(可选·NapCat；必需·SnowLuma)；user_id(必需)；target_id(可选，仅NapCat),群拍一拍,是（缺 group_id 直接报错，不再静默退化成私聊戳）,,,
 ACT-EXT-072,POST /list_filesets,{},无参数（传 {}）,列出当前账号的所有闪传文件集,是,,,仅 SnowLuma 提供（闪传扩展）：NapCat 未实现
 ACT-EXT-073,POST /mark_group_msg_as_read,"{""user_id"":<string|int64>,""group_id"":<int64:QQ号>,""message_id"":<int64>}",user_id(可选，仅NapCat)；group_id(可选)；message_id(可选·NapCat；必需·SnowLuma),标记群聊已读,是,,,
@@ -209,7 +209,7 @@ ACT-EXT-096,POST /set_doubt_friends_add_request,"{""flag"":<string>,""approve"":
 ACT-EXT-097,POST /set_essence_msg,"{""message_id"":<int64|string>}",message_id(必需),设置精华消息,是（只给 message_id 即可；此前报缺 group_id/msg_seq/msg_random）,,,
 ACT-EXT-098,POST /set_friend_remark,"{""user_id"":<int64:QQ号>,""remark"":<string>}",user_id(必需)；remark(必需),设置好友备注,是,,,
 ACT-EXT-099,POST /set_friends_category,"{""uin"":<int64:QQ号>,""categoryId"":<int64>,""categoryName"":<string>}",uin(必需)；categoryId(可选)；categoryName(可选),移动好友到指定分组,是,,,仅 SnowLuma 提供（好友分组扩展）：NapCat 未实现
-ACT-EXT-100,POST /set_group_reaction,"{""group_id"":<int64:QQ号>,""message_id"":<int64>,""code"":<string>,""is_set"":<bool>}",group_id(可选)；message_id(必需)；code(必需)；is_set(可选),群聊表情回应,否（内核无 set_group_reaction：Unsupported operation）,,,仅 SnowLuma 提供（群表情回应扩展）：NapCat 未实现；内核未实现，实机报 Unsupported operation: set_group_reaction
+ACT-EXT-100,POST /set_group_reaction,"{""group_id"":<int64:QQ号>,""message_id"":<int64>,""code"":<string>,""is_set"":<bool>}",group_id(可选)；message_id(必需)；code(必需)；is_set(可选),群聊表情回应,是（2026-12-05：实现已接到 message.emoji_like；别名映射测试通过）,,,仅 SnowLuma 提供（群表情回应扩展）：NapCat 未实现；内核未实现，实机报 Unsupported operation: set_group_reaction
 ACT-EXT-101,POST /set_group_remark,"{""group_id"":<int64:QQ号>,""remark"":<string>}",group_id(必需)；remark(必需),设置群备注,是,,,
 ACT-EXT-102,POST /set_group_robot_add_option,"{""group_id"":<int64:QQ号>,""robot_member_switch"":<int64>,""robot_member_examine"":<int64>}",group_id(必需)；robot_member_switch(可选)；robot_member_examine(可选),设置群机器人加群选项,是,,,
 ACT-EXT-103,POST /send_group_sign,"{""group_id"":<int64:QQ号>}",group_id(必需),群签到,是,,,NapCat 独立注册的名称；作为 set_group_sign 的别名支持（动作层别名 + 同一载荷 op）；2026-12-03 实机：别名调用返回 ok

@@ -433,7 +433,8 @@ class HeadlessTransport(Transport):
                                       status=ERROR_CODES.get(str(result.get("code")), 1501))
         data = result.get("data")
         list_fields = {"group.list": "groups", "get_group_list": "groups", "friend.list": "friends",
-                       "get_friend_list": "friends", "group.members": "members", "get_group_member_list": "members",
+                       "friend.unidirectional": "friends", "get_friend_list": "friends",
+                       "group.members": "members", "get_group_member_list": "members",
                        "group.shut_list": "members", "get_group_shut_list": "members",
                        "friend.categories": "categories", "get_friends_with_category": "categories",
                        "group.admins": "members", "get_group_admin_list": "members",

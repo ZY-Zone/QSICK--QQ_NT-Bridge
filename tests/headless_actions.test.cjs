@@ -1158,13 +1158,63 @@ test('a flash set the server refuses is reported, not turned into an empty list'
     'SERVICE_ERROR');
 });
 
-test('friend.unidirectional is refused with the reason instead of an empty list', async () => {
-  // 它要走自定义命令名 MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0，现有 OIDB 通道拼不出来。
-  // 返回 [] 会让调用方以为"没有单向好友"，所以必须明确拒绝。
-  await assert.rejects(fixture({ FlashTransfer: {} }).execute('friend.unidirectional'), (error) => {
+test('friend.unidirectional uses the custom 0xe17 packet and decodes its JSON rows', async () => {
+  const { ProtoWriter, decode } = require('../src/qsick/headless_oidb.cjs');
+  let seen = null;
+  const Msg = {
+    async sendSsoCmdReqByContend(name, payload) {
+      seen = { name, payload, fields: decode(payload) };
+      const json = JSON.stringify({
+        ActionStatus: 'OK', ErrorCode: 0,
+        rpt_block_list: [{
+          uint64_uin: 123,
+          str_uid: 'u_oneway',
+          bytes_nick: Buffer.from('OneWay').toString('base64'),
+          uint32_age: 20,
+          bytes_source: Buffer.from('search').toString('base64'),
+        }],
+      });
+      return { result: 0, rspbuffer: new ProtoWriter().bytes(4, json).toBuffer() };
+    },
+  };
+  const rows = await fixture({ Msg }).execute('friend.unidirectional');
+  assert.equal(seen.name, 'MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0');
+  assert.equal(Number(seen.fields.get(2)[0]), 0);
+  assert.match(String(seen.fields.get(3)[0]), /"uint64_uin":"123"/);
+  assert.deepEqual(rows, [{ uin: 123, uid: 'u_oneway', nick_name: 'OneWay', age: 20, source: 'search' }]);
+});
+
+test('friend.unidirectional recovers a complete JSON body from a client-truncated envelope', async () => {
+  const Msg = {
+    async sendSsoCmdReqByContend() {
+      const json = JSON.stringify({
+        ActionStatus: 'OK', ErrorCode: 0,
+        rpt_block_list: [{ uint64_uin: 42, str_uid: 'u_x', bytes_nick: '', uint32_age: 1, bytes_source: '' }],
+      });
+      // A measured 220***8865 response: field-4 says more bytes than the client returns,
+      // but the JSON object itself is complete.
+      return { result: 0, rspbuffer: Buffer.concat([
+        Buffer.from([0x08, 0x00, 0x10, 0x00, 0x18, 0x00, 0x22, 0xfd, 0x02]),
+        Buffer.from(json, 'utf8'),
+        Buffer.from([0x2a, 0x02, 0x08, 0x00]),
+      ]) };
+    },
+  };
+  const rows = await fixture({ Msg }).execute('friend.unidirectional');
+  assert.deepEqual(rows, [{ uin: 42, uid: 'u_x', nick_name: '', age: 1, source: '' }]);
+});
+
+test('friend.unidirectional surfaces a custom-packet error instead of an empty list', async () => {
+  const { ProtoWriter } = require('../src/qsick/headless_oidb.cjs');
+  const Msg = {
+    async sendSsoCmdReqByContend() {
+      return { result: 0, rspbuffer: new ProtoWriter().varint(3, 7).bytes(5, 'denied').toBuffer() };
+    },
+  };
+  await assert.rejects(fixture({ Msg }).execute('friend.unidirectional'), (error) => {
     assert.ok(error instanceof ActionError);
-    assert.equal(error.code, 'UNSUPPORTED');
-    assert.match(error.message, /MQUpdateSvc/);
+    assert.equal(error.code, 'UPSTREAM');
+    assert.match(error.message, /denied/);
     return true;
   });
 });
@@ -1284,4 +1334,104 @@ test('a forward node with no sender UIN gets no invented avatar URL', async () =
   const d = fixture({ Msg }, { codec });
   const node = (await d.execute('forward.get', { res_id: 'resource-1', chat: { type: 'group', id: '456' } })).message[0].data;
   assert.equal(node.avatar_url, '');
+});
+
+test('profile and group avatar writes use the kernel header setters', async () => {
+  const calls = [];
+  const Profile = { async setHeader(path) { calls.push(['profile', path]); return { result: 0 }; } };
+  const Group = { async setHeader(group, path) { calls.push(['group', group, path]); return { result: 0 }; } };
+  const d = fixture({ Profile, Group });
+  assert.deepEqual(await d.execute('set_qq_avatar', { file_path: 'C:/a.png' }),
+    { ok: true, file_path: 'C:/a.png', result: 0 });
+  assert.deepEqual(await d.execute('set_group_portrait', { group_id: 456, file_path: 'C:/g.png' }),
+    { group_id: 456, file_path: 'C:/g.png', ok: true, result: 0 });
+  assert.deepEqual(calls, [['profile', 'C:/a.png'], ['group', '456', 'C:/g.png']]);
+});
+
+test('set_qq_profile preserves fields the caller did not supply', async () => {
+  let sent = null;
+  const Profile = {
+    async getUserDetailInfoByUin() { return { result: 0, detail: { simpleInfo: {
+      coreInfo: { nick: 'old' }, baseInfo: { longNick: 'bio', sex: 2, age: 1 } } } }; },
+    async modifyDesktopMiniProfile(param) { sent = param; return { result: 0 }; },
+  };
+  const out = await fixture({ Profile }).execute('set_qq_profile', { nickname: 'new' });
+  assert.equal(out.nickname, 'new');
+  assert.equal(sent.nick, 'new');
+  assert.equal(sent.longNick, 'bio');
+  assert.equal(sent.sex, 2);
+});
+
+test('message.read uses the cached peer and setMsgRead', async () => {
+  let peer = null;
+  const Msg = { async setMsgRead(value) { peer = value; return { result: 0 }; } };
+  const refs = new Map([['9001', { peer: { chatType: 2, peerUid: '456' }, msgSeq: '7' }]]);
+  const out = await fixture({ Msg }, { messageRefs: refs }).execute('message.read', { message_id: 9001 });
+  assert.deepEqual(peer, { chatType: 2, peerUid: '456', guildId: '' });
+  assert.equal(out.read, true);
+  assert.equal(out.message_seq, '7');
+});
+
+test('delete_friend confirms removal through the buddy cache', async () => {
+  let deleted = null;
+  const Buddy = {
+    async delBuddy(req) { deleted = req; },
+    async getBuddyListFromCache() { return [{ buddyUids: [] }]; },
+  };
+  const Profile = { getUidByUin() { return new Map([['42', 'u_x']]); } };
+  const out = await fixture({ Buddy, Profile }, { timeoutMs: 2000 }).execute('delete_friend', { user_id: 42 });
+  assert.deepEqual(deleted, { uid: 'u_x', tempBlock: false, tempBothDel: false });
+  assert.equal(out.removed, true);
+});
+
+test('peer.pin routes groups and friends to their own setTop', async () => {
+  const seen = [];
+  const Group = { async setTop(id, pinned) { seen.push(['group', id, pinned]); } };
+  const Buddy = { async setTop(uid, pinned) { seen.push(['friend', uid, pinned]); } };
+  const Profile = { getUidByUin() { return new Map([['123', 'u_x']]); } };
+  const d = fixture({ Group, Buddy, Profile });
+  await d.execute('peer.pin', { message_scene: 'group', peer_id: 456, is_pinned: false });
+  await d.execute('peer.pin', { message_scene: 'friend', peer_id: 123, is_pinned: true });
+  assert.deepEqual(seen, [['group', '456', false], ['friend', 'u_x', true]]);
+});
+
+test('_del_group_notice uses qun pskey and deleteGroupBulletin', async () => {
+  let call = null;
+  const map = new Map([['qun.qq.com', 'PSK']]);
+  const TipOff = { async getPskey() { return { domainPskeyMap: map }; } };
+  const Group = { async deleteGroupBulletin(group, pskey, notice) { call = [group, pskey, notice]; return { result: 0 }; } };
+  const out = await fixture({ TipOff, Group }).execute('_del_group_notice', { group_id: 456, notice_id: 'n1' });
+  assert.deepEqual(call, ['456', 'PSK', 'n1']);
+  assert.equal(out.ok, true);
+});
+
+test('group notice image upload returns the native picture id', async () => {
+  const map = new Map([['qun.qq.com', 'PSK']]);
+  const TipOff = { async getPskey() { return { domainPskeyMap: map }; } };
+  const Group = { async uploadGroupBulletinPic(group, pskey, path) {
+    return { errCode: 0, picInfo: { id: 'pic1', width: 540, height: 300 } };
+  } };
+  const out = await fixture({ Group, TipOff }).execute('_upload_group_notice_image', {
+    group_id: 456, file_path: 'C:/notice.png',
+  });
+  assert.deepEqual(out, { group_id: 456, pic_id: 'pic1', width: 540, height: 300 });
+});
+
+test('friend.delete.oidb uses the 0x126B packet path', async () => {
+  let raw = null;
+  const oidb = require('../src/qsick/headless_oidb.cjs');
+  const Profile = { getUidByUin() { return new Map([['123', 'u_x']]); } };
+  const loadModule = (name) => {
+    if (name === 'headless_groupfile.cjs') {
+      return { async sendOidbRaw(_get, cmd, sub, body) { raw = { cmd, sub, body }; return Buffer.from([]); } };
+    }
+    if (name === 'headless_oidb.cjs') return oidb;
+    return require('../src/qsick/' + name);
+  };
+  const out = await fixture({ Msg: {}, Profile }, { loadModule }).execute(
+    'friend.delete.oidb', { user_id: 123 });
+  assert.equal(out.via, 'oidb-0x126B_0');
+  assert.equal(raw.cmd, 0x126B);
+  assert.equal(raw.sub, 0);
+  assert.ok(raw.body.length > 0);
 });

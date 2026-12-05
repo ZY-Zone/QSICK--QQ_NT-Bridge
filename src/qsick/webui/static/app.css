@@ -1111,7 +1111,18 @@ body.qr-window.embedded .qr-window-card { padding: 12px; }
   color: var(--faint); font-size: 11.5px;
 }
 .net-empty strong { color: var(--muted); font-size: 12px; }
-.profile-modal { width: 480px; max-width: 94vw; }
+.profile-modal {
+  width: 480px; max-width: 94vw;
+  /* All network kinds share the WS-client dialog's generous height; longer forms scroll
+     inside the card instead of growing the window past the viewport. */
+  height: min(760px, 88vh);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.profile-modal #profile-form {
+  min-height: 0; overflow-y: auto; padding-right: 4px;
+}
+.profile-modal .card-head { flex: none; }
 @media (max-width: 860px) {
   .net-shell { grid-template-columns: 1fr; }
   .net-side { position: static; flex-direction: row; flex-wrap: wrap; }

@@ -57,6 +57,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "group_name_change",
     "group_nudge",
     "group_whole_mute",
+    "peer_pin_change",
     "qsick_extension",
 )
 
@@ -397,9 +398,7 @@ def _notice(event: dict[str, Any]) -> dict[str, Any] | None:
             return _nudge(event)
         return None
     if notice_type in ("peer_pin", "peer_pin_change"):
-        # 会话置顶不在本程序范围内，没有对应的 Milky 事件可发。返回 None 让分流点跳过这条连接，
-        # 而不是编一个字段不全的。
-        return None
+        return _peer_pin_change(event)
     if notice_type == "group_disband":
         # 兼容旧内部分类：解散现在按 OneBot 规范归到 `group_decrease`+`sub_type=disband`，
         # 见 `_member_decrease`。这条分支留着是因为旧的事件队列里可能还有这个值。
@@ -592,6 +591,28 @@ def _reaction(event: dict[str, Any]) -> dict[str, Any] | None:
         # Milky 区分 face 与 emoji；OneBot 不区分，表情回应本身就来自 emoji 接口，报 face。
         "reaction_type": "face",
         "is_add": bool(event.get("is_add", True)),
+    }
+    return out
+
+
+def _peer_pin_change(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Internal pin notice -> Milky `peer_pin_change`.
+
+    This event is emitted by the `set_peer_pin` action after the kernel accepts the change.
+    QQNT does not expose a top-change listener for every scene, so an external client changing
+    the pin is not detected; API-driven changes are.
+    """
+    scene = str(event.get("message_scene") or event.get("scene") or "").strip()
+    if scene not in ("friend", "group", "temp"):
+        return None
+    peer = _uin(event.get("peer_id") or event.get("group_id") or event.get("user_id"))
+    if not peer:
+        return None
+    out = _envelope("peer_pin_change", event)
+    out["data"] = {
+        "message_scene": scene,
+        "peer_id": peer,
+        "is_pinned": bool(event.get("is_pinned")),
     }
     return out
 
