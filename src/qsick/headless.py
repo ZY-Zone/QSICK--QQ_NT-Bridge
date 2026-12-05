@@ -1337,24 +1337,14 @@ def _grant_instance_data_access(data_root: Path) -> bool:
 
 
 def default_runtime_dir() -> Path:
-    """QQ 客户端副本的位置：优先项目根 ``runtime/``。
+    """QQ 客户端目录：``headlessClient/Pipe``（不再有共享 runtime/）。
 
-    历史上它在 ``headlessClient/runtime``（实例目录旁边）。现在挪到项目根，理由：
-
-    * 所有实例共用同一份，放在实例容器里名不副实；
-    * ``headlessClient/`` 整个被 .gitignore 排除，那是 QQ 登录数据——把 runtime
-      混在里面，既不好单独备份，也让"客户端"和"账号数据"混为一谈。
-
-    仍兼容旧位置：如果新的不存在而旧的还在，就用旧的，免得用户迁移时白下载一次。
+    ``QSICK_RUNTIME_DIR`` 仍保留，用于测试/离线把客户端指到别处。
     """
     env = os.environ.get("QSICK_RUNTIME_DIR")
     if env:
         return Path(env)
-    preferred = REPO_ROOT / ROOT_NAME / PIPE_INSTANCE_ID
-    legacy = REPO_ROOT / "runtime"
-    if preferred.is_dir() or not legacy.is_dir():
-        return preferred
-    return legacy
+    return REPO_ROOT / ROOT_NAME / PIPE_INSTANCE_ID
 
 
 #: 实例类型。老实例的 instance.json 里没有这个字段，一律按 headless 处理——

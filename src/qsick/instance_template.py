@@ -52,8 +52,6 @@ log = logmod.get_logger("Instance.Template")
 
 #: 模板放在项目根的 ``instanceTemplates/`` 下（不入库，见 .gitignore）。
 TEMPLATE_DIR_NAME = "instanceTemplates"
-#: The project's own client copy, and the only thing templates are built from.
-RUNTIME_DIR_NAME = "runtime"
 #: 模板里必须存在的文件；缺任何一个都不算可用。
 REQUIRED = ("QQ.exe",)
 
@@ -91,11 +89,6 @@ def template_path(version: str) -> Path:
 def pipe_client_dir() -> Path:
     """QQ 客户端与 pipe 实例共用同一个目录：``headlessClient/Pipe/``。"""
     return repo_root() / "headlessClient" / "Pipe"
-
-
-def runtime_root() -> Path:
-    """兼容旧调用：客户端现在就在 ``headlessClient/Pipe/``，不再有共享 ``runtime/``。"""
-    return pipe_client_dir()
 
 
 def _source_client() -> Path | None:

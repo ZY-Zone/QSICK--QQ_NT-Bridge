@@ -40,12 +40,12 @@ class InstallInfo:
 
 
 def common_roots() -> list[Path]:
-    """Where to look for the client QSICK will run: `runtime/`, and only that.
+    """Where to look for the client QSICK will run: `headlessClient/Pipe`, and only that.
 
     It used to scan the machine's own QQ installs -- `%ProgramFiles%\\Tencent\\QQNT`, `%ProgramFiles(x86)%`, and two
     hardcoded D: paths. All of that is gone, because the runtime never consults a local QQ install:
-    `instance_template._source_client` builds a pipe template from `runtime/` or downloads the pinned build from
-    the project's own release host, and says so explicitly ("the machine's own QQ install is never consulted").
+    `instance_template._source_client` takes the client from `headlessClient/Pipe` (or an explicit override)
+    and says so explicitly ("the machine's own QQ install is never consulted").
 
     Keeping the scan was worse than useless: it reported a status for a client nothing would ever launch, and it
     carried absolute paths belonging to whichever machine wrote it.
@@ -55,9 +55,9 @@ def common_roots() -> list[Path]:
     override = os.environ.get("QSICK_QQ_DIR")
     if override:
         return [Path(override)]
-    from .instance_template import runtime_root
+    from .instance_template import pipe_client_dir
 
-    return [runtime_root()]
+    return [pipe_client_dir()]
 
 
 def sha256_file(path: Path, chunk: int = 1024 * 1024) -> str:
