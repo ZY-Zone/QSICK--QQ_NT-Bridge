@@ -31,6 +31,7 @@ ONEBOT_EVENTS: tuple[str, ...] = (
     "notice.group_recall",
     "notice.essence",
     "notice.group_msg_emoji_like",
+    "notice.peer_pin",
     "notice.bot_offline",
     "notice.notify.poke",
     "notice.notify.lucky_king",

@@ -31,6 +31,8 @@ def test_onebot_action_list_includes_itself_and_events():
     assert "event_list" in names
     # 常见的动作仍然在：清单不是只列元动作。
     assert "send_msg" in names
+    assert "get_peer_pins" in names
+    assert "set_peer_pin" in names
     assert len(names) > 200
 
 
@@ -46,6 +48,7 @@ def test_onebot_event_list_is_flat_and_complete():
         "message.private",
         "notice.group_recall",
         "notice.notify.poke",
+        "notice.peer_pin",
         "request.friend",
         "meta_event.heartbeat",
     ):
@@ -60,7 +63,8 @@ def test_milky_action_list_covers_supported_apis():
     assert reply is not None and reply["status"] == "ok"
     names = reply["data"]["actions"]
     assert reply["data"]["count"] == len(names)
-    for expected in ("action_list", "event_list", "send_private_message", "get_group_list"):
+    for expected in ("action_list", "event_list", "send_private_message", "get_group_list",
+                     "get_peer_pins", "set_peer_pin"):
         assert expected in names
 
 
@@ -73,6 +77,7 @@ def test_milky_event_list_matches_converter():
     assert reply is not None
     assert reply["data"]["events"] == list(events.EVENT_TYPES)
     assert "message_receive" in reply["data"]["events"]
+    assert "peer_pin_change" in reply["data"]["events"]
     assert "qsick_extension" in reply["data"]["events"]
 
 
