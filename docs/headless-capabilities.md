@@ -34,7 +34,9 @@ QSICK 自己**不再下载**客户端：目录不完整时启动 headless 实例
 headlessClient/Pipe/
   QQ.exe                          ← 原版客户端入口
   instance.json  config.json      ← pipe 实例元数据
-  data/  owndata/  dll/           ← 登录数据与会话数据
+  data/                            ← QSICK 消息库
+  owndata/                         ← 长期 QQ 数据 / Electron userData
+  dll/<tmp_id>/                    ← 该会话的队列、登录引导、二维码与诊断
   versions/9.9.33-52230/
     QQNT.dll                      ← 客户端原生库原件（204 MB，保留不动）
     ffmpeg.dll                    ← Electron 组件（flue.dll 依赖它）

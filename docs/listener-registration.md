@@ -26,7 +26,7 @@ NapCat 里 `addKernelProfileLikeListener` **只有接口声明、全仓库没有
 ### 1.1 注入脚本是 C++ 常量，不是仓库里的 `.cjs`
 
 `native/qsick-pipe/src/ipc_probe.cpp:270` 定义 `static const char* kBridge`，整段 JS 以字符串
-字面量拼成；`headlessClient/Pipe/owndata/injected-script.js` 只是**运行时落盘的一份副本**
+字面量拼成；`headlessClient/Pipe/dll/<tmp_id>/injected-script.js` 只是**运行时落盘的一份副本**
 （`ipc_probe.cpp:1398-1411`，注释写明是为了让单行脚本的语法错误能找到位置）。
 
 推论：**改监听 = 改 C++ + 重编译 DLL**，不是"重建会话"就能生效的。我们前面改的

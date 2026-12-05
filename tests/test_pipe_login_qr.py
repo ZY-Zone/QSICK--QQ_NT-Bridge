@@ -13,8 +13,9 @@ showed a blank panel forever. Root cause was two-layered:
      its marker).
 
 So the bootstrap lives in the bridge script and writes `login-boot.json` plus `qrcode.txt`
-into owndata, and `status()` merges them. These tests pin the merge, which is the part that
-can regress silently.
+into the session's `dll/<tmp_id>/`, and `status()` merges them. Older launches wrote into
+the shared `owndata`; that layout is still read as a fallback. These tests pin the merge,
+which is the part that can regress silently.
 """
 
 from __future__ import annotations
@@ -37,19 +38,20 @@ def make_instance(root: Path, kind: str = "pipe") -> Instance:
                     "transport": "pipe"}),
         encoding="utf-8")
     (root / "owndata").mkdir(parents=True, exist_ok=True)
+    (root / "dll" / "sess").mkdir(parents=True, exist_ok=True)
     return instance
 
 
 def write_boot(root: Path, **fields) -> None:
-    (root / "owndata" / "login-boot.json").write_text(
+    (root / "dll" / "sess" / "login-boot.json").write_text(
         json.dumps(fields), encoding="utf-8")
 
 
 def write_qr(root: Path, text: str) -> None:
-    (root / "owndata" / "qrcode.txt").write_text(text, encoding="utf-8")
+    (root / "dll" / "sess" / "qrcode.txt").write_text(text, encoding="utf-8")
 
 
-def test_qr_from_owndata_reaches_status(tmp_path: Path):
+def test_qr_from_session_dir_reaches_status(tmp_path: Path):
     instance = make_instance(tmp_path)
     write_qr(tmp_path, "data:image/png;base64,AAAA")
 
@@ -174,12 +176,24 @@ def test_no_boot_files_leaves_status_untouched(tmp_path: Path):
 def test_partial_boot_file_is_tolerated(tmp_path: Path):
     """A half-written JSON must not break the accounts page."""
     instance = make_instance(tmp_path)
-    (tmp_path / "owndata" / "login-boot.json").write_text("{oops", encoding="utf-8")
+    (tmp_path / "dll" / "sess" / "login-boot.json").write_text("{oops", encoding="utf-8")
     write_qr(tmp_path, "data:image/png;base64,BBBB")
 
     status = instance.status()
     assert status["phase"] == "starting"
     assert status["qr"] == "data:image/png;base64,BBBB"
+
+
+def test_legacy_owndata_state_is_still_read(tmp_path: Path):
+    """Un-migrated launches wrote login-boot/qrcode into the shared owndata."""
+    instance = make_instance(tmp_path)
+    (tmp_path / "owndata" / "login-boot.json").write_text(
+        json.dumps({"stage": "logged_in", "uin": "10001"}), encoding="utf-8")
+    (tmp_path / "owndata" / "qrcode.txt").write_text("legacy-qr", encoding="utf-8")
+
+    status = instance.status()
+    assert status["phase"] == "ready"
+    assert status["qr"] == "legacy-qr"
 
 
 def test_error_from_boot_file_is_surfaced(tmp_path: Path):

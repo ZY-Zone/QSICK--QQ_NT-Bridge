@@ -33,7 +33,7 @@ QSICK
        ├─ 绑定 Job Object（此后创建的子进程都随实例回收）
        ├─ ResumeThread，客户端开始初始化
        ├─ 隐藏窗口（IAT hook + 扫窗线程）
-       ├─ TEMP/TMP 指向 <实例>/owndata/temp；业务数据根按 QQ 自己的配置取
+       ├─ 登录引导、二维码、队列、诊断写入 dll/<tmp_id>/；业务数据根按 QQ 自己的配置取
        └─ 记录握手值供 QSICK 读回
 ```
 
@@ -134,15 +134,21 @@ DLL 在自己的数据段里放出几个可导出的计数器，注入方用 `Re
 DLL 从**自己旁边**的 `qsick_pipe.json` 读配置：
 
 ```json
-{ "owndata": "<项目根>\\headlessClient\\Pipe\\owndata" }
+{
+  "owndata": "<项目根>\\headlessClient\\Pipe\\owndata",
+  "taskDir": "<项目根>\\headlessClient\\Pipe\\dll\\<tmp_id>",
+  "stateDir": "<项目根>\\headlessClient\\Pipe\\dll\\<tmp_id>"
+}
 ```
+
+`owndata` 只放长期数据；`taskDir`/`stateDir` 是本次 launch 的队列、事件、登录引导、二维码和诊断。
 
 不用环境变量传递：实测 `CreateProcessW` 只要收到非 NULL 的 `lpEnvironment` 就
 返回 `ERROR_INVALID_PARAMETER (87)`，与本项目所用工具链下用哪种指针类型无关。
 文件更可靠，出问题时也能直接打开看。
 
-因为配置在 DLL 旁边，**每个实例必须拿到自己那份 DLL 副本**。`start()` 会把
-`native/qsick-pipe/qsick_pipe.dll` 复制到 `<实例>/data/qsick_pipe.dll`，并把
+因为配置在 DLL 旁边，**每个 session 必须拿到自己那份 DLL 副本**。启动时会把
+`native/qsick-pipe/qsick_pipe.dll` 复制到 `dll/<tmp_id>/qsick_pipe.dll`，并把
 `qsick_pipe.json` 写在同一目录。
 
 这一点是有代价才学到的：早先所有实例共用仓库里那一份，同时起 C1 和 C2 之后
@@ -150,23 +156,20 @@ json 里只剩下 C2 的 owndata——C1 看起来正常，只是因为它恰好
 配置。这类竞态在单实例测试里测不出来，现在由 `tests/test_pipe_isolation.py`
 盯着。
 
-## 多实例隔离
+## 多会话隔离
 
-两处共享资源都必须隔离，否则实例会互相干扰：
+同一个 `Pipe/` 客户端会被重复启动为多个 session。需要拆开的是**进程即时状态**，
+长期 QQ 数据则按客户端自己的设计共享：
 
-| 资源 | 隔离方式 | 验证 |
+| 资源 | 隔离方式 | 说明 |
 | --- | --- | --- |
-| Electron userData（Cache、Cookies、Local Storage） | `--user-data-dir=<实例>/owndata/userdata` | 两个实例各自生成 userdata |
-| 原生数据根（`Documents\Tencent Files`） | DLL hook 文件夹 API → `<实例>/owndata` | 两实例 `datadir=1`，owndata 各 40+ 文件 |
-| 单实例锁 | 上述两者都隔离后自然不冲突 | 同时运行互不干扰 |
+| Electron userData（Cache、Cookies、Local Storage） | `--user-data-dir=owndata/userdata/<account_key>` | `account_key` 优先账号，尚未登录时用 `tmp_id` |
+| 动作队列 / 事件流 / 登录引导 / 二维码 / 诊断 | `dll/<tmp_id>/` | `taskDir` 与 `stateDir` 都指向该会话 |
+| QQ 业务数据根（`Documents\Tencent Files`） | 由 QQ 的 `UserDataInfo.ini` 决定 | 不是 QSICK 按实例硬隔离的 |
 
-实测同时启动 C1 和 C2：
-
-```
-C1: alive=True children=3 magic=0xC0DE0001 datadir=1 hidden=11 owndata=45
-C2: alive=True children=3 magic=0xC0DE0001 datadir=1 hidden=9  owndata=44
-child overlap: set()      # 进程树没有交叉
-```
+现在由 `tests/test_pipe_isolation.py` 与 `tests/test_pipe_login_qr.py` 分别盯住：
+每个 session 的 `qsick_pipe.json` 都有自己的 `taskDir`/`stateDir`；登录引导和二维码
+从该 session 目录读取，`owndata` 只保留长期数据。
 
 ## 生命周期
 

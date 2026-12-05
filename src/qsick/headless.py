@@ -177,6 +177,11 @@ def session_dll_dir(root: Path | str = ROOT_NAME) -> Path:
 QUEUE_FILES = ("tasks.jsonl", "results.jsonl", "events.jsonl", "packet-events.jsonl")
 #: Directories the queue splits into (login.info, group files) plus the claim markers.
 QUEUE_DIRS = ("claims", "q-login", "q-groupfile")
+#: Per-launch files now stored beside the session (not in the shared owndata).
+STATE_FILES = ("login-boot.json", "qrcode.txt", "loop-ticks.txt", "dispatcher.json",
+               "js-errors.log", "ipc_probe.log", "qsick_pipe.log", "injected-script.js",
+               "session-ident.txt")
+STATE_GLOBS = ("ws-endpoint-*.json", "state-chain-*.log")
 
 
 def reset_queue_files(root: Path | str = ROOT_NAME) -> dict[str, int]:
@@ -1397,19 +1402,58 @@ class Instance:
             self._merge_pipe_login(status)
         return status
 
+    def _pipe_state_dir(self) -> Path | None:
+        """The per-session directory holding the newest transient login state.
+
+        The injected script writes ``login-boot.json`` / ``qrcode.txt`` into
+        ``Pipe/dll/<tmp_id>/``. Older launches wrote them into the shared
+        ``Pipe/owndata/``; both are considered so an un-migrated session still works.
+        When several sessions are live, prefer the one whose boot file names ``self.qq``;
+        otherwise the newest file wins for this single-instance status view.
+        """
+        candidates: list[tuple[float, Path]] = []
+        roots: list[Path] = []
+        sessions = self.path / "dll"
+        if sessions.is_dir():
+            roots.extend(entry for entry in sessions.iterdir() if entry.is_dir())
+        roots.append(self.path / "owndata")
+        for entry in roots:
+            stamps = []
+            for name in ("login-boot.json", "qrcode.txt"):
+                try:
+                    stamps.append((entry / name).stat().st_mtime)
+                except OSError:
+                    continue
+            if stamps:
+                candidates.append((max(stamps), entry))
+        if not candidates:
+            return None
+        if self.qq:
+            for _, entry in sorted(candidates, key=lambda item: item[0], reverse=True):
+                try:
+                    boot = json.loads((entry / "login-boot.json").read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if str(boot.get("uin") or "") == self.qq:
+                    return entry
+        return max(candidates, key=lambda item: item[0])[1]
+
     def _merge_pipe_login(self, status: dict[str, Any]) -> None:
         """把注入 DLL 写出的登录状态并入 status。
 
         pipe 实例的登录流程跑在 QQ 进程里面（桥接脚本，那里的 JS 事件循环是活的），
-        它把结果写到 ``owndata/login-boot.json`` 和 ``owndata/qrcode.txt``。
+        它把结果写到每个 session 自己的 ``dll/<tmp_id>/login-boot.json`` 和
+        ``qrcode.txt``。旧进程仍可能写在共享 ``owndata``，读取时做兼容回退。
         这两个文件是唯一的真实来源——Python 侧拿不到那个上下文。
 
         为什么不直接让 DLL 写 ``data/status.json``：那个文件由 Python 在启动时写，
         进程活着期间不该被两边同时改写；分开写再合并，职责清楚，也不会互相覆盖。
         """
-        owndata = self.path / "owndata"
+        state_dir = self._pipe_state_dir()
+        if state_dir is None:
+            return
 
-        boot_path = owndata / "login-boot.json"
+        boot_path = state_dir / "login-boot.json"
         if boot_path.is_file():
             try:
                 boot = json.loads(boot_path.read_text(encoding="utf-8"))
@@ -1458,7 +1502,7 @@ class Instance:
                 if not status.get("pid"):
                     status["pid"] = self.pid
 
-        qr_path = owndata / "qrcode.txt"
+        qr_path = state_dir / "qrcode.txt"
         if qr_path.is_file():
             try:
                 qr = qr_path.read_text(encoding="utf-8").strip()
@@ -2365,6 +2409,21 @@ class HeadlessManager:
         tmp_id = str(tmp_id or "").strip() or new_session_tmp_id()
         session_dir = self.session_dll_dir() / tmp_id
         session_dir.mkdir(parents=True, exist_ok=True)
+        # These files are one launch's live state, not long-term client data. A previous launch's
+        # copy must not be mistaken for this one while the new process starts.
+        for name in STATE_FILES:
+            try:
+                (session_dir / name).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+        for pattern in STATE_GLOBS:
+            for stale in session_dir.glob(pattern):
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
         instance_payload = session_dir / PIPE_DLL_NAME
         shutil.copy2(payload, instance_payload)
         # A fresh token per launch: the previous process may still be dying while this one starts, and a
@@ -2406,12 +2465,11 @@ class HeadlessManager:
                 # `Pipe/owndata` stayed empty, so `login-boot.json` never appeared where it was read from,
                 # and each launch started against a different data root than the previous one.
                 "owndata": str(own_data.resolve()),
-                # Where this session alone puts its action queue and event stream.
-                #
-                # owndata above is shared by every session, and the queue used to live there: a task posted
-                # to one session's port was claimed by whichever session drained the queue first and ran with
-                # that session's account. QQ's own data stays on owndata; only the queue moves.
+                # Where this session alone puts its action queue, event stream and transient
+                # login/probe files. `owndata` above is shared by every session: QQ's own data
+                # stays there, but anything that is only meaningful for this launch lives here.
                 "taskDir": str(session_dir.resolve()),
+                "stateDir": str(session_dir.resolve()),
                 "port": int(port or instance.port),
                 "nowport": int(port or instance.port),
                 # Token the WebSocket state channel requires.

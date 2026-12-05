@@ -33,20 +33,26 @@ headlessClient/
       package.json                 ← 原版，一字节未改
       wrapper.node / major.node /  ← 原版客户端文件
       application.asar / application.json
-    owndata/                       ← 实例级数据（见 §4）
-      userdata/<uin>/              ← Electron 的 Cache / Cookies / Local Storage
-      temp/                        ← TEMP / TMP 指向这里
-      login-boot.json / qrcode.txt ← 登录引导与二维码
+    owndata/                       ← 长期数据（见 §4）
+      userdata/<账号|tmp_id>/      ← Electron 的 Cache / Cookies / Local Storage
+      temp/                        ← headless host 的 TEMP / TMP
     dll/
       4zcu/                        ← 一个会话
         qsick_pipe.json            ← 端口、nowport、ws_token、queue 路径
         qsick_pipe.dll             ← 该会话自己的 DLL 副本
         tasks.jsonl / results.jsonl / events.jsonl
+        login-boot.json / qrcode.txt   ← 该会话的登录引导与二维码
+        loop-ticks.txt / dispatcher.json / js-errors.log
+        ipc_probe.log / injected-script.js
       vspq/
 ```
 
 一份客户端只铺一次。早先"每个会话复制一份客户端"每次要 1.3 GB，而"再启动一次 QQ.exe"
 本来就不该复制客户端——那不叫多开，叫多装。现在只有 `dll/<tmp_id>/` 和端口是新增的。
+
+`owndata` 只保留跨启动仍有意义的数据（QQ 业务数据、Electron userData）；登录引导、二维码、
+任务队列、事件流、诊断日志这些"一次 launch 内有效"的东西都在 `dll/<tmp_id>/`，由
+`taskDir`/`stateDir` 指向该会话自己的目录。
 
 ### 创建与生命周期
 
@@ -150,10 +156,11 @@ QQ 反而判定"个人文件夹未授权"，用弹窗顶替崩溃，更难排查
 
 | 位置 | 现状 |
 | --- | --- |
-| Electron userData（Cache / Cookies / Local Storage / Crashpad） | `--user-data-dir` 指到 `owndata/userdata/<账号>`（还没登录时用会话的 `tmp_id`），**按账号**分；多个会话是同一份客户端重复启动，共用一份 QQ 业务数据，但进程级缓存必须分开，否则两个进程同时写会互相破坏 |
+| Electron userData（Cache / Cookies / Local Storage / Crashpad） | `--user-data-dir` 指到 `owndata/userdata/<account_key>`；`account_key` 取实例的 `qq`，没有时退回该会话的 `tmp_id`。多个会话是同一份客户端重复启动，共用一份 QQ 业务数据，但进程级缓存必须分开，否则两个进程同时写会互相破坏 |
 | QQ 业务数据根（`Documents\Tencent Files` 一类） | 读 `<公共文档>\Tencent\QQ\UserDataInfo.ini` 的 `[UserDataSet] UserDataSavePath`，即 QQ 自己配置的路径；`QSICK_QQ_DATA_ROOT` 可覆盖 |
-| `TEMP` / `TMP` | 指到 `owndata/temp`：临时文件不属于账号数据，放实例里便于清理 |
+| `TEMP` / `TMP` | headless host 指到 `owndata/temp`；pipe 子进程通过 `CREATE_SUSPENDED` 启动，不能单独传环境块，继承真实值 |
 | `APPDATA` / `LOCALAPPDATA` / `USERPROFILE` | **保持真实值**，不改写 |
+| 登录引导 / 二维码 / 队列 / 诊断 | `dll/<tmp_id>/`，按 session 隔离，不进入 `owndata` |
 
 早先的做法是把 `APPDATA`/`LOCALAPPDATA`/`TEMP` 全指向 owndata，并让 DLL 钩
 `SHGetKnownFolderPath` 重定向"文档"目录。两个手段都没达到目的：

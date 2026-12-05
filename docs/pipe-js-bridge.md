@@ -118,7 +118,7 @@ t3: 6
 t4: 8
 ```
 
-| 文件（都在 `owndata` 下） | 内容 |
+| 文件（都在 `dll/<tmp_id>/` 下） | 内容 |
 | --- | --- |
 | `tasks.jsonl` | 每行 `{"id":"...","code":"..."}`，客户端写入 |
 | `results.jsonl` | 每行 `{"id":...,"ok":bool,"result"或"error":...}` |
