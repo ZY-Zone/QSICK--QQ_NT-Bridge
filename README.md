@@ -23,7 +23,7 @@
 ***
 
 ## 快速上手
-**推荐：下载 QSICKmanager（启动器）直接开始使用**——单文件 EXE，向导里自动准备 Python、uv、QSICK 源码与 QQ 客户端，之后一键启动、停止与更新：
+**推荐：下载 QSICKmanager（启动器）直接开始使用**——单文件 EXE，向导里先装 uv，再由 uv 准备 Python、QSICK 源码与 QQ 客户端，之后一键启动、停止与更新：
 
 <https://github.com/ZY-Zone/QSICK--QQ_NT-Bridge/releases/download/M1/QSICK-Manager.exe>
 
