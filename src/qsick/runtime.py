@@ -2846,10 +2846,27 @@ class Runtime:
     def info(self) -> dict[str, Any]:
         """Everything the WebUI's chrome needs, in one dict.
 
-        慢的时候自己会说话：整条路径超过 100 ms 就记一条 WARN，带上每段耗时。页面点击"固定要等
-        一下"这类问题靠猜没意义，而它必然经过这里——`/api/status`、每个页面的渲染、两秒一次的
-        状态片段都会调它。
+        同步版本给 CLI / 插件 / 测试使用；WebUI 走 :meth:`info_async`，把最贵的
+        ``chart_data()``（消息分桶 SQL）放进线程，避免阻塞事件循环。
         """
+        chart_started = time.monotonic()
+        charts = self.chart_data()
+        chart_ms = (time.monotonic() - chart_started) * 1000
+        return self._assemble_info(charts, chart_ms)
+
+    async def info_async(self) -> dict[str, Any]:
+        """同 :meth:`info`，但把 ``chart_data()`` 放到线程执行。
+
+        ``message_history()`` 在几万条消息的库上约 100–130 ms；它以前直接跑在事件循环里，
+        每个页面/状态轮询都会让动作与事件推送排队。线程化后循环不再被这段 SQL 挡住，
+        ``info()`` 的返回值与同步版本完全一致。
+        """
+        chart_started = time.monotonic()
+        charts = await asyncio.to_thread(self.chart_data)
+        chart_ms = (time.monotonic() - chart_started) * 1000
+        return self._assemble_info(charts, chart_ms)
+
+    def _assemble_info(self, charts: dict[str, Any], chart_ms: float = 0.0) -> dict[str, Any]:
         started = time.monotonic()
         timeline: list[tuple[str, float]] = []
 
@@ -2862,14 +2879,12 @@ class Runtime:
         # 被踢不能只看成"未登录"：顶栏以前只显示"未登录"，用户看不到自己是被
         # QQ 踢下来的、更看不到原因。这里把状态一路透到模板。
         kicked = bool(getattr(login, "kicked", False))
-        # 这三段是唯一有 IO 的，先算并计时。
+        # 这两段是有 IO 的，先算并计时；charts 已在调用方算好（同步或线程）。
         cards = self.network_cards()
         mark("network_cards")
         stored = len(self.cache_store)
         storage = store_info(self.cache_store)
         mark("cache_store")
-        charts = self.chart_data()
-        mark("charts")
         payload = {
             "version": __version__,
             "transport": self.transport.name,
@@ -2932,9 +2947,12 @@ class Runtime:
             "error_counts": logmod.counts(),
             "quote": {"text": self.quote[0], "source": self.quote[1]} if self.quote else None,
         }
-        total = (time.monotonic() - started) * 1000
+        total = chart_ms + (time.monotonic() - started) * 1000
         if total > 100:
             # 只在真的慢的时候说话，避免把正常状态刷成噪音。分段耗时按顺序列出来，一看就知道该修哪段。
-            log.warn("info() slow", total_ms=round(total, 1),
-                     sections=", ".join(f"{name}={value:.0f}" for name, value in timeline))
+            sections = ", ".join(
+                [f"{name}={value:.0f}" for name, value in timeline]
+                + [f"charts={chart_ms:.0f}"]
+            )
+            log.warn("info() slow", total_ms=round(total, 1), sections=sections)
         return payload

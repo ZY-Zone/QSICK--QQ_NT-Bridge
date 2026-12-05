@@ -275,10 +275,11 @@ def create_app(runtime: "Runtime") -> FastAPI:
     _INFO_TTL = 1.0
     _info_cache: dict[str, Any] = {"at": 0.0, "value": {}}
 
-    def _info() -> dict[str, Any]:
+    async def _info() -> dict[str, Any]:
         now = time.monotonic()
         if now - float(_info_cache["at"]) > _INFO_TTL:
-            _info_cache["value"] = runtime.info()
+            # charts 的消息分桶 SQL 放到线程里，别让它挡住事件循环。
+            _info_cache["value"] = await runtime.info_async()
             _info_cache["at"] = now
         return _info_cache["value"]
 
@@ -302,7 +303,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
     async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
         if exc.status_code == 404 and not request.url.path.startswith("/api/"):
             return templates.TemplateResponse(
-                request, "404.html", {"page": "404", "info": _info()}, status_code=404
+                request, "404.html", {"page": "404", "info": await _info()}, status_code=404
             )
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
     def current_token() -> str:
@@ -362,7 +363,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "login.html",
             {
                 "page": "login",
-                "info": _info(),
+                "info": await _info(),
                 "next": next,
                 "error": "",
                 "needs_password": _auth(app).has_password,
@@ -395,7 +396,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             return templates.TemplateResponse(
                 request,
                 "login.html",
-                {"page": "login", "info": _info(), "next": next, "error": "密码不正确",
+                {"page": "login", "info": await _info(), "next": next, "error": "密码不正确",
                  "needs_password": True, "token_login": bool(current_token()),
                  "session_minutes": SESSION_SECONDS // 60},
                 status_code=401,
@@ -413,7 +414,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         return templates.TemplateResponse(
             request,
             "login.html",
-            {"page": "login", "info": _info(), "next": next, "error": message,
+            {"page": "login", "info": await _info(), "next": next, "error": message,
              "needs_password": _auth(app).has_password, "token_login": bool(current_token()),
              "session_minutes": SESSION_SECONDS // 60},
             status_code=401,
@@ -614,7 +615,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "index.html",
             {
                 "page": "dashboard",
-                "info": _info(),
+                "info": await _info(),
                 "messages": runtime.store.recent(12),
             },
         )
@@ -632,7 +633,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         now = time.monotonic()
         if now - float(_status_cache["at"]) > _STATUS_TTL or not _status_cache["html"]:
             _status_cache["html"] = templates.env.get_template("partials/status.html").render(
-                {"info": _info()}
+                {"info": await _info()}
             )
             _status_cache["at"] = now
         return HTMLResponse(
@@ -649,7 +650,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "logs.html",
             {
                 "page": "logs",
-                "info": _info(),
+                "info": await _info(),
                 "records": [r.to_dict() for r in logmod.BUFFER.tail(300)],
                 # Declared categories, so the filter offers "Plugins" and "OneBot.WS" before anything has written to
                 # them. Populating from observed records alone meant the categories that matter exactly when they are
@@ -708,7 +709,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         denied = guard(request)
         if denied:
             return denied
-        return JSONResponse(_info())
+        return JSONResponse(await _info())
 
     @app.get("/api/charts")
     async def charts_api(request: Request) -> JSONResponse:
@@ -731,7 +732,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         denied = guard(request)
         if denied:
             return denied
-        info = _info()
+        info = await _info()
         lines = [
             "# HELP qsick_up Whether the runtime is online.",
             "# TYPE qsick_up gauge",
@@ -806,7 +807,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         if denied:
             return denied
         return templates.TemplateResponse(
-            request, "plugins.html", {"page": "plugins", "info": _info(), "plugins": runtime.plugins.view()}
+            request, "plugins.html", {"page": "plugins", "info": await _info(), "plugins": runtime.plugins.view()}
         )
 
     def _market_client() -> MarketClient:
@@ -838,7 +839,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "market.html",
             {
                 "page": "market",
-                "info": _info(),
+                "info": await _info(),
                 "market_url": runtime.config.plugins.market_url,
                 "plugins": data.get("items", []),
                 "total": data.get("total", 0),
@@ -906,7 +907,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             "plugin_config.html",
             {
                 "page": "plugins",
-                "info": _info(),
+                "info": await _info(),
                 "plugin": manifest.to_dict(),
                 "fields": _config_fields(manifest, current),
                 "enabled": enabled,
@@ -1034,7 +1035,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         # The tab lives in the query string rather than in client state: a reload has to land on the same panel, and
         # a link like /settings?tab=security has to be shareable with the person you are asking to set a password.
         chosen = tab if tab in SETTINGS_TABS else "general"
-        info = _info()
+        info = await _info()
         info["has_password"] = _auth(app).has_password
         info["token_enabled"] = bool(current_token())
         return templates.TemplateResponse(
@@ -1277,7 +1278,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         )
         return []
 
-    def _network_view(runtime: "Runtime", account: str = "", kind: str = "") -> dict[str, Any]:
+    async def _network_view(runtime: "Runtime", account: str = "", kind: str = "") -> dict[str, Any]:
         profiles = netprofiles.load(runtime.config)
         chat_protocols = netprofiles.chat_protocols()
 
@@ -1398,7 +1399,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
 
         return {
             "page": "network",
-            "info": _info(),
+            "info": await _info(),
             "config": runtime.config,
             "onebot": runtime.config.onebot,
             "webui": runtime.config.webui,
@@ -1427,7 +1428,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             return denied
         return templates.TemplateResponse(
             request, "network.html",
-            {**_network_view(runtime, account, kind), "saved": bool(saved), "errors": []}
+            {**(await _network_view(runtime, account, kind)), "saved": bool(saved), "errors": []}
         )
 
     @app.post("/api/network/profiles")
@@ -1538,7 +1539,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
             return templates.TemplateResponse(
                 request,
                 "network.html",
-                {**_network_view(runtime), "saved": False, "errors": errors},
+                {**(await _network_view(runtime)), "saved": False, "errors": errors},
                 status_code=400,
             )
         applied = await runtime.apply_network()
@@ -1616,7 +1617,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
                     "port": webui.port,
                     "access_token": "***" if webui.access_token else "",
                 },
-                "reverse_ws": _info()["reverse_ws"],
+                "reverse_ws": (await _info())["reverse_ws"],
             }
         )
 
@@ -1751,7 +1752,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         return {
             "page": "messages",
             # JSON 接口不需要整份运行时状态；那份聚合一秒一次地算在这里纯属浪费。
-            "info": _info() if with_info else {},
+            "info": (await _info()) if with_info else {},
             "messages": items,
             "q": q,
             "account": wanted,
@@ -1778,7 +1779,7 @@ def create_app(runtime: "Runtime") -> FastAPI:
         return templates.TemplateResponse(
             request,
             "accounts.html",
-            {"page": "accounts", "info": _info(), "config": runtime.config},
+            {"page": "accounts", "info": await _info(), "config": runtime.config},
         )
 
     @app.get("/api/sessions")

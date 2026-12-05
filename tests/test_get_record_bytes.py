@@ -408,6 +408,39 @@ def test_find_media_owner_matches_by_uuid_name_and_path(tmp_path):
         store.close()
 
 
+def test_media_owner_uses_fts_and_stays_in_sync(tmp_path):
+    """反查走 FTS5 trigram；更新/删除消息后索引要跟着变，不能留旧命中。"""
+    from qsick.storage import SqliteStore
+
+    store = SqliteStore(tmp_path / "messages.db")
+    try:
+        store.put(_record_message(1, chat_type="group", chat_id=30001, file_id="UUID-FTS"))
+        assert store._fts is True
+        table = store._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages_elements_fts'"
+        ).fetchone()
+        assert table is not None
+        assert store.find_media_owner("UUID-FTS") is not None
+        # 命中候选后仍按元素字段精确比对，大小写不同不算命中（与旧 LIKE 行为一致）。
+        assert store.find_media_owner("uuid-fts") is None
+        assert store.find_media_owner("UUID-FTSX") is None
+
+        # 覆盖同一条消息：旧 uuid 必须从索引里消失。
+        store.put(_record_message(1, chat_type="group", chat_id=30001, file_id="UUID-NEW"))
+        assert store.find_media_owner("UUID-FTS") is None
+        assert store.find_media_owner("UUID-NEW") is not None
+
+        store.delete(1)
+        assert store.find_media_owner("UUID-NEW") is None
+
+        # 索引不可用时仍要能退回 LIKE。
+        store._fts = False
+        store.put(_record_message(2, chat_type="group", chat_id=30002, file_id="UUID-FALLBACK"))
+        assert store.find_media_owner("UUID-FALLBACK") is not None
+    finally:
+        store.close()
+
+
 def test_find_media_owner_prefers_the_newest_message():
     """同一段语音被转发多次时，最近一次所在的会话才是调用方大概率关心的。"""
     store = _store_with(_record_message(10, chat_type="group", chat_id=111))

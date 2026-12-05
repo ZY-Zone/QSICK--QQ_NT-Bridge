@@ -191,11 +191,8 @@ def test_status_lists_every_account():
     而方法头现在带一段说明和几步前置计算，窗口要够宽才能覆盖到字典本体。
     """
     text = (ROOT / "src" / "qsick" / "runtime.py").read_text(encoding="utf-8")
-    start = text.index("def info(self)")
-    # 下一个同类缩进的方法（`\n    def `）就是 `info()` 的结尾；方法体里还有 8 空格缩进的嵌套函数，
-    # 用 "def " 直接找会停在那上面。
-    end = text.find("\n    def ", start + 20)
-    body = text[start:end if end > 0 else len(text)]
+    # `info()` 现在只负责取 charts，字段拼装在 `_assemble_info()` 里。
+    body = text[text.index("def _assemble_info("):]
     assert '"accounts": self._active_accounts()' in body
     assert '"primary_account": self.primary_account' in body
     # 原字段保留：已有消费者读它。

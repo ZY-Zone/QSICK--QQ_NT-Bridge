@@ -39,6 +39,30 @@ CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(time);
 CREATE INDEX IF NOT EXISTS idx_messages_stored ON messages(stored_at);
 """
 
+#: 媒体标识反查用的 FTS5 索引：trigram 支持任意子串（等价于 LIKE '%x%'），
+#: 但走倒排表而不是逐行扫描 `elements`。老库首次启动时建表并 rebuild 一次。
+_MEDIA_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_elements_fts USING fts5(
+    elements,
+    content='messages',
+    content_rowid='message_id',
+    tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS messages_elements_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_elements_fts(rowid, elements) VALUES (new.message_id, new.elements);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_elements_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_elements_fts(messages_elements_fts, rowid, elements)
+    VALUES ('delete', old.message_id, old.elements);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_elements_au AFTER UPDATE ON messages
+WHEN old.elements IS NOT new.elements BEGIN
+    INSERT INTO messages_elements_fts(messages_elements_fts, rowid, elements)
+    VALUES ('delete', old.message_id, old.elements);
+    INSERT INTO messages_elements_fts(rowid, elements) VALUES (new.message_id, new.elements);
+END;
+"""
+
 
 class MessageStore(Protocol):
     backend: str
@@ -285,6 +309,7 @@ class SqliteStore:
         self.max_messages = max(0, max_messages)
         self.max_days = max(0, max_days)
         self._lock = threading.Lock()
+        self._fts = False
         self._db = sqlite3.connect(str(self.path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         with self._lock:
@@ -316,6 +341,33 @@ class SqliteStore:
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_time_account ON messages(time, account)"
         )
+        self._ensure_media_fts_locked()
+
+    def _ensure_media_fts_locked(self) -> None:
+        """建媒体反查的 FTS5 索引；SQLite 没有 FTS5/trigram 时退回 LIKE。"""
+        try:
+            table = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages_elements_fts'"
+            ).fetchone()
+            trigger = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='messages_elements_ai'"
+            ).fetchone()
+            fresh = table is None
+            if fresh:
+                self._db.execute(
+                    "CREATE VIRTUAL TABLE messages_elements_fts USING fts5("
+                    "elements, content='messages', content_rowid='message_id', tokenize='trigram')"
+                )
+            self._db.executescript(_MEDIA_FTS_SCHEMA)
+            # 新表（或触发器缺失，说明索引可能没跟上）时重建一次，之后由触发器维护。
+            if fresh or trigger is None:
+                self._db.execute(
+                    "INSERT INTO messages_elements_fts(messages_elements_fts) VALUES('rebuild')"
+                )
+            self._fts = True
+        except sqlite3.OperationalError:
+            # 极端情况下（老 SQLite、未编译 FTS5）不影响主功能，反查继续走 LIKE。
+            self._fts = False
 
     def put(self, message: Message) -> None:
         payload = message.to_dict()
@@ -509,13 +561,30 @@ class SqliteStore:
             return None
         escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT message_id, time, chat_type, chat_id, elements FROM messages"
-                " WHERE elements LIKE ? ESCAPE '\\'"
-                " ORDER BY time DESC, message_id DESC LIMIT ?",
-                (pattern, max(1, int(limit))),
-            ).fetchall()
+        wanted = max(1, int(limit))
+        rows = None
+        # trigram 至少 3 个字符；更短的标识仍走 LIKE。
+        if self._fts and len(needle) >= 3:
+            phrase = '"' + needle.replace('"', '""') + '"'
+            try:
+                with self._lock:
+                    rows = self._db.execute(
+                        "SELECT message_id, time, chat_type, chat_id, elements FROM messages"
+                        " WHERE message_id IN ("
+                        "   SELECT rowid FROM messages_elements_fts WHERE elements MATCH ?)"
+                        " ORDER BY time DESC, message_id DESC LIMIT ?",
+                        (phrase, wanted),
+                    ).fetchall()
+            except sqlite3.OperationalError:
+                rows = None
+        if rows is None:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT message_id, time, chat_type, chat_id, elements FROM messages"
+                    " WHERE elements LIKE ? ESCAPE '\\'"
+                    " ORDER BY time DESC, message_id DESC LIMIT ?",
+                    (pattern, wanted),
+                ).fetchall()
         for row in rows:
             element = _element_matching(row["elements"], needle)
             if element is None:
@@ -528,6 +597,27 @@ class SqliteStore:
                 "element_id": str(element.get("element_id") or ""),
                 "element_type": str(element.get("type") or ""),
             }
+        if self._fts and len(needle) >= 3:
+            # 索引可能落后（旧库、手工写入）：候选不精确时再走一次 LIKE，保证结果不丢。
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT message_id, time, chat_type, chat_id, elements FROM messages"
+                    " WHERE elements LIKE ? ESCAPE '\\'"
+                    " ORDER BY time DESC, message_id DESC LIMIT ?",
+                    (pattern, wanted),
+                ).fetchall()
+            for row in rows:
+                element = _element_matching(row["elements"], needle)
+                if element is None:
+                    continue
+                return {
+                    "message_id": int(row["message_id"]),
+                    "time": int(row["time"] or 0),
+                    "chat_type": str(row["chat_type"] or ""),
+                    "chat_id": int(row["chat_id"] or 0),
+                    "element_id": str(element.get("element_id") or ""),
+                    "element_type": str(element.get("type") or ""),
+                }
         return None
 
     def count(self) -> int:
