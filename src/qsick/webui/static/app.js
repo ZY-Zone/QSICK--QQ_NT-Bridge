@@ -308,6 +308,12 @@
     if (!target) return;
     setInterval(function () {
       fetch("/partials/status").then(function (response) {
+        if (response.status === 401) {
+          // 会话过期时不要把登录页塞进状态卡片；整页去登录。
+          var here = window.location.pathname + window.location.search;
+          window.location.href = "/login?next=" + encodeURIComponent(here);
+          return null;
+        }
         return response.ok ? response.text() : null;
       }).then(function (html) {
         if (html) target.innerHTML = html;

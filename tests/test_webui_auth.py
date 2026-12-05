@@ -223,6 +223,33 @@ def test_the_login_page_is_standalone(runtime, tmp_path):
     assert "/static/htmx-lite.js" not in body
 
 
+def test_partial_poll_never_swaps_the_login_page(runtime, tmp_path):
+    """会话过期时 /partials/status 必须 401，而不是 303 到登录页。
+
+    303 会被 htmx 跟随成 200，整份登录 HTML 就被换进状态卡片；之后每 2 秒再换一次，
+    验证框看起来嵌在仪表盘中间，并且输入会被反复清空。
+    """
+    from qsick.webui import app as app_module
+
+    application = create_app(runtime)
+    store = AuthStore(path=tmp_path / "auth.json")
+    store.load()
+    store.set_password(PASSWORD)
+    application.state.auth = store
+
+    with TestClient(application) as web:
+        full = web.get("/", follow_redirects=False)
+        assert full.status_code == 303
+        assert "/login" in full.headers["location"]
+
+        partial = web.get("/partials/status", headers={"HX-Request": "true"})
+        assert partial.status_code == 401
+        assert "auth-panel" not in partial.text
+
+        plain_partial = web.get("/partials/status")
+        assert plain_partial.status_code == 401
+
+
 class TestSecurityEndpoints:
     def test_setting_then_changing_the_password(self, runtime):
         with TestClient(create_app(runtime)) as web:

@@ -42,6 +42,12 @@
     const node = target ? document.querySelector(target) : el;
     if (!url || !node) return;
     const response = await fetch(url, { headers: { "HX-Request": "true" } });
+    if (response.status === 401) {
+      // 会话过期：局部轮询不能把登录页当片段换进来，整页导航到登录入口。
+      const here = window.location.pathname + window.location.search;
+      window.location.href = "/login?next=" + encodeURIComponent(here);
+      return;
+    }
     if (!response.ok) return;
     const html = await response.text();
     if (swap === "outerHTML") node.outerHTML = html;

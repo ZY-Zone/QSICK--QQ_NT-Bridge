@@ -338,6 +338,11 @@ def create_app(runtime: "Runtime") -> FastAPI:
             return None
         if request.url.path.startswith("/api/"):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+        # 局部刷新不能返回登录页：htmx 会把整份登录 HTML 塞进 #status，
+        # 于是验证框嵌在仪表盘中间，并且每 2 秒被重新替换一次。
+        # 让前端收到 401 后自己导航到 /login，登录页才是整页的。
+        if request.url.path.startswith("/partials/") or request.headers.get("HX-Request", "").lower() == "true":
+            return PlainTextResponse("unauthorized", status_code=401)
         target = quote(request.url.path + (("?" + request.url.query) if request.url.query else ""), safe="/")
         return RedirectResponse(f"/login?next={target}", status_code=303)
 
