@@ -164,6 +164,19 @@ def test_outgoing_image_request_decodes_to_an_internal_v11_media_segment():
     }]
 
 
+def test_zyyflz_wrapped_base64_image_is_not_mistaken_for_v11():
+    """ZyyfLZ sends {type, data:{uri, sub_type}}; the outer `data` is not a v11 segment."""
+    from protocols.milky.adapter import MilkyProtocol
+
+    _api, params = MilkyProtocol().decode_action("send_group_message", {
+        "group_id": 1,
+        "message": [{"type": "image", "data": {
+            "uri": "base64://AAH+/w==", "sub_type": "normal"}}],
+    })
+    assert params["message"] == [{"type": "image", "data": {
+        "file": "base64://AAH+/w==", "url": "base64://AAH+/w==", "sub_type": 0}}]
+
+
 def test_outgoing_forward_segment_builds_v11_nodes():
     nodes = codec.outgoing_segments_to_parts([{
         "type": "forward",

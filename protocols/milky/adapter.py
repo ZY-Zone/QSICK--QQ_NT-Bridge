@@ -146,19 +146,13 @@ class MilkyProtocol(ChatProtocol):
         for segment in segments:
             if not isinstance(segment, dict):
                 continue
-            # A v11 segment's `data` is an object. Milky's `light_app` and `xml` segments also
-            # have a field called `data`, but theirs is a string -- checking the type keeps
-            # those from being mistaken for an already-encoded v11 segment and passed through
-            # unread, which made them arrive as `unknown`.
-            if isinstance(segment.get("data"), dict) and "type" in segment:
-                parts.append(segment)
-                continue
             if "kind" in segment:
                 parts.append(to_onebot(segment))
                 continue
-            # API 的 message 是 OutgoingSegment（image/record/video 用 uri，forward 用
-            # messages），不是事件里的 IncomingSegment；用错转换器会让图片在协议端
-            # 反序列化时缺 uri。
+            # This method is only called for Milky API requests, and the API's
+            # OutgoingSegment is {type, data} for every segment -- including image,
+            # record and video. Do not mistake that wrapper for an already-encoded
+            # v11 segment: doing so skipped uri decoding and sent an empty image.
             parts.extend(to_onebot(part) for part in codec.outgoing_segments_to_parts([segment]))
         return parts
 
