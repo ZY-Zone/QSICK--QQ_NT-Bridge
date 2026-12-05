@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -127,3 +128,78 @@ def test_package_directory_prefers_7z_when_available(tmp_path):
     finally:
         import shutil
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def _forward_message(Message, message_id: int):
+    return Message.from_payload({
+        "message_id": message_id,
+        "time": 3,
+        "chat": {"type": "group", "id": 10001},
+        "elements": [{"type": "forward", "data": {
+            "res_id": "res-1",
+            "file_name": "6cff2a25-d0f0-4f67-b44a-db7777c11d6a",
+            "summary": "查看1条转发消息",
+        }}],
+        "sender": {"uin": 10002, "nickname": "tester"},
+    })
+
+
+def test_merged_forward_has_a_download_button(webui):
+    webui.put(_forward_message(webui.message, 601))
+
+    page = webui.client.get("/messages")
+
+    assert "下载聊天记录" in page.text
+    assert "/messages/media/601/0" in page.text
+    assert "下载整包" not in page.text
+
+
+def test_merged_forward_downloads_as_json(webui):
+    webui.put(_forward_message(webui.message, 602))
+
+    async def invoke(name, params=None):
+        assert name == "get_forward_msg", name
+        return {"status": "ok", "retcode": 0, "data": {
+            "message": [{"sender": {"uin": 1, "nickname": "a"}, "time": 1,
+                         "content": [{"type": "text", "data": {"text": "inside"}}]}],
+            "messages": [],
+        }}
+
+    webui.runtime.invoke = invoke  # type: ignore[method-assign]
+    response = webui.client.get("/messages/media/602/0", follow_redirects=False)
+
+    assert response.status_code in (302, 307), response.text
+    location = response.headers["location"]
+    assert location.startswith("/downloads/")
+    downloaded = webui.client.get(location)
+    assert downloaded.status_code == 200
+    payload = json.loads(downloaded.content)
+    assert payload["message_id"] == 602
+    assert payload["forward"]["message"][0]["content"][0]["data"]["text"] == "inside"
+
+
+def test_forward_and_media_are_packaged_together(webui, monkeypatch):
+    image = webui.tmp_path / "inside.png"
+    image.write_bytes(b"png")
+    message = _forward_message(webui.message, 603)
+    message.elements.append(webui.message.from_payload({
+        "message_id": 603,
+        "elements": [{"type": "image", "data": {"path": str(image), "file_name": "inside.png"}}],
+    }).elements[0])
+    webui.put(message)
+
+    async def invoke(name, params=None):
+        return {"status": "ok", "retcode": 0, "data": {"message": [], "messages": []}}
+
+    webui.runtime.invoke = invoke  # type: ignore[method-assign]
+    monkeypatch.setattr("qsick.downloads.find_7z", lambda: None)
+
+    page = webui.client.get("/messages")
+    assert "下载整包" in page.text
+    response = webui.client.get("/messages/package/603", follow_redirects=False)
+    assert response.status_code in (302, 307), response.text
+    archive = webui.client.get(response.headers["location"])
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as bundle:
+        names = bundle.namelist()
+        assert any(name.endswith(".json") for name in names), names
+        assert any(name.endswith("inside.png") for name in names), names
