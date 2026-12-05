@@ -1011,6 +1011,22 @@ PIPE_JS_MODULES = (
 #: 找它——放在别处会因为实例目录和仓库目录不同而读不到，表现为群文件下载报 "native hook unavailable"。
 INITHOOK_MODULE = "inithook.node"
 
+#: 所有原生组件共用的偏移表。它不嵌进 DLL：pipe 从自己目录读，payload 从 DLL 旁边读，
+#: inithook 由 Node 读后通过环境变量交给 native。新建 session 时必须随 DLL 一起复制。
+OFFSETS_FILE = "offsets.json"
+
+
+def native_offsets() -> Path | None:
+    """返回仓库里的规范偏移表（payload 目录下那一份）。"""
+    candidate = REPO_ROOT / "native" / "qsick-payload" / OFFSETS_FILE
+    if candidate.is_file():
+        return candidate
+    env = os.environ.get("QSICK_OFFSETS", "").strip()
+    if env and Path(env).is_file():
+        return Path(env)
+    return None
+
+
 
 def inithook_module() -> Path | None:
     """返回该原生插件；文件不存在就返回 None（群文件下载会报 NO_BUFFER，其他功能不受影响）。"""
@@ -2394,6 +2410,11 @@ class HeadlessManager:
             raise RuntimeError(
                 "qsick_pipe.dll 不存在：先运行 native/qsick-pipe/build/build_pipe_dll.bat。\n"
                 f"  期望位置：{PIPE_DLL_NAME}")
+        offsets = native_offsets()
+        if offsets is None:
+            raise RuntimeError(
+                f"{OFFSETS_FILE} 不存在：原生偏移表必须随 DLL 分发。\n"
+                "  期望位置：native/qsick-payload/offsets.json")
 
         # Each session gets its own DLL copy beside its own config, because the DLL reads
         # `qsick_pipe.json` from its own directory -- a shared copy would let concurrent launches overwrite
@@ -2426,6 +2447,9 @@ class HeadlessManager:
                     pass
         instance_payload = session_dir / PIPE_DLL_NAME
         shutil.copy2(payload, instance_payload)
+        # The DLL resolves offsets.json from its own directory; a shared copy would be invisible
+        # when sessions live under different roots. Copy it alongside this launch's DLL.
+        shutil.copy2(offsets, session_dir / OFFSETS_FILE)
         # A fresh token per launch: the previous process may still be dying while this one starts, and a
         # reused token would let the old connection's state be attributed to the new process.
         token = secrets.token_hex(16)
@@ -2524,6 +2548,9 @@ class HeadlessManager:
             if hook is not None:
                 try:
                     shutil.copy2(hook, app_dir / INITHOOK_MODULE)
+                    offsets = native_offsets()
+                    if offsets is not None:
+                        shutil.copy2(offsets, app_dir / OFFSETS_FILE)
                 except OSError:
                     pass
 

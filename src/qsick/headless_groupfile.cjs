@@ -250,11 +250,38 @@ function buildDownloadUrl(response, fileName) {
 const HOOK_MODULE = process.env.QSICK_NAPI2NATIVE
   || require('path').join(__dirname, 'inithook.node');
 
-// RVAs for wrapper.node, keyed by QQ build. Taken from NapCat's napi2native.json, which ships the table
-// for each supported version; 9.9.33-52230-x64 is the build this project targets.
-const HOOK_RVA = {
-  '9.9.33-52230-x64': { send: 'BF2B5F', recv: '23BB4DD' },
-};
+// RVAs, pattern and layout offsets all live in the table shipped next to the module.
+// No build-specific offsets are embedded in this JS file.
+function loadHookOffset(fs, path) {
+  const candidates = [
+    process.env.QSICK_INITHOOK_OFFSETS || '',
+    path.join(__dirname, 'offsets.json'),
+    path.join(__dirname, 'inithook_offsets.json'),
+  ].filter(Boolean);
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const table = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const entries = Array.isArray(table.entries) ? table.entries : [];
+      const wanted = process.env.QSICK_QQ_VERSION || '';
+      const entry = entries.find((item) => item
+        && (item.arch || 'x64') === 'x64'
+        && item.inithook
+        && (!wanted || item.version === wanted));
+      if (!entry || !entry.inithook) continue;
+      const config = entry.inithook;
+      for (const key of ['send', 'recv', 'pattern', 'call_offset', 'err_msg_offset', 'rsp_offset']) {
+        if (config[key] === undefined || config[key] === null || config[key] === '') {
+          throw new Error(`offsets.json entry ${entry.version || '?'} is missing inithook.${key}`);
+        }
+      }
+      return { entry, config, file };
+    } catch (error) {
+      if (file === candidates[candidates.length - 1]) throw error;
+    }
+  }
+  throw new Error(`no inithook offsets table found (${candidates.join(', ')})`);
+}
 
 let hookState = { attempted: false, ok: false, reason: '' };
 
@@ -263,17 +290,15 @@ let hookState = { attempted: false, ok: false, reason: '' };
 // initHook can only be applied once -- a second call fails with "Failed to initialize send hook" --
 // so the result is memoised. It patches two functions inside wrapper.node by RVA; if the RVA did not
 // match this build the process would likely crash rather than fail cleanly, which is why the values
-// are not guessed.
+// are read from the shipped table instead of being guessed.
 function ensureHook(requireFn) {
   if (hookState.attempted) return hookState;
   hookState = { attempted: true, ok: false, reason: '' };
   try {
     const fs = requireFn('fs');
-    const rva = HOOK_RVA[process.arch === 'x64' ? '9.9.33-52230-x64' : '9.9.33-52230-x64'];
-    if (!rva) {
-      hookState.reason = `no hook offsets for this build (${process.platform}.${process.arch})`;
-      return hookState;
-    }
+    const path = requireFn('path');
+    const loaded = loadHookOffset(fs, path);
+    const rva = loaded.config;
     if (!fs.existsSync(HOOK_MODULE)) {
       hookState.reason = `hook module missing: ${HOOK_MODULE}`;
       return hookState;
@@ -285,7 +310,10 @@ function ensureHook(requireFn) {
       hookState.reason = 'hook module exported no initHook';
       return hookState;
     }
-    const ok = api.initHook(rva.send, rva.recv);
+    process.env.QSICK_INITHOOK_PATTERN = String(rva.pattern);
+    process.env.QSICK_INITHOOK_CALL_OFFSET = String(rva.call_offset);
+    process.env.QSICK_NAPI2NATIVE_LAYOUT = `errMsg=${rva.err_msg_offset},rsp=${rva.rsp_offset}`;
+    const ok = api.initHook(String(rva.send), String(rva.recv));
     hookState.ok = ok === true;
     if (!hookState.ok) hookState.reason = `initHook returned ${String(ok)}`;
   } catch (error) {

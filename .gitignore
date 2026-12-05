@@ -250,3 +250,6 @@ downloads/
 # 含真实账号与群号，不入库；缺它时相关用例跳过（`tests/identities.py` 的 AVAILABLE），
 # 需要时重新生成即可。这条例外永远不会挡住任何一条断言。
 tests/testaccount.json
+
+# Native offset table is a runtime asset shipped with the DLLs.
+!native/qsick-payload/offsets.json

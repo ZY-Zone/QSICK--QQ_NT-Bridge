@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "component": "qsick-native",
+  "comment": "QQ build pinned offsets. This file is shipped next to each native DLL and copied into every new session.",
+  "entries": [
+    {
+      "version": "9.9.33-52230",
+      "arch": "x64",
+      "send": "367FE18",
+      "recv": "36835CC",
+      "verified": false,
+      "note": "Payload RVAs cross-referenced from NapCat packet.json; not validated on a live client",
+      "pipe": {
+        "verified": true,
+        "recv_rva": "1B41AE6",
+        "prologue": "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 28 01 00 00",
+        "sha256": "63112ab9161e127f5f7e17998a7196e143808923fb54cbbf7b4e21426187a5f0",
+        "command": "trpc.msg.olpush.OlPushService.MsgPush",
+        "command_offset": "0x20",
+        "seq_offset": "0x18",
+        "vector_offset": "0x38",
+        "queue_size": 8,
+        "max_body": 262144
+      },
+      "inithook": {
+        "verified": true,
+        "send": "BF2B5F",
+        "recv": "23BB4DD",
+        "pattern": "41 56 56 57 53 48 ?? ?? ?? 48 89 CE 48 ?? ?? ?? 73 ?? 44 89 C3 48 89 D7 48 ?? ?? ?? 73 ?? 8D 04 3F 88 06 48 FF C6 48 85 FF 75 ?? EB ?? 49 89 FE 49 ?? ?? ?? 49 8D ?? ?? E8 ?? ?? ?? ?? 48 89 ?? ?? 49 ?? ?? ?? 4C 89 36 48 89 ?? ?? 48 89 C6 48 89 F1 89 DA 49 89 F8 E8 ?? ?? ?? ?? C6 ?? ?? ?? 48 ?? ?? ?? 5B 5F 5E 41 5E C3",
+        "call_offset": "0x38",
+        "err_msg_offset": "0x20",
+        "rsp_offset": "0x38"
+      }
+    }
+  ]
+}

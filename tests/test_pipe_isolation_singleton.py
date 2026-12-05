@@ -100,6 +100,8 @@ def test_pipe_instance_has_its_own_dll_and_config(manager, monkeypatch):
 
     dll = latest / PIPE_DLL_NAME
     assert dll.is_file(), f"临时目录 {latest.name} 应当有一份 DLL 副本"
+    offsets = json.loads((latest / "offsets.json").read_text(encoding="utf-8"))
+    assert offsets["entries"][0]["pipe"]["recv_rva"] == "1B41AE6"
 
     config = json.loads((latest / PIPE_DLL_CONFIG).read_text(encoding="utf-8"))
     # The new shape nests the per-launch identity under "session"; the flat keys stay for the DLL that
