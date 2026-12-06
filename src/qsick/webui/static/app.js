@@ -1255,4 +1255,22 @@
   }
   reportLocation();
   window.addEventListener("pageshow", reportLocation);
+
+  // 消息缓存里的下载按钮点击时通知启动器：让一颗带下载箭头的球从按钮
+  // 飞到启动器左侧的“下载”。只在该页面触发，不影响设置/日志下载。
+  window.addEventListener("click", function (event) {
+    if (!/^\/messages(?:\/|$)/.test(window.location.pathname)) return;
+    var target = event.target;
+    if (!target || typeof target.closest !== "function") return;
+    var link = target.closest("a[download]");
+    if (!link) return;
+    var rect = link.getBoundingClientRect();
+    try {
+      window.parent.postMessage({
+        type: "qsick:download",
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2
+      }, "*");
+    } catch (_) {}
+  }, true);
 })();
