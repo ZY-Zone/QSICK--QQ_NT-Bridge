@@ -1,4 +1,8 @@
-"""CPU and memory sampling for the dashboard, straight from the Windows APIs.
+"""CPU and memory sampling for the dashboard.
+
+Windows uses kernel32/NT APIs; Linux reads the kernel's ``/proc`` files
+(``/proc/stat``, ``/proc/meminfo`` and ``/proc/<pid>/status``), so the same
+overview charts work on a headless Linux host without adding psutil.
 
 ## Why not psutil
 
@@ -8,8 +12,8 @@ process handles -- and four numbers do not justify a native dependency in an oth
 ## Nothing here raises
 
 A dashboard that blanks out because one syscall failed is worse than one showing a gap, so every entry point
-swallows its errors and returns a neutral value. On a non-Windows box (CI, a dev laptop) the whole module degrades
-to `available() == False` and the UI simply omits the charts.
+swallows its errors and returns a neutral value. A platform without a backend (for example macOS) reports
+`available() == False` and the UI simply omits the charts.
 
 ## What the numbers mean
 
@@ -35,15 +39,16 @@ import ctypes
 import os
 import sys
 import time
+from pathlib import Path
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any
 
-from .runtime_env import IS_WINDOWS
+from .runtime_env import IS_LINUX, IS_WINDOWS
 
 #: The process name QQ NT runs under. Its renderer/GPU children share the name, so the tree has to be walked to
 #: tell a main process from a helper.
-QQ_PROCESS_NAMES = ("QQ.exe", "QQ")
+QQ_PROCESS_NAMES = ("QQ.exe", "QQ", "qq", "linuxqq")
 
 MEM_COMMIT = 0x1000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -55,8 +60,15 @@ INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
 def available() -> bool:
-    """Whether the platform calls this module needs are there."""
-    return IS_WINDOWS
+    """Whether this platform has a metrics backend."""
+    if IS_WINDOWS:
+        return True
+    if IS_LINUX:
+        try:
+            return Path("/proc/stat").is_file() and Path("/proc/meminfo").is_file()
+        except OSError:
+            return False
+    return False
 
 
 # ---------------------------------------------------------------- structures
@@ -152,6 +164,8 @@ def system_times() -> tuple[int, int, int] | None:
     """
     if not available():
         return None
+    if IS_LINUX:
+        return _linux_system_times()
     try:
         idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
         if not ctypes.windll.kernel32.GetSystemTimes(
@@ -188,6 +202,8 @@ def memory_status() -> tuple[int, int]:
     """``(total, available)`` physical bytes, or ``(0, 0)``."""
     if not available():
         return 0, 0
+    if IS_LINUX:
+        return _linux_memory_status()
     try:
         status = MEMORYSTATUSEX()
         status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
@@ -198,6 +214,125 @@ def memory_status() -> tuple[int, int]:
         return 0, 0
 
 
+def _linux_system_times() -> tuple[int, int, int] | None:
+    """``(idle, total, 0)`` from /proc/stat, in clock ticks.
+
+    The third slot is kept for the Windows representation; on Linux the
+    second slot already is the total, so ``cpu_percent`` can use the same
+    subtraction for both platforms.
+    """
+    try:
+        with open("/proc/stat", encoding="utf-8") as handle:
+            line = handle.readline()
+    except OSError:
+        return None
+    fields = line.split()
+    if not fields or fields[0] != "cpu":
+        return None
+    try:
+        values = [int(value) for value in fields[1:]]
+    except ValueError:
+        return None
+    if len(values) < 4:
+        return None
+    idle = values[3] + (values[4] if len(values) > 4 else 0)
+    # user, nice, system, idle, iowait, irq, softirq, steal
+    total = sum(values[:8])
+    if total <= 0:
+        return None
+    return idle, total, 0
+
+
+def _linux_memory_status() -> tuple[int, int]:
+    """``(total, available)`` from /proc/meminfo, in bytes."""
+    values: dict[str, int] = {}
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for line in handle:
+                key, _, rest = line.partition(":")
+                fields = rest.split()
+                if fields:
+                    try:
+                        values[key.strip()] = int(fields[0]) * 1024
+                    except ValueError:
+                        continue
+    except OSError:
+        return 0, 0
+    total = values.get("MemTotal", 0)
+    available = values.get("MemAvailable", 0)
+    if not available:
+        available = (values.get("MemFree", 0) + values.get("Buffers", 0)
+                     + values.get("Cached", 0))
+    return total, available
+
+
+def _linux_processes() -> list[dict[str, Any]]:
+    """Enumerate /proc without psutil.
+
+    ``RssAnon`` is the closest Linux equivalent of the Windows private
+    working set: it excludes shared libraries and Chromium's shared pages.
+    """
+    found: list[dict[str, Any]] = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f"/proc/{pid}/status", encoding="utf-8") as handle:
+                status = handle.read()
+        except OSError:
+            continue
+        name = ""
+        ppid = 0
+        rss_anon = 0
+        rss = 0
+        for line in status.splitlines():
+            key, _, rest = line.partition(":")
+            value = rest.strip()
+            if key == "Name":
+                name = value
+            elif key == "PPid":
+                try:
+                    ppid = int(value)
+                except ValueError:
+                    ppid = 0
+            elif key == "RssAnon":
+                rss_anon = _linux_kib(value)
+            elif key == "VmRSS":
+                rss = _linux_kib(value)
+        if not name:
+            continue
+        found.append({
+            "pid": pid,
+            "ppid": ppid,
+            "name": name,
+            "private": rss_anon or rss,
+            "working_set": rss,
+        })
+    return found
+
+
+def _linux_kib(value: str) -> int:
+    try:
+        return int(value.split()[0]) * 1024
+    except (IndexError, ValueError):
+        return 0
+
+
+def _linux_command_line(pid: int) -> str:
+    try:
+        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return ""
+    if not raw:
+        return ""
+    return " ".join(part.decode("utf-8", "replace") for part in raw.split(b"\0") if part)
+
+
 def _system_processes() -> list[dict[str, Any]]:
     """Every process with its private and total working set, from one `NtQuerySystemInformation` call.
 
@@ -206,6 +341,8 @@ def _system_processes() -> list[dict[str, Any]]:
     """
     if not available():
         return []
+    if IS_LINUX:
+        return _linux_processes()
     query = ctypes.windll.ntdll.NtQuerySystemInformation
     size = 512 * 1024
     buffer = None
@@ -274,6 +411,8 @@ def process_command_line(pid: int) -> str:
     """
     if not available() or not pid:
         return ""
+    if IS_LINUX:
+        return _linux_command_line(int(pid))
     handle = None
     try:
         kernel32 = ctypes.windll.kernel32
