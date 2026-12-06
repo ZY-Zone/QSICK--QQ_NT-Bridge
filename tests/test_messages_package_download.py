@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import io
-import json
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,62 +143,44 @@ def _forward_message(Message, message_id: int):
     })
 
 
-def test_merged_forward_has_a_download_button(webui):
+def test_merged_forward_has_no_download_button(webui):
     webui.put(_forward_message(webui.message, 601))
 
     page = webui.client.get("/messages")
 
-    assert "下载聊天记录" in page.text
-    assert "/messages/media/601/0" in page.text
+    assert "下载聊天记录" not in page.text
+    assert "/messages/media/601/0" not in page.text
     assert "下载整包" not in page.text
 
 
-def test_merged_forward_downloads_as_json(webui):
+def test_merged_forward_media_route_is_not_a_download(webui):
     webui.put(_forward_message(webui.message, 602))
 
-    async def invoke(name, params=None):
-        assert name == "get_forward_msg", name
-        return {"status": "ok", "retcode": 0, "data": {
-            "message": [{"sender": {"uin": 1, "nickname": "a"}, "time": 1,
-                         "content": [{"type": "text", "data": {"text": "inside"}}]}],
-            "messages": [],
-        }}
-
-    webui.runtime.invoke = invoke  # type: ignore[method-assign]
     response = webui.client.get("/messages/media/602/0", follow_redirects=False)
 
-    assert response.status_code in (302, 307), response.text
-    location = response.headers["location"]
-    assert location.startswith("/downloads/")
-    downloaded = webui.client.get(location)
-    assert downloaded.status_code == 200
-    payload = json.loads(downloaded.content)
-    assert payload["message_id"] == 602
-    assert payload["forward"]["message"][0]["content"][0]["data"]["text"] == "inside"
+    # 合并转发不是富媒体；旧链接也不能继续把它导出成 JSON。
+    assert response.status_code == 404
+    assert response.text == "this element has nothing to download"
 
 
-def test_forward_and_media_are_packaged_together(webui, monkeypatch):
-    image = webui.tmp_path / "inside.png"
-    image.write_bytes(b"png")
+def test_forward_is_excluded_from_a_media_package(webui, monkeypatch):
+    first = webui.tmp_path / "first.png"
+    second = webui.tmp_path / "second.png"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
     message = _forward_message(webui.message, 603)
-    message.elements.append(webui.message.from_payload({
-        "message_id": 603,
-        "elements": [{"type": "image", "data": {"path": str(image), "file_name": "inside.png"}}],
-    }).elements[0])
+    message.elements.extend(_message_with_files(webui.message, 603, [first, second]).elements)
     webui.put(message)
 
-    async def invoke(name, params=None):
-        return {"status": "ok", "retcode": 0, "data": {"message": [], "messages": []}}
-
-    webui.runtime.invoke = invoke  # type: ignore[method-assign]
     monkeypatch.setattr("qsick.downloads.find_7z", lambda: None)
 
     page = webui.client.get("/messages")
+    # 两个富媒体仍然可以打成一个整包；转发本身不进入可下载列表。
     assert "下载整包" in page.text
     response = webui.client.get("/messages/package/603", follow_redirects=False)
     assert response.status_code in (302, 307), response.text
     archive = webui.client.get(response.headers["location"])
     with zipfile.ZipFile(io.BytesIO(archive.content)) as bundle:
         names = bundle.namelist()
-        assert any(name.endswith(".json") for name in names), names
-        assert any(name.endswith("inside.png") for name in names), names
+        assert not any(name.endswith(".json") for name in names), names
+        assert len(names) == 2, names

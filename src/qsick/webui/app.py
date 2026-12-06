@@ -1819,9 +1819,9 @@ def create_app(runtime: "Runtime") -> FastAPI:
     #: Element types whose content can be fetched on demand. `face` is QQ's sticker element.
     # `face` is deliberately absent: it is QQ's built-in emoji, with no media behind it, so a button for it
     # could only answer "nothing to download". `mface` is an animated sticker and does carry a file id.
-    # `forward` is a merged chat record; it has no media of its own, but `get_forward_msg` can export
-    # every node, so it is downloadable as one JSON file.
-    _MEDIA_ELEMENT_TYPES = ("image", "file", "video", "mface", "record", "forward")
+    # `forward` is deliberately absent too: a merged record has no media of its own, and showing a
+    # "download chat record" button on a forward card makes an empty card look like downloadable media.
+    _MEDIA_ELEMENT_TYPES = ("image", "file", "video", "mface", "record")
 
     def _downloadable(item: Any, element: Any) -> bool:
         """消息页与整包下载共用的“这个元素能否下载”判断。"""
@@ -1912,12 +1912,8 @@ def create_app(runtime: "Runtime") -> FastAPI:
                 kind = str(getattr(the_element, "type", "") or "")
                 data = getattr(the_element, "data", {}) or {}
                 name = str(data.get("file_name") or data.get("name") or "")
-                if kind == "forward":
-                    label = "下载聊天记录"
-                    title = str(data.get("summary") or name or "合并转发")
-                else:
-                    label = f"下载{'图片' if kind == 'image' else '文件' if kind == 'file' else kind}"
-                    title = name or kind
+                label = f"下载{'图片' if kind == 'image' else '文件' if kind == 'file' else kind}"
+                title = name or kind
                 # The route does the fetching, so nothing has to be resolved while the page renders. A record whose
                 # token cannot be had at this moment therefore still gets a button, and the click reports the real
                 # reason instead of the link having quietly disappeared.
@@ -2611,46 +2607,6 @@ tick(); setInterval(tick, 2000);
         data = getattr(element, "data", {}) or {}
         kind = str(getattr(element, "type", "") or "").lower()
 
-        if kind == "forward":
-            # A merged record has no bytes of its own: resolve its nodes through the same
-            # `get_forward_msg` action the OneBot adapter uses, then hand over a JSON export.
-            # The cache page deliberately does not expand records during render (that is one
-            # native round trip per row); the export happens only when the button is clicked.
-            res_id = str(data.get("res_id") or "").strip()
-            chat_type = "group" if target.is_group else "private"
-            try:
-                answer = await runtime.invoke("get_forward_msg", {
-                    "id": res_id or str(wanted),
-                    "message_id": str(wanted),
-                    "chat_type": chat_type,
-                    "chat_id": int(target.chat_id),
-                    "account": str(getattr(target, "account", "") or ""),
-                })
-            except Exception as exc:  # noqa: BLE001 - report why the record could not be read
-                return PlainTextResponse(f"could not read the merged forward: {exc}", status_code=502)
-            payload = answer.get("data") if isinstance(answer, dict) else None
-            if not isinstance(payload, dict) or not (
-                    isinstance(payload.get("message"), list) or isinstance(payload.get("messages"), list)):
-                message = (answer.get("message") if isinstance(answer, dict) else "") or "no readable nodes returned"
-                return PlainTextResponse(f"could not read the merged forward: {message}", status_code=502)
-            directory = downloads.export_dir(_QSICK_ROOT)
-            name = downloads.safe_name(f"forward-{wanted}.json", fallback=f"forward-{wanted}.json")
-            destination = directory / name
-            try:
-                directory.mkdir(parents=True, exist_ok=True)
-                destination.write_text(json.dumps({
-                    "message_id": wanted,
-                    "chat_type": chat_type,
-                    "chat_id": int(target.chat_id),
-                    "forward": payload,
-                }, ensure_ascii=False, indent=2), encoding="utf-8")
-            except OSError as exc:
-                return PlainTextResponse(f"could not keep the merged forward: {exc}", status_code=500)
-            logmod.get_logger("WebUI.Messages").debug(
-                "exported a merged forward for the cache page",
-                message_id=wanted, name=name, size=destination.stat().st_size)
-            return RedirectResponse(f"/downloads/{quote(name)}")
-
         local = data.get("path") or data.get("local_path")
         if local:
             try:
@@ -2851,10 +2807,7 @@ tick(); setInterval(tick, 2000);
             for index in indices:
                 element = elements[index]
                 data = getattr(element, "data", {}) or {}
-                if str(getattr(element, "type", "") or "").lower() == "forward":
-                    suggested = f"forward-{wanted}.json"
-                else:
-                    suggested = str(data.get("file_name") or data.get("name") or "")
+                suggested = str(data.get("file_name") or data.get("name") or "")
                 response = await message_media(str(wanted), index, request)
                 source: Path | None = None
                 if isinstance(response, FileResponse):

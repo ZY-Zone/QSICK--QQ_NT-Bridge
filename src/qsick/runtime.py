@@ -730,6 +730,16 @@ class Runtime:
                     log.info("pruned the message store at startup", store=label, removed=int(removed or 0))
             except Exception as exc:  # noqa: BLE001 - a full disk must not stop startup
                 log.warn("startup prune failed", store=label, error=f"{type(exc).__name__}: {exc}")
+            cleaner = getattr(store, "prune_placeholders", None)
+            if callable(cleaner):
+                try:
+                    removed = await asyncio.to_thread(cleaner)
+                    if removed:
+                        log.info("removed empty message placeholders at startup",
+                                 store=label, removed=int(removed or 0))
+                except Exception as exc:  # noqa: BLE001
+                    log.warn("startup placeholder cleanup failed", store=label,
+                             error=f"{type(exc).__name__}: {exc}")
 
         await self.transport.start()
         # 先同步传输层已经知道的逐实例状态（headless 场景）。
@@ -2175,6 +2185,14 @@ class Runtime:
     async def _dispatch_event(self, event: PacketEvent) -> None:
         if event.cmd in MESSAGE_CMDS:
             message = Message.from_payload(event.json())
+            # Some login/history edges deliver a message envelope with only id/seq/chat. It has no
+            # content, sender or time; storing it creates the "未知 / 1970" phantom rows. Drop it at
+            # the source so it never reaches a store, plugin or protocol client.
+            if not getattr(message, "elements", None):
+                self.events_dropped += 1
+                log.debug("message event skipped: no elements", message_id=message.message_id,
+                          instance=str(getattr(event, "instance", "") or ""))
+                return
             # Kernel-level inbound restriction, checked before the plugin chain and before storage. A core plugin
             # that restricted an account means "nothing from this account reaches anything" -- the message cache
             # included, which is the same consequence `events.drop` has and therefore the same meaning to expect.
@@ -2492,6 +2510,12 @@ class Runtime:
                     "account": event.get("self_id"),
                 })
             if not copy.message_id:
+                return
+            # A message event with no elements is not a message we can cache. This happened on
+            # login/history edges: an event carried only message_id/seq/chat, and the fallback
+            # below built an empty Message, which then showed up in the cache as "未知 / 1970".
+            if not getattr(copy, "elements", None):
+                log.debug("message cache copy skipped: no elements", message_id=copy.message_id)
                 return
             # Written straight into the cache's own store. It used to be POSTed to the port, which made the
             # record depend on a listener: no listener, no record. The port remains as an ingress for producers

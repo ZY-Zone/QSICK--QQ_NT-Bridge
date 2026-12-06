@@ -147,6 +147,30 @@ class TestFanOutCopy:
                                    "message_id": 0, "message": []})
         assert runtime.cache_store.recent(limit=5) == []
 
+    async def test_a_message_without_elements_is_not_recorded(self, runtime):
+        """登录/历史边界上出现过只有 id/seq/chat 的事件；不能把它落成一条空白消息。"""
+        runtime.config.message_cache.enabled = True
+        await runtime._cache_pipeline({"post_type": "message", "message_type": "group",
+                                   "self_id": ACCOUNT, "user_id": 1, "group_id": GROUP,
+                                   "message_id": 46, "message_seq": 9, "time": 0,
+                                   "message": []})
+        assert runtime.cache_store.recent(limit=5) == []
+
+    async def test_old_empty_placeholders_are_removed(self, runtime):
+        from qsick.protocol.message import Message
+
+        empty = Message.from_payload({
+            "message_id": 47,
+            "seq": 10,
+            "time": 0,
+            "chat": {"type": "group", "id": GROUP},
+            "elements": [],
+        })
+        runtime.cache_store.put(empty)
+        assert runtime.cache_store.get(47) is not None
+        assert runtime.cache_store.prune_placeholders() == 1
+        assert runtime.cache_store.get(47) is None
+
     async def test_the_copy_keeps_fields_the_event_never_carries(self, runtime):
         """缓存要存**内部**元素，不是事件里那份段。
 

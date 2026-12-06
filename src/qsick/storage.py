@@ -293,6 +293,14 @@ class MemoryStore:
             cutoff = int(time.time()) - self.max_days * 86400
             for message_id in [mid for mid, msg in self._messages.items() if msg.time and msg.time < cutoff]:
                 self._messages.pop(message_id, None)
+
+    def prune_placeholders(self) -> int:
+        doomed = [key for key, message in self._messages.items()
+                  if message.time == 0 and not message.elements]
+        for key in doomed:
+            self._messages.pop(key, None)
+        return len(doomed)
+
     def close(self) -> None:
         self._messages.clear()
 
@@ -703,6 +711,21 @@ class SqliteStore:
     def prune(self) -> int:
         with self._lock:
             return self._prune_locked()
+
+    def prune_placeholders(self) -> int:
+        """Delete empty cache placeholders left by incomplete events.
+
+        A message event that carried only message_id/seq/chat used to be
+        backfilled into an all-zero Message (no elements, time 0). Those rows
+        are not messages: they have no content, sender or timestamp. New ones
+        are rejected in `Runtime._cache_pipeline`; this removes the old ones.
+        """
+        with self._lock:
+            cursor = self._db.execute(
+                "DELETE FROM messages WHERE time = 0 AND elements = '[]'"
+            )
+            self._db.commit()
+            return max(0, cursor.rowcount or 0)
 
     def set_media_path(self, message_id: int, element_id: str, path: str) -> bool:
         with self._lock:
