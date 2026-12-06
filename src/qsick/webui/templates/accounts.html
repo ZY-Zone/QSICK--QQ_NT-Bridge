@@ -185,6 +185,18 @@
       });
       actions.appendChild(startOne);
 
+      // Login QR: the pipe side writes qrcode.txt/login-boot.json in its own
+      // session directory. A small popup polls that file, so the button works
+      // for both the Windows injected bridge and the Linux host.
+      var qrBtn = document.createElement("button");
+      qrBtn.type = "button";
+      qrBtn.textContent = "登录二维码";
+      qrBtn.addEventListener("click", function () {
+        window.open("/sessions/" + encodeURIComponent(item.tmp_id) + "/qr",
+                    "qsick-qr-" + item.tmp_id, "width=380,height=480");
+      });
+      actions.appendChild(qrBtn);
+
       // Close: kill the process, keep the directory. The port and DLL copy survive, so starting it again
       // returns the same session rather than a new one.
       var closeBtn = document.createElement("button");

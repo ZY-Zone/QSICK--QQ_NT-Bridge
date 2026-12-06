@@ -16,13 +16,27 @@ const { createNoticeExtractor } = require("./headless_notices.cjs");
 
 const configPath = process.argv[process.argv.indexOf("--config") + 1];
 const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+// The native offset table has one inithook pair per QQ build. The manager puts
+// the prepared client version in linux-host.json; hand-made hosts still work
+// because the package.json version is the fallback below.
+if (!process.env.QSICK_QQ_VERSION) {
+  let tableVersion = config.version ? String(config.version) : "";
+  if (!tableVersion && config.appDir) {
+    try {
+      tableVersion = String(JSON.parse(fs.readFileSync(path.join(config.appDir, "package.json"), "utf8")).version || "");
+    } catch (_) {}
+  }
+  if (tableVersion) process.env.QSICK_QQ_VERSION = tableVersion;
+}
 // appDir is the layer that actually holds wrapper.node. For a full client that
 // is runtime/versions/<ver>/resources/app; for the older flattened layout it is
 // the runtime root. Falling back keeps hand-made runtimes and pipe instances
 // (which ship a flattened template) working unchanged.
 const runtime = config.appDir || config.runtime;
 const dataDir = path.join(config.dataDir, "qq");
+const stateDir = config.stateDir || config.dataDir;
 fs.mkdirSync(dataDir, { recursive: true });
+fs.mkdirSync(stateDir, { recursive: true });
 process.chdir(runtime);
 
 const status = {
@@ -37,7 +51,82 @@ const status = {
   updated_at: Math.floor(Date.now() / 1000)
 };
 
+const wsClients = new Set();
+let wsHeartbeat = null;
+
+function wsFrame(value) {
+  const payload = Buffer.from(JSON.stringify(codec.toJsonSafe(value)));
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([0x81, payload.length]);
+  } else if (payload.length <= 0xFFFF) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81; header[1] = 126; header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81; header[1] = 127;
+    header.writeUInt32BE(0, 2); header.writeUInt32BE(payload.length, 6);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+let lastStateKey = "";
+
+function stateSignature() {
+  return JSON.stringify([
+    String(status.uin || ""),
+    String(status.nickname || ""),
+    status.phase === "ready" || status.phase === "initializing" || status.phase === "logged_in"
+  ]);
+}
+
+function broadcastState(extra, force) {
+  if (!wsClients.size) return;
+  const patch = extra || {};
+  // Match the injected side: send `state` only when the login facts change.
+  // `heartbeat` is a liveness frame and is always sent on its own cadence.
+  if (patch.type !== "heartbeat") {
+    const key = stateSignature();
+    if (!force && key === lastStateKey) return;
+    lastStateKey = key;
+  }
+  const frame = wsFrame(Object.assign({
+    type: "state",
+    sessionid: String(config.id || ""),
+    uin: String(status.uin || ""),
+    nickname: String(status.nickname || ""),
+    answered: status.phase === "ready" || status.phase === "initializing" || status.phase === "logged_in"
+  }, patch));
+  for (const socket of wsClients) {
+    if (socket.destroyed || socket.writable === false) { wsClients.delete(socket); continue; }
+    try { socket.write(frame); } catch (_) { wsClients.delete(socket); }
+  }
+}
+
+function appendPipeEvent(kind, payload) {
+  if (!config.eventsPath) return;
+  let line;
+  if (kind === "message" || kind === "message_sent") {
+    line = { type: kind, uin: String((payload && payload.account) || activeUin || ""), protocol: payload };
+  } else if (kind === "notice") {
+    const body = Object.assign({}, payload);
+    const cmd = String(body.cmd || "");
+    const uin = String(body.self_id || body.user_id || activeUin || "");
+    delete body.cmd;
+    line = { type: "notice", uin: uin, cmd: cmd, payload: body };
+  } else {
+    return;
+  }
+  try {
+    fs.mkdirSync(path.dirname(config.eventsPath), { recursive: true });
+    fs.appendFileSync(config.eventsPath, JSON.stringify(codec.toJsonSafe(line)) + "\n", "utf8");
+  } catch (error) {
+    debug("pipe event append failed: " + String(error && error.message ? error.message : error));
+  }
+}
+
 function postCore(kind, payload) {
+  appendPipeEvent(kind, payload);
   if (!config.corePort) return;
   fetch("http://127.0.0.1:" + config.corePort + "/api/headless/event", {
     method: "POST",
@@ -259,7 +348,33 @@ function debug(message) {
 
 function publish(patch) {
   Object.assign(status, patch, { updated_at: Math.floor(Date.now() / 1000) });
-  fs.writeFileSync(path.join(config.dataDir, "status.json"), JSON.stringify(status));
+  fs.writeFileSync(path.join(stateDir, "status.json"), JSON.stringify(status));
+  if (config.pipeMode) {
+    try {
+      if (status.qr) fs.writeFileSync(path.join(stateDir, "qrcode.txt"), String(status.qr));
+      const stage = {
+        waiting_qrcode: "waiting_qrcode",
+        scanned: "scanned",
+        qrcode_failed: "qrcode_failed",
+        login_failed: "login_failed",
+        initializing: "login_succeed",
+        ready: "session_ready",
+        logged_in: "logged_in",
+        error: "session_failed",
+        kicked: "kicked"
+      }[status.phase] || "";
+      fs.writeFileSync(path.join(stateDir, "login-boot.json"), JSON.stringify({
+        stage: stage,
+        uin: String(status.uin || ""),
+        sessionId: activeSession ? "nt_1" : "",
+        sessionErr: status.phase === "error" ? String(status.error || "") : "",
+        err: String(status.error || "")
+      }));
+    } catch (error) {
+      debug("pipe state file write failed: " + String(error && error.message ? error.message : error));
+    }
+  }
+  broadcastState();
 }
 
 function fail(error) {
@@ -467,8 +582,27 @@ function resolveGlobalPath(wrapper) {
   return globalDir;
 }
 
+function startPacketObserver() {
+  if (process.env.QSICK_PACKET_OBSERVER === "0") return;
+  const rva = String(config.packetRva || "").trim();
+  if (!rva) {
+    debug("packet observer disabled: no packet RVA in config");
+    return;
+  }
+  try {
+    const addon = require(path.join(runtime, "packet_observer.node"));
+    const state = config.stateDir || config.dataDir || ".";
+    const eventPath = path.join(state, "packet-events.jsonl");
+    const ok = addon.startPacketObserver(rva, eventPath);
+    debug("packet observer rva=" + rva + " started=" + ok + " path=" + eventPath);
+  } catch (error) {
+    debug("packet observer unavailable: " + (error && error.message ? error.message : error));
+  }
+}
+
 function loadWrapper() {
   wrapper = require(path.join(runtime, "wrapper.node"));
+  startPacketObserver();
   savedLogin = savedLoginInfo();
   try {
     startupSession = wrapper.NodeIQQNTStartupSessionWrapper.create();
@@ -615,9 +749,14 @@ const quickLogin = createQuickLogin({
 });
 
 function authorized(request) {
-  const expected = Buffer.from("Bearer " + String(config.bridgeToken || ""));
-  const actual = Buffer.from(String(request.headers.authorization || ""));
-  return Boolean(config.bridgeToken) && actual.length === expected.length && crypto.timingSafeEqual(expected, actual);
+  const token = String(config.bridgeToken || config.wsToken || "");
+  if (!token) return true;
+  const supplied = String(request.headers["x-qsick-token"] || "");
+  const bearer = String(request.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  const actual = supplied || bearer;
+  const expectedBuffer = Buffer.from(token);
+  const actualBuffer = Buffer.from(actual);
+  return actualBuffer.length === expectedBuffer.length && crypto.timingSafeEqual(expectedBuffer, actualBuffer);
 }
 function reply(response, statusCode, body) {
   response.writeHead(statusCode, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -627,6 +766,15 @@ function reply(response, statusCode, body) {
 const server = http.createServer(async (request, response) => {
   if (request.url !== "/health" && !authorized(request)) {
     reply(response, 401, { ok: false, code: "UNAUTHORIZED", error: "bridge authorization required" }); return;
+  }
+  if (request.url === "/health") {
+    reply(response, 200, { status: "ok", transport: "pipe", phase: status.phase, pid: process.pid });
+    return;
+  }
+  if (request.url === "/quit" && request.method === "POST") {
+    reply(response, 200, { ok: true });
+    shutdown("quit requested");
+    return;
   }
   if (request.url === "/capabilities" && request.method === "GET") {
     reply(response, 200, { ok: true, data: actions.capabilities() }); return;
@@ -670,14 +818,55 @@ const server = http.createServer(async (request, response) => {
     response.end(JSON.stringify(status));
     return;
   }
-  if (request.url === "/health") {
-    response.writeHead(200, { "Content-Type": "text/plain" });
-    response.end("ok");
-    return;
-  }
   response.writeHead(404);
   response.end("not found");
 });
+
+server.on("upgrade", function (request, socket) {
+  if (String(request.url || "").split("?")[0] !== "/qsick") {
+    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  if (!authorized(request)) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  const key = String(request.headers["sec-websocket-key"] || "");
+  if (!key) { socket.destroy(); return; }
+  const accept = crypto.createHash("sha1")
+    .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+  socket.write("HTTP/1.1 101 Switching Protocols\r\n" +
+    "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
+    "Sec-WebSocket-Accept: " + accept + "\r\n\r\n");
+  wsClients.add(socket);
+  socket.on("close", function () { wsClients.delete(socket); });
+  socket.on("error", function () { wsClients.delete(socket); });
+  broadcastState({}, true);
+  if (!wsHeartbeat) {
+    wsHeartbeat = setInterval(function () {
+      broadcastState({ type: "heartbeat" });
+    }, 30000);
+    if (wsHeartbeat.unref) wsHeartbeat.unref();
+  }
+});
+
+function shutdown(reason) {
+  let flushMs = 0;
+  for (const socket of wsClients) {
+    try {
+      const frame = wsFrame({ type: "closing", sessionid: config.id, reason: reason });
+      socket.write(frame, function () { try { socket.end(); } catch (_) {} });
+      flushMs = 400;
+    } catch (_) {}
+  }
+  wsClients.clear();
+  publish({ phase: "stopped", error: String(reason || "") });
+  try { server.close(); } catch (_) {}
+  setTimeout(function () { process.exit(0); }, flushMs || 100);
+}
 
 try {
   loadWrapper();
@@ -701,13 +890,13 @@ try {
 
 process.on("SIGTERM", () => {
   try { if (login && listenerId !== undefined) login.removeKernelLoginListener(listenerId); } catch (_) {}
-  sender.close();
+  try { sender.close(); } catch (_) {}
   try { if (nativeMessageService && nativeMessageListenerId !== undefined) nativeMessageService.removeKernelMsgListener(nativeMessageListenerId); } catch (_) {}
-  postCore("login", { logged_in: false, online: false, uin: activeUin, nickname: "" });
-  try { server.close(); } catch (_) {}
-  publish({ phase: "stopped" });
-  process.exit(0);
+  shutdown("SIGTERM");
 });
+// Electron/Qt can surface a closed WebSocket as SIGPIPE. Losing a state client
+// must never take the QQ process (and the account) down with it.
+process.on("SIGPIPE", function () { debug("ignored SIGPIPE"); });
 process.on("SIGINT", () => process.emit("SIGTERM"));
 process.on("uncaughtException", fail);
 process.on("unhandledRejection", fail);

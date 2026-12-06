@@ -507,6 +507,10 @@ function createActionDispatcher(options = {}) {
     'oidb.call': 12000,
     'private.file.download_url': 12000,
     'group.notices': 12000,
+    // These wait for a RichMedia completion and have a list-feed fallback,
+    // so the outer deadline must leave room for the fallback to finish.
+    'group.file.info': 15000,
+    'group.file.search': 15000,
   };
   const uidByUin = new Map();
   let cachedSession;
@@ -957,6 +961,36 @@ function createActionDispatcher(options = {}) {
     };
     entry.raw = item;
     return entry;
+  }
+
+  // Some RichMedia calls accept the request but never emit their completion
+  // event on Linux no-UI clients. The same data is available through the file
+  // list feed, which is reliable, so info/search degrade to filtering it.
+  function withTimeout(promise, milliseconds, message) {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error(message), { code: 'TIMEOUT' })), milliseconds);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  async function listGroupFiles(groupId, folderId = '/', count = 200) {
+    const live = session();
+    const rm = service(live, 'RichMedia', ['getGroupFileList']);
+    const msg = service(live, 'Msg', ['addKernelMsgListener', 'removeKernelMsgListener']);
+    const response = await richMediaEvent(rm, msg, 'getGroupFileList',
+      [groupId, { folderId, startIndex: 0, fileCount: count }],
+      'onGroupFileInfoUpdate',
+      (payload) => (object(payload) && payload.isEnd === true ? payload : undefined));
+    const code = Number(response.retCode);
+    if (code !== 0) fail('UPSTREAM', `Group file listing failed: retCode=${code} ${response.retMsg || ''}`.trim());
+    return {
+      files: (Array.isArray(response.item) ? response.item : [])
+        .map(item => normalizeFileEntry(item, groupId)).filter(Boolean),
+      all_file_count: response.allFileCount === undefined ? 0 : Number(response.allFileCount),
+    };
   }
   // Group member lists, cached per group.
   //
@@ -3213,7 +3247,18 @@ function createActionDispatcher(options = {}) {
       const fileId = text(p.file_id);
       if (!fileId) invalid('file_id is required');
       const rm = service(s, 'RichMedia', REQUIREMENTS[op].slice(1));
-      const response = resultCode(await rm.getGroupFileInfo(groupId, fileId));
+      let response;
+      try {
+        response = resultCode(await withTimeout(Promise.resolve(rm.getGroupFileInfo(groupId, fileId)),
+          5000, 'group.file.info timed out'));
+      } catch (error) {
+        // Linux no-UI clients can leave this RichMedia completion hanging. The
+        // list feed returns the same fileInfo object and completes reliably.
+        const listing = await listGroupFiles(groupId);
+        const found = listing.files.find(item => item.file_id === fileId);
+        if (!found) throw error;
+        return { group_id: Number(groupId), file_id: fileId, info: found.raw, fallback: true };
+      }
       // The info payload nests the entry; keep both so a caller can see the whole thing.
       return { group_id: Number(groupId), file_id: fileId, info: response };
     }
@@ -4005,10 +4050,19 @@ function createActionDispatcher(options = {}) {
       const rm = service(s, 'RichMedia', REQUIREMENTS[op].slice(1));
       const msg = service(s, 'Msg', ['addKernelMsgListener', 'removeKernelMsgListener']);
       // Search reports through the same file-list event, so it reuses the same wait.
-      const response = await richMediaEvent(rm, msg, 'searchGroupFile',
-        [groupId, { keyword, startIndex: 0, fileCount: p.file_count === undefined ? 50 : Number(p.file_count) }],
-        'onGroupFileInfoUpdate',
-        (payload) => (object(payload) && payload.isEnd === true ? payload : undefined));
+      let response;
+      try {
+        response = await withTimeout(richMediaEvent(rm, msg, 'searchGroupFile',
+          [groupId, { keyword, startIndex: 0, fileCount: p.file_count === undefined ? 50 : Number(p.file_count) }],
+          'onGroupFileInfoUpdate',
+          (payload) => (object(payload) && payload.isEnd === true ? payload : undefined)),
+        5000, 'group.file.search timed out');
+      } catch (error) {
+        const listing = await listGroupFiles(groupId);
+        const needle = keyword.toLocaleLowerCase();
+        const files = listing.files.filter(item => item.file_name.toLocaleLowerCase().includes(needle));
+        return { group_id: Number(groupId), keyword, files, all_file_count: files.length, fallback: true };
+      }
       const code = Number(response.retCode);
       if (code !== 0) fail('UPSTREAM', `Group file search failed: retCode=${code} ${response.retMsg || ''}`.trim());
       const items = Array.isArray(response.item) ? response.item : [];

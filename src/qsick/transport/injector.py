@@ -20,10 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import log as logmod
+from ..runtime_env import IS_WINDOWS
 
 log = logmod.get_logger("Transport.Injector")
-
-IS_WINDOWS = os.name == "nt"
 
 # Thread suspension constants live at module scope because suspend_process/resume_process are
 # defined outside the `if IS_WINDOWS` block that holds the rest of the Win32 constants -- those

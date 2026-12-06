@@ -31,6 +31,68 @@
         "err_msg_offset": "0x20",
         "rsp_offset": "0x38"
       }
+    },
+    {
+      "version": "3.2.32-52194",
+      "arch": "x64",
+      "platform": "linux",
+      "send": "6C45D20",
+      "recv": "393DE00",
+      "verified": false,
+      "note": "Linux QQNT 3.2.32-52194 x64; converter/completion RVAs derived from the shipped wrapper.node, not the mismatched NapCat x64 table",
+      "linux": {
+        "send": "6C45D20",
+        "recv": "393DE00",
+        "verified": false,
+        "source": "wrapper.node reverse (NAPI converter + async completion)"
+      },
+      "packet": {
+        "verified": false,
+        "send": "C7DBF80",
+        "recv": "C7DFA20",
+        "prologue": "55 41 57 41 56 41 55 41 54 53 48 81 EC C8 00 00 00 89 D3 48 83 3E 00",
+        "note": "Original table value is doubled; the observer uses recv/2"
+      },
+      "inithook": {
+        "verified": false,
+        "send": "6C45D20",
+        "recv": "393DE00",
+        "pattern": "linux-native",
+        "call_offset": "0x0",
+        "err_msg_offset": "0x20",
+        "rsp_offset": "0x38"
+      }
+    },
+    {
+      "version": "3.2.34-53644",
+      "arch": "x64",
+      "platform": "linux",
+      "send": "6E5AB20",
+      "recv": "3A12CD0",
+      "verified": false,
+      "note": "Linux QQNT 3.2.34-53644 x64; converter/completion RVAs derived from /opt/QQ wrapper.node",
+      "linux": {
+        "send": "6E5AB20",
+        "recv": "3A12CD0",
+        "verified": false,
+        "source": "wrapper.node reverse (NAPI converter + async completion)"
+      },
+      "packet": {
+        "verified": false,
+        "send": "CBF25A0",
+        "recv": "CBF60E0",
+        "prologue": "55 41 57 41 56 41 55 41 54 53 48 81 EC C8 00 00 00 89 D3 48 83 3E 00",
+        "note": "Original table value is doubled; the observer uses recv/2"
+      },
+      "inithook": {
+        "verified": false,
+        "send": "6E5AB20",
+        "recv": "3A12CD0",
+        "pattern": "linux-native",
+        "call_offset": "0x0",
+        "err_msg_offset": "0x20",
+        "rsp_offset": "0x38"
+      }
     }
   ]
 }

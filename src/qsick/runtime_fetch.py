@@ -23,14 +23,155 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from . import log as logmod
+from . import parallel_download
+from .runtime_env import IS_LINUX
+
+#: Prepared Linux QQ client root (contains ``qq`` and ``resources/app``).
+LINUX_CLIENT_ENV = "QSICK_LINUX_QQ_ROOT"
+LINUX_DEB_URL = (
+    "https://github.com/SICKCC754/LinuxQQnt/releases/download/M1/"
+    "linuxqq_3.2.34-53644_amd64_repacked.deb"
+)
+LINUX_DEB_NAME = "linuxqq_3.2.34-53644_amd64_repacked.deb"
+LINUX_DEB_SHA256 = "5d5e383b74e8ad348a9dedafc482cc8c3d41f993626e613ba186452662787a19"
+LINUX_PROXY = "v4"
+OFFSETS_NAME = "offsets.json"
+
+
+def linux_client_root(runtime: Path | None = None) -> Path | None:
+    """Find a prepared Linux client tree, if one exists.
+
+    The pinned archive is a deb; ``prepare_linux_qq.py`` (or the automatic
+    download path) leaves the extracted ``/opt/QQ`` tree at this location.
+    """
+    candidates: list[Path] = []
+    env = os.environ.get(LINUX_CLIENT_ENV, "").strip()
+    if env:
+        candidates.append(Path(env))
+    if runtime is not None:
+        candidates.append(Path(runtime))
+        candidates.append(Path(runtime).parent / "LinuxQQ")
+    candidates.append(Path(__file__).resolve().parents[2] / "headlessClient" / "LinuxQQ")
+    for candidate in candidates:
+        try:
+            if (candidate / "qq").is_file() and (
+                    candidate / "resources" / "app" / "wrapper.node").is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+LINUX_HOST_MODULES = (
+    "headless_host.js",
+    "headless_codec.cjs",
+    "headless_actions.cjs",
+    "headless_sender.cjs",
+    "headless_login.cjs",
+    "headless_media.cjs",
+    "headless_notices.cjs",
+    "headless_oidb.cjs",
+    "headless_groupfile.cjs",
+    "headless_privatefile.cjs",
+    "pipe_notice_bridge.cjs",
+    "inithook.node",
+    "packet_observer.node",
+)
+
+
+def _prepare_linux_tree(extracted: Path, destination: Path) -> None:
+    """Copy one squashfs-root and install the QSICK host modules into it."""
+    if destination.exists():
+        shutil.rmtree(destination)
+    shutil.copytree(extracted, destination, symlinks=True)
+    app = destination / "resources" / "app"
+    package_path = app / "package.json"
+    package = json.loads(package_path.read_text(encoding="utf-8"))
+    package["main"] = "./headless_host.js"
+    package_path.write_text(json.dumps(package, ensure_ascii=False, indent=2), encoding="utf-8")
+    for name in LINUX_HOST_MODULES:
+        source = Path(__file__).with_name(name)
+        if source.is_file():
+            shutil.copy2(source, app / name)
+    offsets = Path(__file__).resolve().parents[2] / "native" / "qsick-payload" / OFFSETS_NAME
+    if offsets.is_file():
+        shutil.copy2(offsets, app / OFFSETS_NAME)
+        shutil.copy2(offsets, destination / OFFSETS_NAME)
+    (destination / "linux-client.json").write_text(json.dumps({
+        "version": str(package.get("version") or ""),
+        "appid": str((package.get("appid") or {}).get("linux") or ""),
+        "entry": "headless_host.js",
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _extract_deb(archive: Path, work: Path) -> Path:
+    """Extract a Debian package and return its /opt/QQ root."""
+    dpkg_deb = shutil.which("dpkg-deb")
+    if dpkg_deb:
+        result = subprocess.run([dpkg_deb, "-x", str(archive), str(work)],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode != 0:
+            raise RuntimeDownloadError(f"deb 解包失败：{result.stdout[-2000:]}")
+    else:
+        ar = shutil.which("ar")
+        if not ar:
+            raise RuntimeDownloadError("需要 dpkg-deb 或 ar 才能解包 Linux QQ deb")
+        result = subprocess.run([ar, "x", str(archive)], cwd=str(work),
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode != 0:
+            raise RuntimeDownloadError(f"ar 解包失败：{result.stdout[-2000:]}")
+        data = next(iter(sorted(work.glob("data.tar*"))), None)
+        if data is None:
+            raise RuntimeDownloadError("deb 中没有 data.tar")
+        with tarfile.open(data) as tar:
+            # The package contains the absolute /usr/bin/qq -> /opt/QQ/qq
+            # symlink, which the default tar filter rejects. The archive is the
+            # pinned asset downloaded above, not an arbitrary user file.
+            tar.extractall(work, filter="fully_trusted")
+    for candidate in (work / "opt" / "QQ", work / "opt" / "qq"):
+        if (candidate / "qq").is_file() and (candidate / "resources" / "app" / "wrapper.node").is_file():
+            return candidate
+    raise RuntimeDownloadError("deb 解包后没有 /opt/QQ/qq 和 resources/app/wrapper.node")
+
+
+def _download_linux_runtime(runtime: Path) -> Path:
+    """Fetch QSICK's pinned 3.2.34 deb through v4 gh-proxy, six threads."""
+    destination = Path(runtime).parent / "LinuxQQ"
+    archive = Path(runtime).parent / LINUX_DEB_NAME
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if archive.is_file():
+        digest = hashlib.sha256()
+        with archive.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest().lower() != LINUX_DEB_SHA256.lower():
+            archive.unlink(missing_ok=True)
+    if not archive.is_file():
+        _say(f"Linux QQNT 缺失，六线程下载：{LINUX_DEB_NAME}")
+        parallel_download.download(
+            LINUX_DEB_URL, archive, threads=6, proxy=LINUX_PROXY,
+            expected_sha256=LINUX_DEB_SHA256,
+            report=lambda n: _progress_sink and _progress_sink(f"  已下载 {n // (1024 * 1024)} MB"),
+        )
+    _say(f"解包 Linux QQNT：{archive.name}")
+    with tempfile.TemporaryDirectory(prefix="qsick-linux-deb-", dir=str(archive.parent)) as folder:
+        work = Path(folder)
+        extracted = _extract_deb(archive, work)
+        _prepare_linux_tree(extracted, destination)
+    if linux_client_root(runtime) is None:
+        raise RuntimeDownloadError("Linux QQNT 解包后仍不完整")
+    return destination
+
 
 DEFAULT_BASE_URL = "http://49.235.134.245/qq_got/QQNT-9.9.33-52230"
 
@@ -47,7 +188,10 @@ GITHUB_INSTALLER_URL = (
     "qq-packages-20260813-1d08f1d4/QQ_9.9.33_260813_x64_01.exe"
 )
 
-#: 可选：给 GitHub 下载套一层 gh-proxy。为空表示直连（默认）。
+#: Preferred Windows installer mirror. An explicit QSICK_GITHUB_PROXY still wins.
+DEFAULT_GITHUB_PROXY = "https://v4.gh-proxy.org/"
+
+#: 默认 v4 gh-proxy；QSICK_GITHUB_PROXY 可覆盖为其它前缀。
 #:
 #: 直连是默认值，理由写在 `qqnt_get.download_installer`：镜像会把安装包经第三方转发一次。
 #: 但国内链路上直连经常握手就超时，所以留一个**显式**开关：QSICK 启动器在国内默认走
@@ -57,10 +201,8 @@ GITHUB_PROXY_ENV = "QSICK_GITHUB_PROXY"
 
 
 def github_proxy() -> str:
-    """返回配置的 gh-proxy 前缀（带结尾 `/`），没配置时为空串。"""
-    prefix = os.environ.get(GITHUB_PROXY_ENV, "").strip()
-    if not prefix:
-        return ""
+    """返回配置的 gh-proxy 前缀（带结尾 `/`），默认使用 v4 代理。"""
+    prefix = os.environ.get(GITHUB_PROXY_ENV, "").strip() or DEFAULT_GITHUB_PROXY
     return prefix if prefix.endswith("/") else prefix + "/"
 
 
@@ -155,6 +297,8 @@ def runtime_ready(runtime: Path) -> bool:
     判断依据是 ``app_dir`` 里那三个文件，而不是 ``runtime`` 根目录——完整客户端
     布局下根目录没有 wrapper.node。
     """
+    if IS_LINUX:
+        return linux_client_root(runtime) is not None
     app = app_dir(runtime)
     return all((app / name).is_file() for name in REQUIRED)
 
@@ -179,7 +323,7 @@ def _descriptor(base: str) -> dict:
     return payload
 
 
-def _download(url: str, target: Path, expected_size: int | None, expected_sha: str | None) -> None:
+def _download_legacy(url: str, target: Path, expected_size: int | None, expected_sha: str | None) -> None:
     """下载到 ``.part`` 并校验；支持用 Range 续传。"""
     part = target.with_suffix(target.suffix + ".part")
     position = part.stat().st_size if part.is_file() else 0
@@ -245,9 +389,29 @@ def _download(url: str, target: Path, expected_size: int | None, expected_sha: s
     part.replace(target)
 
 
+def _download(url: str, target: Path, expected_size: int | None, expected_sha: str | None) -> None:
+    """Six-thread download with a resumable single-stream fallback."""
+    def progress(n: int) -> None:
+        total = expected_size or 0
+        suffix = f"/{total // (1024 * 1024)} MB" if total else ""
+        if _progress_sink is not None:
+            try:
+                _progress_sink(f"  已下载 {n // (1024 * 1024)} MB{suffix}")
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        parallel_download.download(
+            url, target, threads=6,
+            expected_size=expected_size, expected_sha256=expected_sha,
+            report=progress,
+        )
+    except parallel_download.DownloadError as exc:
+        raise RuntimeDownloadError(f"下载失败：{exc}") from exc
+
+
 #: 解包合并时要保留的顶层条目：这些是实例数据/元数据，不是客户端文件。
-PRESERVE_ON_EXTRACT = {
-    "instance.json", "config.json", "data", "owndata", "dll",
+PRESERVE_ON_EXTRACT = {    "instance.json", "config.json", "data", "owndata", "dll",
     "launch.bat", "host.log", ".trash",
 }
 
@@ -496,6 +660,21 @@ def ensure_runtime(runtime: Path, base_url: str | None = None, config=None,
     默认关闭，是刻意的：测试和内部调用不该因为一次下载就弹出窗口，需要窗口的调用方显式要。
     """
     runtime = Path(runtime)
+    if IS_LINUX:
+        prepared = linux_client_root(runtime)
+        if prepared is not None:
+            return False
+        if not _enabled(config):
+            _log().info("已关闭 runtime 自动下载，跳过")
+            return False
+        try:
+            _download_linux_runtime(runtime)
+            _log().info("Linux runtime 就绪", runtime=str(runtime))
+            return True
+        except Exception as exc:  # noqa: BLE001 - startup must give a readable reason
+            raise RuntimeDownloadError(
+                "Linux QQNT 下载或解包失败；也可以运行 tools/prepare_linux_qq.py "
+                f"或设置 {LINUX_CLIENT_ENV}。原因：{type(exc).__name__}: {exc}") from exc
     if runtime_ready(runtime):
         return False
     if not _enabled(config):

@@ -23,8 +23,9 @@ This module is Windows-only and degrades to a no-op elsewhere.
 from __future__ import annotations
 
 import ctypes
-import os
 from ctypes import wintypes
+
+from .runtime_env import IS_WINDOWS
 
 # -- constants ---------------------------------------------------------------
 
@@ -34,8 +35,6 @@ JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
 
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_TERMINATE = 0x0001
-
-IS_WINDOWS = os.name == "nt"
 
 
 class IO_COUNTERS(ctypes.Structure):

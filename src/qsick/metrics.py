@@ -39,6 +39,8 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any
 
+from .runtime_env import IS_WINDOWS
+
 #: The process name QQ NT runs under. Its renderer/GPU children share the name, so the tree has to be walked to
 #: tell a main process from a helper.
 QQ_PROCESS_NAMES = ("QQ.exe", "QQ")
@@ -54,7 +56,7 @@ INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 def available() -> bool:
     """Whether the platform calls this module needs are there."""
-    return sys.platform == "win32"
+    return IS_WINDOWS
 
 
 # ---------------------------------------------------------------- structures

@@ -39,6 +39,8 @@ GITHUB_URL = (
     "https://github.com/Rodert/qq-versions/releases/download/"
     "qq-packages-20260813-1d08f1d4/QQ_9.9.33_260813_x64_01.exe"
 )
+#: Windows installer preferred mirror; QSICK_GITHUB_PROXY overrides it.
+DEFAULT_GITHUB_PROXY = "https://v4.gh-proxy.org/"
 # 连 GitHub 最多等这么久（秒）。
 #
 # 5 秒够一次 DNS 解析加 TLS 握手，不够把一个卡死的连接拖成"程序没反应"。超时即判定这条路走不通，
@@ -100,6 +102,16 @@ def _download_one(url: str, dest: str, expect: int | None, timeout: float = 60) 
     ``timeout`` 是 urllib 的套接字超时：连接建立和数据读取都受它约束，所以传 5 秒时，一路卡住的
     连接会在 5 秒后抛出来，而不是让整个启动挂在这里。
     """
+    # Shared downloader: six Range connections. Import lazily so the standalone
+    # script keeps working when src/ is absent, and fall back to the old single
+    # stream on any setup/network failure.
+    try:
+        _runtime_fetch()
+        from qsick import parallel_download  # noqa: PLC0415
+        parallel_download.download(url, Path(dest), threads=6, expected_size=expect)
+        return
+    except Exception:  # noqa: BLE001 - old path remains the safety net
+        pass
     have = os.path.getsize(dest) if os.path.exists(dest) else 0
     if expect and have > expect:
         os.remove(dest)
@@ -141,8 +153,8 @@ def download_installer(dest: str, expect_size: int | None = None,
                        timeout: float = GITHUB_TIMEOUT) -> str:
     """下载官方安装包。
 
-    默认直连 GitHub，只有这一个地址，不经过任何镜像或代理。这里曾经挂着一串 gh-proxy
-    镜像（ghfast.top、gh-proxy.com……），按顺序在失败时逐个换；去掉它们是因为：
+    默认经 v4 gh-proxy 下载；``QSICK_GITHUB_PROXY``（例如 ``https://proxy.example/``）
+    可覆盖代理前缀。安装包本身仍有 sha256 校验。
 
     * 镜像会把安装包经第三方转发一次。安装包本身有 sha256 校验，篡改能被发现，但"把 300 MB
       的软件分发给谁的服务器"这件事本身不该顺手做掉；
@@ -153,7 +165,7 @@ def download_installer(dest: str, expect_size: int | None = None,
     ``QSICK_GITHUB_PROXY``（例如 ``gh-proxy.com`` 这个前缀）会把地址整体套到代理后面。
     调用方明确要求时才走代理；sha256 校验不因此改变，镜像换掉内容仍然会被发现。
     """
-    prefix = (os.environ.get("QSICK_GITHUB_PROXY", "") or "").strip()
+    prefix = (os.environ.get("QSICK_GITHUB_PROXY", "") or "").strip() or DEFAULT_GITHUB_PROXY
     if prefix and not prefix.endswith("/"):
         prefix += "/"
     url = prefix + GITHUB_URL

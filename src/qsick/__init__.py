@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
-__all__ = ["__version__"]
+from .runtime_env import PLATFORM
+
+__all__ = ["__version__", "PLATFORM"]
 
 __version__ = "1.0"

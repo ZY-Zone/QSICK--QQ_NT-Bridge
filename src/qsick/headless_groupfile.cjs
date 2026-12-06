@@ -264,8 +264,10 @@ function loadHookOffset(fs, path) {
       const table = JSON.parse(fs.readFileSync(file, 'utf8'));
       const entries = Array.isArray(table.entries) ? table.entries : [];
       const wanted = process.env.QSICK_QQ_VERSION || '';
+      const wantedPlatform = process.platform === 'linux' ? 'linux' : 'windows';
       const entry = entries.find((item) => item
         && (item.arch || 'x64') === 'x64'
+        && ((item.platform || 'windows') === wantedPlatform)
         && item.inithook
         && (!wanted || item.version === wanted));
       if (!entry || !entry.inithook) continue;

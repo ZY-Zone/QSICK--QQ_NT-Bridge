@@ -56,3 +56,30 @@ async def test_headless_management_endpoints_are_gone(runtime: Runtime):
         assert (await web.post("/api/accounts/C0/auto-relogin", json={"enabled": True})).status_code == 404
         assert (await web.post("/api/accounts/C0/start")).status_code == 404
         assert (await web.delete("/api/accounts/C0")).status_code == 404
+
+
+async def test_pipe_session_qr_button_and_page(runtime: Runtime, tmp_path):
+    from qsick import headless
+
+    directory = headless.session_dll_dir(runtime.config.headless_root) / "abcd"
+    directory.mkdir(parents=True)
+    (directory / headless.PIPE_DLL_CONFIG).write_text(
+        '{"session": {"tmp_id": "abcd", "port": 7540}, "port": 7540}',
+        encoding="utf-8",
+    )
+    (directory / "qrcode.txt").write_text("data:image/png;base64,AAAA", encoding="utf-8")
+    (directory / "login-boot.json").write_text(
+        '{"stage": "waiting_qrcode", "uin": ""}', encoding="utf-8")
+
+    async with _client(runtime) as web:
+        page = await web.get("/accounts")
+        data = await web.get("/api/sessions/abcd/qrcode")
+        qr_page = await web.get("/sessions/abcd/qr")
+
+    assert "登录二维码" in page.text
+    assert "/sessions/" in page.text
+    assert data.status_code == 200
+    assert data.json()["qr"].endswith("AAAA")
+    assert qr_page.status_code == 200
+    assert '"/api/sessions/"' in qr_page.text
+    assert "/qrcode" in qr_page.text

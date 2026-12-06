@@ -106,6 +106,10 @@ native/qsick-payload/NATIVE-NOTICE.md
 native/qsick-payload/BUILD.txt
 native/qsick-payload/offsets.json
 native/**/build/
+!native/linux-inithook/inithook.cc
+!native/linux-inithook/build.sh
+!native/linux-packet/packet_observer.cc
+!native/linux-packet/build.sh
 
 # --- the DLLs themselves stay tracked
 !native/**/*.dll

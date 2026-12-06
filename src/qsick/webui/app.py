@@ -1867,6 +1867,76 @@ def create_app(runtime: "Runtime") -> FastAPI:
                     and int(item["port"]) != int(item["nowport"]))
         return JSONResponse({"ok": True, "sessions": sessions})
 
+    @app.get("/api/sessions/{tmp_id}/qrcode")
+    async def session_qrcode(tmp_id: str, request: Request) -> JSONResponse:
+        """Return the login QR written by either the Windows pipe or Linux host."""
+        denied = guard(request)
+        if denied:
+            return denied
+        from .. import headless as headless_mod
+
+        base = headless_mod.session_dll_dir(runtime.config.headless_root).resolve()
+        directory = (base / tmp_id).resolve()
+        if directory.parent != base or not directory.is_dir():
+            return JSONResponse({"ok": False, "error": "session not found"}, status_code=404)
+        qr = ""
+        try:
+            qr = (directory / "qrcode.txt").read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+        boot = {}
+        try:
+            boot = json.loads((directory / "login-boot.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            boot = {}
+        return JSONResponse({
+            "ok": True,
+            "qr": qr,
+            "stage": str(boot.get("stage") or ""),
+            "uin": str(boot.get("uin") or ""),
+            "error": str(boot.get("err") or boot.get("sessionErr") or ""),
+        })
+
+    @app.get("/sessions/{tmp_id}/qr", response_class=HTMLResponse)
+    async def session_qr_page(tmp_id: str, request: Request) -> HTMLResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        from .. import headless as headless_mod
+
+        base = headless_mod.session_dll_dir(runtime.config.headless_root).resolve()
+        directory = (base / tmp_id).resolve()
+        if directory.parent != base or not directory.is_dir():
+            return HTMLResponse("<p>session not found</p>", status_code=404)
+        page = """<!doctype html><html><head><meta charset="utf-8">
+<title>QQ 登录二维码 · %(id)s</title>
+<style>body{font-family:system-ui,sans-serif;background:#111827;color:#e5e7eb;
+display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0}
+#qr{width:280px;height:280px;background:#fff;border-radius:12px;padding:8px}
+#msg{margin-top:14px;font-size:13px;color:#9ca3af;text-align:center;white-space:pre-wrap}</style>
+</head><body>
+<h2>QQ 扫码登录</h2>
+<img id="qr" alt="等待二维码">
+<div id="msg">等待二维码…</div>
+<script>
+const id = %(id_js)s;
+let last = "";
+async function tick() {
+  try {
+    const r = await fetch("/api/sessions/" + encodeURIComponent(id) + "/qrcode", {cache:"no-store"});
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+    if (d.qr && d.qr !== last) { last = d.qr; document.getElementById("qr").src = d.qr; }
+    document.getElementById("msg").textContent = d.error || (
+      d.uin ? "已登录：" + d.uin : (d.stage === "scanned" ? "已扫码，等待确认…" : "请使用手机 QQ 扫码"));
+  } catch (e) {
+    document.getElementById("msg").textContent = "等待 session… " + e.message;
+  }
+}
+tick(); setInterval(tick, 2000);
+</script></body></html>""" % {"id": tmp_id, "id_js": json.dumps(tmp_id)}
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/sessions")
     async def sessions_start(request: Request) -> JSONResponse:
         """Start one more pipe session.
@@ -2129,9 +2199,14 @@ def create_app(runtime: "Runtime") -> FastAPI:
         graceful = False
         announced = False
         try:
-            token = str((config or {}).get("ws_token") or "")
-            if port:
-                graceful = await asyncio.to_thread(session_link.request_shutdown, port, token, 5.0)
+            # Linux host configs name the same token `bridgeToken`/`token`;
+          # pipe configs use `ws_token`. Reading only the latter made the
+          # graceful /quit request unauthenticated on Linux.
+          token = str((config or {}).get("ws_token")
+                      or (config or {}).get("bridgeToken")
+                      or (config or {}).get("token") or "")
+          if port:
+              graceful = await asyncio.to_thread(session_link.request_shutdown, port, token, 5.0)
         except Exception as exc:  # noqa: BLE001 - fall through to the kill
             log.debug("graceful shutdown request failed", error=str(exc))
 

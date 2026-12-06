@@ -27,8 +27,42 @@ from typing import Any, Callable
 from . import log as logmod
 from .config import DEFAULT_WEBUI_PORT
 from .job_guard import JobGuard
+from .runtime_env import IS_LINUX, IS_WINDOWS, PLATFORM
 
 log = logmod.get_logger("Headless")
+
+
+def _ignore_sigpipe() -> None:
+    """Make QQ and its children immune to a closed stdout/WebSocket write."""
+    try:
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+def _linux_packet_rva(app_dir: Path, version: str) -> str:
+    """Return the observer RVA for one prepared Linux client.
+
+    NapCat's packet table stores these values doubled; MoeHoo halves them
+    before resolving them against wrapper.node, and our observer does the same
+    in reverse here so the native side receives the real RVA.
+    """
+    fallback = {"3.2.32-52194": "63EFD10", "3.2.34-53644": "65FB070"}
+    try:
+        table = json.loads((app_dir / "offsets.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return fallback.get(version, "")
+    for entry in table.get("entries") or []:
+        if not isinstance(entry, dict) or entry.get("version") != version:
+            continue
+        packet = entry.get("packet") or {}
+        raw = str(packet.get("recv") or "").strip()
+        if raw:
+            try:
+                return format(int(raw, 16) // 2, "X")
+            except ValueError:
+                return fallback.get(version, "")
+    return fallback.get(version, "")
 
 ROOT_NAME = "headlessClient"
 
@@ -103,7 +137,7 @@ def _pid_running(pid: int) -> bool:
     """
     if pid <= 0:
         return False
-    if os.name == "nt":
+    if IS_WINDOWS:
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             result = subprocess.run(
@@ -603,7 +637,11 @@ def probe_session_health(port: int, timeout: float = 1.5) -> dict[str, Any]:
         return {"running": False, "detail": "没有端口"}
     url = f"http://127.0.0.1:{int(port)}/health"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        # Loopback probes must bypass HTTP(S)_PROXY: a desktop proxy configured
+        # for Internet access cannot reach 127.0.0.1 and would report a healthy
+        # Linux host as stopped.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=timeout) as response:
             body = response.read().decode("utf-8", "replace")
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
@@ -836,19 +874,37 @@ def pids_on_port(port: int) -> list[int]:
     """
     if not port:
         return []
+    if IS_WINDOWS:
+        try:
+            result = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, timeout=5,
+                                    check=False,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+            return []
+        pids: list[int] = []
+        for line in (result.stdout or "").splitlines():
+            if f":{port} " in line and "LISTENING" in line.upper():
+                match = re.search(r"(\d+)\s*$", line)
+                if match:
+                    pids.append(int(match.group(1)))
+        return pids
+
+    # Linux has no netstat -ano / LISTENING column. `ss` is part of iproute2
+    # and is present on the supported Arch/Debian images; lsof is a fallback.
     try:
-        result = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, timeout=5,
-                                check=False,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+        result = subprocess.run(["ss", "-ltnp", f"sport = :{port}"],
+                                capture_output=True, text=True, timeout=5, check=False)
+        pids = [int(value) for value in re.findall(r"pid=(\d+)", result.stdout or "")]
+        if pids:
+            return sorted(set(pids))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    try:
+        result = subprocess.run(["lsof", "-tiTCP:" + str(port), "-sTCP:LISTEN"],
+                                capture_output=True, text=True, timeout=5, check=False)
+        return sorted({int(line) for line in (result.stdout or "").splitlines() if line.strip().isdigit()})
+    except (OSError, subprocess.SubprocessError, ValueError):
         return []
-    pids: list[int] = []
-    for line in (result.stdout or "").splitlines():
-        if f":{port} " in line and "LISTENING" in line.upper():
-            match = re.search(r"(\d+)\s*$", line)
-            if match:
-                pids.append(int(match.group(1)))
-    return pids
 
 
 def kill_pid(pid: int) -> None:
@@ -859,7 +915,7 @@ def kill_pid(pid: int) -> None:
     """
     if pid <= 0:
         return
-    if os.name == "nt":
+    if IS_WINDOWS:
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
@@ -869,7 +925,14 @@ def kill_pid(pid: int) -> None:
         )
         return
     try:
-        os.kill(pid, signal.SIGTERM)
+        # start_linux_session uses start_new_session=True, so the host is the
+        # process-group leader and QQ's helper processes inherit that group.
+        # Killing only the leader would leave Chromium/QQ children behind.
+        pgid = os.getpgid(pid)
+        if pgid == pid:
+            os.killpg(pgid, signal.SIGTERM)
+        else:
+            os.kill(pid, signal.SIGTERM)
     except OSError:
         pass
 
@@ -1027,6 +1090,30 @@ def native_offsets() -> Path | None:
     return None
 
 
+#: Prepared Linux QQ AppImage root (the directory containing `qq` and `resources/app`).
+LINUX_QQ_ROOT = "LinuxQQ"
+
+
+def linux_qq_root() -> Path | None:
+    """Return the prepared Linux client root, if one is present.
+
+    ``QSICK_LINUX_QQ_ROOT`` is the explicit override. The default lives beside
+    the Windows pipe client so one checkout can carry both platforms without
+    mixing their binaries.
+    """
+    env = os.environ.get("QSICK_LINUX_QQ_ROOT", "").strip()
+    candidates = [Path(env)] if env else []
+    candidates.append(REPO_ROOT / "headlessClient" / LINUX_QQ_ROOT)
+    for candidate in candidates:
+        try:
+            if (candidate / "qq").is_file() and (
+                    candidate / "resources" / "app" / "headless_host.js").is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
 
 def inithook_module() -> Path | None:
     """返回该原生插件；文件不存在就返回 None（群文件下载会报 NO_BUFFER，其他功能不受影响）。"""
@@ -1071,7 +1158,7 @@ def _inject_into(pid: int, payload: Path) -> int | None:
     global _last_injection
     from .transport import inject as injector
 
-    if os.name != "nt":
+    if not IS_WINDOWS:
         return None
 
     handle = None
@@ -1332,7 +1419,7 @@ def _grant_instance_data_access(data_root: Path) -> bool:
     只在**创建实例**时调用，不在每次启动时调用：授权是配置行为，不该藏在启动
     路径里。失败不抛异常，返回 False 让调用方决定要不要提示用户。
     """
-    if os.name != "nt":
+    if not IS_WINDOWS:
         return True
     try:
         data_root.mkdir(parents=True, exist_ok=True)
@@ -1667,6 +1754,12 @@ class HeadlessManager:
         from .job_guard import release_all
 
         release_all()
+        xvfb = getattr(self, "_linux_xvfb", None)
+        if xvfb is not None and xvfb.poll() is None:
+            try:
+                xvfb.terminate()
+            except OSError:
+                pass
 
     def ensure(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -1852,6 +1945,141 @@ class HeadlessManager:
             return None
         return self.create(name="本机 QQ", kind="pipe")
 
+    def start_linux_session(self, port: int = 0, core_port: int = DEFAULT_WEBUI_PORT,
+                            tmp_id: str = "") -> dict[str, Any]:
+        """Launch one no-UI Linux QQ host.
+
+        This is the Linux equivalent of a pipe session: the HTTP action server,
+        `/qsick` WebSocket and per-session `events.jsonl` are the same contract
+        the Windows injected bridge exposes. The QQ binary is started with its
+        package main already redirected to `headless_host.js`; no BrowserWindow
+        is created.
+        """
+        from . import runtime_fetch
+        root = runtime_fetch.linux_client_root(self.runtime)
+        if root is None:
+            runtime_fetch.ensure_runtime(self.runtime)
+            root = runtime_fetch.linux_client_root(self.runtime)
+        if root is None:
+            raise RuntimeError(
+                "Linux QQ client is not prepared. Set QSICK_LINUX_QQ_ROOT to the "
+                "extracted package root, or prepare headlessClient/LinuxQQ.")
+        chosen = int(port or 0)
+        if chosen <= 0:
+            chosen = allocate_pipe_port(self._reserved_ports())
+        tmp_id = str(tmp_id or "").strip() or new_session_tmp_id()
+        directory = self.session_dll_dir() / tmp_id
+        directory.mkdir(parents=True, exist_ok=True)
+        state_dir = directory
+        events_path = directory / "events.jsonl"
+        for name in ("status.json", "login-boot.json", "qrcode.txt", "events.jsonl",
+                     "packet-events.jsonl"):
+            try:
+                (directory / name).unlink()
+            except OSError:
+                pass
+
+        token = secrets.token_urlsafe(24)
+        app_dir = root / "resources" / "app"
+        version = "3.2.32-52194"
+        appid = "537376650"
+        try:
+            package = json.loads((app_dir / "package.json").read_text(encoding="utf-8"))
+            version = str(package.get("version") or version)
+            appid = str((package.get("appid") or {}).get("linux") or appid)
+        except (OSError, ValueError):
+            pass
+        config = {
+            "id": tmp_id,
+            "kind": "linux",
+            "port": chosen,
+            "nowport": chosen,
+            "token": token,
+            "appDir": str(app_dir.resolve()),
+            "dataDir": str(state_dir.resolve()),
+            "stateDir": str(state_dir.resolve()),
+            "eventsPath": str(events_path.resolve()),
+            "pipeMode": True,
+            "version": version,
+            "appid": appid,
+            "qua": f"V1_LNX_{version.replace('-', '_')}_GW_B",
+            "packetRva": _linux_packet_rva(app_dir, version),
+            "platformType": 5,
+            "bridgeToken": token,
+            "parentPid": os.getpid(),
+            "corePort": int(core_port),
+        }
+        (directory / PIPE_DLL_CONFIG).write_text(json.dumps({
+            "session": {"tmp_id": tmp_id, "port": chosen, "nowport": chosen},
+            "port": chosen,
+            "ws_token": token,
+            "kind": "linux",
+            "QSenabled": True,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        config_path = directory / "linux-host.json"
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        offsets = native_offsets()
+        if offsets is not None:
+            try:
+                shutil.copy2(offsets, directory / OFFSETS_FILE)
+            except OSError:
+                pass
+
+        display = os.environ.get("DISPLAY", "")
+        if not display:
+            # A virtual display is still required by Electron even though this
+            # host never creates a window. Start it once per manager process.
+            display = ":98"
+            if not getattr(self, "_linux_xvfb", None) or self._linux_xvfb.poll() is not None:
+                xvfb = shutil.which("Xvfb")
+                if not xvfb:
+                    raise RuntimeError("Xvfb is required to run Linux QQ without a physical display")
+                self._linux_xvfb = subprocess.Popen(
+                    [xvfb, display, "-screen", "0", "1280x800x24"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                time.sleep(1.0)
+        env = dict(os.environ)
+        env["DISPLAY"] = display
+        # QQ's launcher reads $HOME/.config/QQ/versions/config.json before it
+        # reads resources/app/package.json. On a host that previously ran an
+        # older build that file pins the old version and the client is then
+        # rejected by QQ's version gate. Give each Linux session its own HOME
+        # so the prepared build, not a stale global file, decides the version.
+        session_home = state_dir / "home"
+        session_home.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(session_home)
+        env["XDG_CONFIG_HOME"] = str(session_home / ".config")
+        exe = root / "qq"
+        log_path = directory / "linux-host.log"
+        log_handle = log_path.open("ab")
+        process = subprocess.Popen(
+            [str(exe), "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+             f"--user-data-dir={state_dir / 'electron'}", "--config", str(config_path)],
+            cwd=str(app_dir), env=env, stdout=log_handle, stderr=subprocess.STDOUT,
+            start_new_session=True,
+            preexec_fn=_ignore_sigpipe if not IS_WINDOWS else None,
+        )
+        log_handle.close()
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError(
+                    f"Linux QQ exited during startup (code {process.returncode}); see {log_path}")
+            health = probe_session_health(chosen, timeout=1.0)
+            if health.get("running"):
+                result = {"id": tmp_id, "port": chosen, "nowport": chosen,
+                          "running": True, "kind": "linux", "pid": process.pid}
+                result["sessions"] = read_session_dirs(self.root)
+                return result
+            time.sleep(0.5)
+        try:
+            process.terminate()
+        except OSError:
+            pass
+        raise RuntimeError(f"Linux QQ did not bind port {chosen}; see {log_path}")
+
     def start_session(self, port: int = 0, core_port: int = DEFAULT_WEBUI_PORT,
                       tmp_id: str = "") -> dict[str, Any]:
         """Launch one session from the shared client.
@@ -1872,6 +2100,8 @@ class HeadlessManager:
         next launch and two sessions would claim the same number.
         """
         chosen = int(port or 0)
+        if IS_LINUX:
+            return self.start_linux_session(port=chosen, core_port=core_port, tmp_id=tmp_id)
         if chosen <= 0:
             chosen = allocate_pipe_port(self._reserved_ports())
         self.ensure_pipe_client()
@@ -2145,6 +2375,24 @@ class HeadlessManager:
         """
         runtime = self.runtime
         from . import runtime_fetch
+        if IS_LINUX:
+            root = runtime_fetch.linux_client_root(runtime)
+            if root is None:
+                runtime_fetch.ensure_runtime(runtime)
+                root = runtime_fetch.linux_client_root(runtime)
+            if root is None:
+                raise RuntimeError(
+                    "Linux QQ 客户端尚未准备：请运行 tools/prepare_linux_qq.py，"
+                    "或设置 QSICK_LINUX_QQ_ROOT。")
+            app = root / "resources" / "app"
+            try:
+                package = json.loads((app / "package.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise RuntimeError(f"无法读取 Linux QQ 的 package.json：{app}") from exc
+            version = str(package.get("version") or "")
+            appid = str((package.get("appid") or {}).get("linux") or "")
+            qua = f"V1_LNX_{version.replace('-', '_')}_GW_B" if version else ""
+            return app, version, appid, qua
         if not runtime_fetch.runtime_ready(runtime):
             raise RuntimeError(
                 "headless 实例需要 QQ 客户端，但客户端目录不可用：\n"
@@ -2244,7 +2492,7 @@ class HeadlessManager:
         }
         (instance.path / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
         creation = 0
-        if os.name == "nt":
+        if IS_WINDOWS:
             # CREATE_NO_WINDOW keeps the headless host invisible without detaching it
             # from the console in a way that can disturb the parent process group.
             creation = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
@@ -2648,7 +2896,7 @@ class HeadlessManager:
     def _pid_alive(self, pid: int) -> bool:
         if not pid:
             return False
-        if os.name == "nt":
+        if IS_WINDOWS:
             import ctypes
 
             handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))

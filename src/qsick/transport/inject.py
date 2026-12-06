@@ -32,10 +32,9 @@ from pathlib import Path
 from typing import Callable
 
 from .. import log as logmod
+from ..runtime_env import IS_WINDOWS
 
 log = logmod.get_logger("Transport.Inject")
-
-IS_WINDOWS = os.name == "nt"
 
 CREATE_SUSPENDED = 0x00000004
 CREATE_NEW_PROCESS_GROUP = 0x00000200

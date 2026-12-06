@@ -19,6 +19,7 @@ from typing import Any, AsyncIterator
 
 from .. import log as logmod
 from ..config import TransportConfig
+from ..runtime_env import IS_WINDOWS
 from . import injector, payload, session
 from .base import LoginState, PacketEvent, SendResult, Transport, TransportError
 from .framing import Frame, FrameDecoder, Op, ProtocolError
@@ -66,7 +67,7 @@ class PipeTransport(Transport):
     # --------------------------------------------------------------- lifecycle
 
     async def start(self) -> None:
-        if os.name != "nt":
+        if not IS_WINDOWS:
             raise TransportError("the pipe transport requires Windows")
         self._loop = asyncio.get_running_loop()
         pid = _configured_pid() or _discover_pid()

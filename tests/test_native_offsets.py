@@ -25,6 +25,19 @@ def test_one_table_contains_payload_pipe_and_inithook_offsets():
     assert inithook["pattern"]
     assert inithook["call_offset"]
 
+    linux = next(item for item in entries if item.get("platform") == "linux")
+    assert linux["version"] == "3.2.32-52194"
+    assert linux["linux"]["send"] == "6C45D20"
+    assert linux["linux"]["recv"] == "393DE00"
+    assert linux["inithook"]["send"] == "6C45D20"
+    assert linux["inithook"]["recv"] == "393DE00"
+
+    current = next(item for item in entries if item.get("version") == "3.2.34-53644")
+    assert current["linux"]["send"] == "6E5AB20"
+    assert current["linux"]["recv"] == "3A12CD0"
+    assert current["inithook"]["send"] == "6E5AB20"
+    assert current["inithook"]["recv"] == "3A12CD0"
+
 
 def test_session_offsets_are_copied_next_to_pipe_dll():
     from qsick import headless

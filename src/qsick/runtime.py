@@ -14,6 +14,7 @@ import uvicorn
 from . import __version__, metrics as metricsmod, quotes as quotesmod, log as logmod
 from . import network_profiles as netprofiles
 from .config import RuntimeConfig, load_config
+from .runtime_env import PLATFORM
 from .instances import InstanceContext, InstanceHub
 from .onebot import actions as action_mod
 from .onebot.cache import TTLCache
@@ -684,6 +685,10 @@ class Runtime:
     # ---------------------------------------------------------------- lifecycle
 
     async def start(self, *, serve: bool = True) -> None:
+        # First startup fact: the platform read synchronously at package import.
+        # Every later branch (QQNT acquisition, sessions, fetch windows) must use
+        # this instead of re-deriving the host OS.
+        log.info("runtime environment", platform=PLATFORM)
         # Clear the session port overrides before anything starts.
         #
         # The operator wants that file to be scratch space for the current run: pins from a previous

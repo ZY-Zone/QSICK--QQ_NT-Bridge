@@ -29,12 +29,13 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from ..runtime_env import IS_WINDOWS
 
 #: How long a session stays valid without use. Renewed on every authenticated request.
 SESSION_SECONDS = 30 * 60
@@ -161,7 +162,7 @@ class AuthStore:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            if os.name != "nt":
+            if not IS_WINDOWS:
                 # Windows ACLs are a different mechanism; chmod there is a no-op that raises on some builds.
                 self.path.chmod(0o600)
         except OSError:

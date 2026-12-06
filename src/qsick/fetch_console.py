@@ -28,6 +28,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .runtime_env import IS_WINDOWS
+
 #: Set to `1` to keep the download silent and in-process.
 #:
 #: `获取QQnt.bat` sets this: it already runs inside a console whose whole purpose is to show this
@@ -52,7 +54,7 @@ def is_worker() -> bool:
 
 def console_available() -> bool:
     """Whether a console window can be created at all on this host."""
-    if sys.platform != "win32":
+    if not IS_WINDOWS:
         return False
     try:
         import ctypes
@@ -146,7 +148,7 @@ def attach_output(title: str = WINDOW_TITLE) -> bool:
 
     Returns True only if output now reaches the console.
     """
-    if sys.platform != "win32":
+    if not IS_WINDOWS:
         return False
     try:
         import ctypes
@@ -201,7 +203,7 @@ def worker_command(runtime: Path, base_url: str = "") -> list[str] | None:
 
 def spawn(runtime: Path, base_url: str = "") -> subprocess.Popen | None:
     """Start the worker in its own console window. Returns None if it could not be started."""
-    if disabled() or is_worker() or sys.platform != "win32":
+    if disabled() or is_worker() or not IS_WINDOWS:
         return None
     command = worker_command(runtime, base_url)
     if not command:
