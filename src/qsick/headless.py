@@ -1968,7 +1968,7 @@ class HeadlessManager:
         if chosen <= 0:
             chosen = allocate_pipe_port(self._reserved_ports())
         tmp_id = str(tmp_id or "").strip() or new_session_tmp_id()
-        directory = self.session_dll_dir() / tmp_id
+        directory = (self.session_dll_dir() / tmp_id).resolve()
         directory.mkdir(parents=True, exist_ok=True)
         state_dir = directory
         events_path = directory / "events.jsonl"
@@ -1980,7 +1980,7 @@ class HeadlessManager:
                 pass
 
         token = secrets.token_urlsafe(24)
-        app_dir = root / "resources" / "app"
+        app_dir = (root / "resources" / "app").resolve()
         version = "3.2.32-52194"
         appid = "537376650"
         try:
@@ -2051,7 +2051,7 @@ class HeadlessManager:
         session_home.mkdir(parents=True, exist_ok=True)
         env["HOME"] = str(session_home)
         env["XDG_CONFIG_HOME"] = str(session_home / ".config")
-        exe = root / "qq"
+        exe = (root / "qq").resolve()
         log_path = directory / "linux-host.log"
         log_handle = log_path.open("ab")
         process = subprocess.Popen(

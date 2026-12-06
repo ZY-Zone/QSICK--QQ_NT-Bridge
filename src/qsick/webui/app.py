@@ -2138,10 +2138,10 @@ tick(); setInterval(tick, 2000);
             if isinstance(result, dict) and result.get("id"):
                 runtime.resume_session_polling(str(result.get("id")))
             return JSONResponse({"ok": True, "session": result})
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
             return JSONResponse(
-                {"ok": False, "error": "还没有 Pipe 客户端。先在账户管理里创建一个 pipe 实例。"},
-                status_code=404)
+                {"ok": False, "error": f"启动 session 失败：找不到客户端文件：{exc}"},
+                status_code=500)
         except Exception as exc:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
