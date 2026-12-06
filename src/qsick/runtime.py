@@ -2435,6 +2435,14 @@ class Runtime:
             log.debug("duplicate notice skipped", notice_type=event.get("notice_type"),
                       key=key)
             return
+        log.debug("event push",
+                  post_type=str(event.get("post_type") or ""),
+                  message_type=str(event.get("message_type") or ""),
+                  notice_type=str(event.get("notice_type") or ""),
+                  self_id=event.get("self_id") or self.self_id,
+                  message_id=event.get("message_id") or "",
+                  target_id=event.get("target_id") or event.get("group_id") or "",
+                  instance=str(event.get("instance") or ""))
         await self._cache_pipeline(event, message)
         # The `#QS` responder runs as its own task, after the cache copy and before the fan-out only
         # in ordering terms -- it does not hold either up. A reply that fails, or a send that blocks
@@ -2510,6 +2518,8 @@ class Runtime:
                     state = next((item for item in self._logins.values()
                                   if str(item.uin) == account), None)
                     online = bool(state is not None and state.logged_in)
+                    log.debug("heartbeat packet", account=account, self_id=self.self_id,
+                              online=online, interval=15000)
                     await self._publish(
                         {
                             "post_type": "meta_event",
@@ -2617,6 +2627,7 @@ class Runtime:
 
     def _record_action(self, action: str, started: float, *, ok: bool) -> None:
         elapsed = (time.perf_counter() - started) * 1000.0
+        log.debug("action executed", action=action, ok=bool(ok), elapsed_ms=round(elapsed, 2))
         stat = self._action_stats.setdefault(action, {"calls": 0.0, "errors": 0.0, "total_ms": 0.0, "last_ms": 0.0})
         stat["calls"] += 1
         stat["total_ms"] += elapsed

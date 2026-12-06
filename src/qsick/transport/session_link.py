@@ -286,12 +286,19 @@ class SessionLink:
             self.state.stage = ""
             self.state.ready = self.state.answered and bool(self.state.uin)
             self.state.detail = ""
+            log.debug("state packet", session=self.name, port=self.port,
+                      uin=self.state.uin, answered=self.state.answered,
+                      ready=self.state.ready, nickname=self.state.nickname)
         elif kind == "heartbeat":
             self.state.heartbeats += 1
             self.state.detail = ""
+            log.debug("heartbeat packet", session=self.name, port=self.port,
+                      count=self.state.heartbeats, uin=self.state.uin)
         elif kind == "closing":
             self.state.closing = True
             self.state.detail = f"会话关闭：{payload.get('reason') or ''}".strip("：")
+            log.debug("closing packet", session=self.name, port=self.port,
+                      reason=str(payload.get("reason") or ""))
         else:
             return
         self._changed()
