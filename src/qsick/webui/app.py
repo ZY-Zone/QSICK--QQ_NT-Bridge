@@ -1909,16 +1909,31 @@ def create_app(runtime: "Runtime") -> FastAPI:
         if directory.parent != base or not directory.is_dir():
             return HTMLResponse("<p>session not found</p>", status_code=404)
         page = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <title>QQ 登录二维码 · %(id)s</title>
-<style>body{font-family:system-ui,sans-serif;background:#111827;color:#e5e7eb;
+<style>html{color-scheme:light}body{font-family:system-ui,sans-serif;background:#fff;color:#0f172a;
 display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0}
-#qr{width:280px;height:280px;background:#fff;border-radius:12px;padding:8px}
-#msg{margin-top:14px;font-size:13px;color:#9ca3af;text-align:center;white-space:pre-wrap}</style>
+#qr{width:280px;height:280px;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:8px}
+#msg{margin-top:14px;font-size:13px;color:#64748b;text-align:center;white-space:pre-wrap}
+html[data-theme="dark"] body{background:#111827;color:#e5e7eb}
+html[data-theme="dark"] #msg{color:#9ca3af}
+html[data-theme="dark"] #qr{border-color:#334155}
+@media (prefers-color-scheme: dark){
+  html:not([data-theme="light"]) body{background:#111827;color:#e5e7eb}
+  html:not([data-theme="light"]) #msg{color:#9ca3af}
+  html:not([data-theme="light"]) #qr{border-color:#334155}
+}</style>
 </head><body>
 <h2>QQ 扫码登录</h2>
 <img id="qr" alt="等待二维码">
 <div id="msg">等待二维码…</div>
 <script>
+try {
+  var parentTheme = window.parent.document.documentElement.dataset.theme;
+  if (parentTheme === "light" || parentTheme === "dark") {
+    document.documentElement.dataset.theme = parentTheme;
+  }
+} catch (_) {}
 const id = %(id_js)s;
 let last = "";
 async function tick() {

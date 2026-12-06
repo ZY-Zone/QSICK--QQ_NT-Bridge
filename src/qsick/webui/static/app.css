@@ -981,19 +981,33 @@ body.qr-window.embedded .qr-window-card { padding: 12px; }
   display: grid; place-items: center; padding: 24px;
   background: rgba(15, 23, 42, 0.42);
 }
+.qr-modal[hidden] { display: none; }
 .qr-dialog {
   width: 440px; max-width: 100%; height: min(620px, 86vh);
   display: flex; flex-direction: column; overflow: hidden;
-  background: var(--panel); border-radius: 12px;
-  border: 1px solid var(--line);
+  background: #fff; color: #0f172a; border-radius: 12px;
+  border: 1px solid #e2e8f0;
   box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+}
+:root[data-theme="dark"] .qr-dialog {
+  background: #111827; color: #e5e7eb; border-color: #334155;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .qr-dialog {
+    background: #111827; color: #e5e7eb; border-color: #334155;
+  }
 }
 .qr-dialog-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line);
   font-size: 12.5px;
 }
-.qr-dialog iframe { flex: 1; width: 100%; border: 0; background: var(--panel-solid); }
+.qr-dialog-actions { display: flex; align-items: center; gap: 6px; }
+.qr-dialog iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+:root[data-theme="dark"] .qr-dialog iframe { background: #111827; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .qr-dialog iframe { background: #111827; }
+}
 
 /* network configuration */
 .net-form { display: flex; flex-direction: column; gap: 14px; }

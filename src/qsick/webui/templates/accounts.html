@@ -45,6 +45,21 @@
   </div>
 </section>
 
+<!-- QR 在页面内用小窗口展示；不要再用 window.open：Manager 的 WebView2
+     会把弹窗交给外部浏览器，登录二维码就跑出 Manager 了。 -->
+<div class="qr-modal" id="qr-modal" hidden>
+  <div class="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="qr-title">
+    <div class="qr-dialog-head">
+      <strong id="qr-title">QQ 登录二维码</strong>
+      <div class="qr-dialog-actions">
+        <button type="button" class="ghost sm" id="qr-refresh">刷新</button>
+        <button type="button" class="ghost sm" id="qr-close">关闭</button>
+      </div>
+    </div>
+    <iframe id="qr-frame" title="QQ 登录二维码"></iframe>
+  </div>
+</div>
+
 <script>
   (function () {
     async function call(url, options) {
@@ -69,7 +84,49 @@
     // exists, so a killed session comes back stopped and the renderer drops it. That keeps the rule on
     // the server, where it can also be used by anything else.
 
-    var sessionBox = document.getElementById("pipe-session-list");
+    var qrCurrentId = "";
+
+    function openQR(tmpId) {
+      var modal = document.getElementById("qr-modal");
+      var frame = document.getElementById("qr-frame");
+      var title = document.getElementById("qr-title");
+      if (!modal || !frame) return;
+      qrCurrentId = tmpId;
+      if (title) title.textContent = "QQ 登录二维码 · " + tmpId;
+      frame.src = "/sessions/" + encodeURIComponent(tmpId) + "/qr";
+      modal.hidden = false;
+    }
+
+    function refreshQR() {
+      var frame = document.getElementById("qr-frame");
+      if (!qrCurrentId || !frame) return;
+      frame.src = "/sessions/" + encodeURIComponent(qrCurrentId) + "/qr?refresh=" + Date.now();
+    }
+
+    function closeQR() {
+      var modal = document.getElementById("qr-modal");
+      var frame = document.getElementById("qr-frame");
+      if (!modal) return;
+      modal.hidden = true;
+      if (frame) frame.src = "about:blank";
+    }
+
+    (function initQRDialog() {
+      var modal = document.getElementById("qr-modal");
+      var close = document.getElementById("qr-close");
+      var refresh = document.getElementById("qr-refresh");
+      if (!modal) return;
+      if (close) close.addEventListener("click", closeQR);
+      if (refresh) refresh.addEventListener("click", refreshQR);
+      modal.addEventListener("click", function (event) {
+        if (event.target === modal) closeQR();
+      });
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && !modal.hidden) closeQR();
+      });
+    })();
+
+      var sessionBox = document.getElementById("pipe-session-list");
 
     function sessionRow(item) {
       var row = document.createElement("div");
@@ -185,15 +242,15 @@
       });
       actions.appendChild(startOne);
 
-      // Login QR: the pipe side writes qrcode.txt/login-boot.json in its own
-      // session directory. A small popup polls that file, so the button works
-      // for both the Windows injected bridge and the Linux host.
+      // Login QR: the pipe side writes qrcode.txt/login-boot.json in its
+      // session directory. Use the in-page dialog rather than window.open:
+      // inside Manager's WebView2 a popup is handed to the external browser,
+      // which makes the QR disappear from Manager exactly when it is needed.
       var qrBtn = document.createElement("button");
       qrBtn.type = "button";
       qrBtn.textContent = "登录二维码";
       qrBtn.addEventListener("click", function () {
-        window.open("/sessions/" + encodeURIComponent(item.tmp_id) + "/qr",
-                    "qsick-qr-" + item.tmp_id, "width=380,height=480");
+        openQR(item.tmp_id);
       });
       actions.appendChild(qrBtn);
 
