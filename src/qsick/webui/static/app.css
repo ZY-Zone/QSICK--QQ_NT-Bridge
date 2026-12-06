@@ -1444,3 +1444,45 @@ body:has(.kick-banner) .shell { padding-bottom: 104px; }
 :root[data-density="compact"] .netline { min-height: calc(150px / 3); }
 :root[data-density="compact"] .cursor-option { padding: 10px 12px; }
 :root[data-density="compact"] .shell { padding-bottom: 26px; }
+
+
+/* ------------------------------------------------------------ 设置 · 调试 */
+.debug-grid { display: grid; gap: 16px; }
+.debug-controls {
+  display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0 12px;
+}
+.debug-controls label,
+.debug-sendrow label {
+  display: flex; flex-direction: column; gap: 6px;
+  min-width: 180px; font: 12px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--muted);
+}
+.debug-controls select,
+.debug-sendrow select { min-width: 180px; }
+.debug-field { display: block; font: 12px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--muted); }
+.debug-editor {
+  width: 100%; min-height: 250px; margin-top: 6px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-solid); color: var(--ink);
+  font: 12px/1.65 "Cascadia Code", "Consolas", monospace;
+  resize: vertical; tab-size: 2;
+}
+.debug-events { min-height: 320px; }
+.debug-sendrow,
+.debug-actions {
+  display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px;
+  margin-top: 10px;
+}
+.debug-actions { align-items: center; }
+.debug-status { font: 12px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--muted); }
+.debug-result {
+  min-height: 70px; max-height: 220px; overflow: auto;
+  margin: 12px 0 0; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2); color: var(--muted);
+  font: 11.5px/1.55 "Cascadia Code", "Consolas", monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .debug-controls label, .debug-sendrow label { min-width: 100%; }
+  .debug-controls select, .debug-sendrow select { width: 100%; }
+}

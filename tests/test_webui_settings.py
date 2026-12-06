@@ -46,6 +46,46 @@ class TestWriteSettingDoesNotTouchTheWorkingTree:
         assert data["rotation"]["max_messages"] == 77
 
 
+class TestDebugSettings:
+    def test_debug_tab_is_after_general_and_has_both_panels(self, runtime):
+        with TestClient(create_app(runtime)) as web:
+            body = web.get("/settings?tab=debug").text
+        assert "动作调试" in body
+        assert "事件调试" in body
+        assert 'id="debug-action-protocol"' in body
+        assert 'id="debug-action-body"' in body
+        assert 'id="debug-event-output"' in body
+        assert 'value="onebotv11"' in body
+        assert 'id="debug-action-format"' in body
+        assert body.index("通用") < body.index("调试") < body.index("显示")
+
+    def test_debug_javascript_is_initialized(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        assert "initDebug();" in js
+
+    def test_debug_options_expose_protocols_actions_and_accounts(self, runtime):
+        with TestClient(create_app(runtime)) as web:
+            data = web.get("/api/debug/options").json()
+        assert data["protocols"]
+        assert "onebotv11" in data["actions"]
+        assert isinstance(data["actions"]["onebotv11"], list)
+        assert data["actions"]["onebotv11"]
+
+    def test_debug_action_rejects_unknown_protocol(self, runtime):
+        with TestClient(create_app(runtime)) as web:
+            response = web.post("/api/debug/action", json={
+                "protocol": "no-such-protocol", "action": "x", "account": "1", "params": {},
+            })
+        assert response.status_code == 400
+        assert response.json()["ok"] is False
+
+    def test_debug_event_stream_requires_account(self, runtime):
+        with TestClient(create_app(runtime)) as web:
+            response = web.get("/api/debug/events?protocol=onebotv11")
+        assert response.status_code == 400
+        assert response.json()["ok"] is False
+
+
 class TestNewSettings:
     def test_general_offers_startup_and_forwarding(self, runtime):
         with TestClient(create_app(runtime)) as web:

@@ -6,6 +6,7 @@
 {% block subnav %}
 {% set tabs = [
   ("general", "通用"),
+  ("debug", "调试"),
   ("display", "显示"),
   ("security", "安全与隐私"),
   ("cache", "缓存清理"),
@@ -81,6 +82,53 @@
   </section>
 </div>
 {% endif %}
+
+{% if tab == "debug" %}
+  <div class="debug-grid">
+    <section class="card">
+      <div class="card-head"><h2>动作调试</h2><span class="sub">手动发送动作</span></div>
+      <div class="debug-controls">
+        <label>协议<select id="debug-action-protocol">
+          {% for item in debug_protocols %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+        </select></label>
+        <label>动作<select id="debug-action-name">
+          {% for item in debug_actions %}<option value="{{ item.name }}">{{ item.label }}</option>{% endfor %}
+        </select></label>
+      </div>
+      <label class="debug-field">请求包体
+        <textarea id="debug-action-body" class="debug-editor" spellcheck="false" placeholder='{"key": "value"}'></textarea>
+      </label>
+      <div class="debug-sendrow">
+        <label>账号<select id="debug-action-account">
+          {% for item in debug_accounts %}<option value="{{ item.id }}">{{ item.label }}</option>{% endfor %}
+        </select></label>
+        <button type="button" class="btn primary" id="debug-action-send">发送</button>
+        <button type="button" class="btn ghost" id="debug-action-format">格式化</button>
+        <span class="debug-status" id="debug-action-status"></span>
+      </div>
+      <pre class="debug-result" id="debug-action-result" aria-live="polite">动作回执会显示在这里</pre>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>事件调试</h2><span class="sub">实时接收事件</span></div>
+      <div class="debug-controls">
+        <label>协议<select id="debug-event-protocol">
+          {% for item in debug_protocols %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+        </select></label>
+        <label>账号<select id="debug-event-account">
+          {% for item in debug_accounts %}<option value="{{ item.id }}">{{ item.label }}</option>{% endfor %}
+        </select></label>
+      </div>
+      <div class="debug-actions">
+        <button type="button" class="btn primary" id="debug-event-start">开始</button>
+        <button type="button" class="btn ghost" id="debug-event-copy">复制</button>
+        <button type="button" class="btn ghost" id="debug-event-clear">清除</button>
+        <span class="debug-status" id="debug-event-status"></span>
+      </div>
+      <textarea id="debug-event-output" class="debug-editor debug-events" readonly spellcheck="false" placeholder="开始后收到的事件会显示在这里"></textarea>
+    </section>
+  </div>
+  {% endif %}
 
 {% if tab == "display" %}
 <div class="grid two">

@@ -1206,7 +1206,254 @@
     });
   }
 
+  // ------------------------------------------------------------------- debug
+  //
+  // 设置 → 调试图标的两块面板共用 /api/debug/options。动作调试把协议、
+  // 动作、账号和手写 JSON 交给 /api/debug/action；事件调试直接订阅
+  // /api/debug/events 的 SSE（服务端按协议编码、按账号过滤）。
+  function initDebug() {
+    var actionProtocol = $("#debug-action-protocol");
+    var actionName = $("#debug-action-name");
+    var actionAccount = $("#debug-action-account");
+    var actionBody = $("#debug-action-body");
+    var actionSend = $("#debug-action-send");
+    var actionFormat = $("#debug-action-format");
+    var actionStatus = $("#debug-action-status");
+    var actionResult = $("#debug-action-result");
+    var eventProtocol = $("#debug-event-protocol");
+    var eventAccount = $("#debug-event-account");
+    var eventStart = $("#debug-event-start");
+    var eventCopy = $("#debug-event-copy");
+    var eventClear = $("#debug-event-clear");
+    var eventStatus = $("#debug-event-status");
+    var eventOutput = $("#debug-event-output");
+    if (!actionProtocol || !actionName || !eventProtocol) return;
+
+    var options = null;
+    var source = null;
+    var prettyTimer = 0;
+
+    function setStatus(node, text) {
+      if (node) node.textContent = text || "";
+    }
+
+    function fillSelect(select, items, empty) {
+      if (!select) return;
+      select.textContent = "";
+      if (!items || !items.length) {
+        var none = document.createElement("option");
+        none.value = "";
+        none.textContent = empty || "没有可选项";
+        none.disabled = true;
+        none.selected = true;
+        select.appendChild(none);
+        select.disabled = true;
+        return;
+      }
+      select.disabled = false;
+      items.forEach(function (item) {
+        var option = document.createElement("option");
+        option.value = item.id || item.name || "";
+        option.textContent = item.label || item.name || option.value;
+        if (item.summary) option.title = item.summary;
+        select.appendChild(option);
+      });
+    }
+
+    function actionsFor(protocol) {
+      if (!options) return [];
+      return (options.actions || {})[protocol] || [];
+    }
+
+    function renderActions() {
+      fillSelect(actionName, actionsFor(actionProtocol.value), "没有动作");
+    }
+
+    function prettyJSONText(value) {
+      var text = JSON.stringify(value, null, 2);
+      if (!value || typeof value !== "object" || Array.isArray(value)) return text;
+      var lines = text.split("\n");
+      var out = [];
+      var seenTopKey = false;
+      lines.forEach(function (line) {
+        if (/^  "/.test(line)) {
+          if (seenTopKey) out.push("");
+          seenTopKey = true;
+        }
+        out.push(line);
+      });
+      return out.join("\n");
+    }
+
+    function prettyJSON(notify) {
+      if (!actionBody) return false;
+      var raw = actionBody.value;
+      if (!raw.trim()) return false;
+      var pretty;
+      try {
+        pretty = prettyJSONText(JSON.parse(raw));
+      } catch (_) {
+        if (notify) {
+          setStatus(actionStatus, "请求包体不是有效 JSON");
+          toast("请求包体不是有效 JSON", "err");
+        }
+        return false;
+      }
+      if (pretty === raw) return true;
+      var from = actionBody.selectionStart || 0;
+      var ratio = raw.length ? from / raw.length : 1;
+      actionBody.value = pretty;
+      var to = Math.round(ratio * pretty.length);
+      actionBody.setSelectionRange(to, to);
+      return true;
+    }
+
+    if (actionBody) {
+      actionBody.addEventListener("input", function () {
+        clearTimeout(prettyTimer);
+        prettyTimer = setTimeout(prettyJSON, 320);
+      });
+      actionBody.addEventListener("blur", function () { prettyJSON(false); });
+      actionBody.addEventListener("paste", function () {
+        setTimeout(function () { prettyJSON(false); }, 0);
+      });
+    }
+    if (actionFormat) actionFormat.addEventListener("click", function () { prettyJSON(true); });
+
+    fetch("/api/debug/options", { headers: { Accept: "application/json" } })
+      .then(function (response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        options = data || {};
+        fillSelect(actionProtocol, options.protocols, "没有协议");
+        fillSelect(eventProtocol, options.protocols, "没有协议");
+        fillSelect(actionAccount, options.accounts, "没有已登录账号");
+        fillSelect(eventAccount, options.accounts, "没有已登录账号");
+        renderActions();
+      })
+      .catch(function () {
+        setStatus(actionStatus, "读取调试选项失败");
+        setStatus(eventStatus, "读取调试选项失败");
+      });
+
+    actionProtocol.addEventListener("change", renderActions);
+
+    actionSend.addEventListener("click", function () {
+      var params = {};
+      var raw = actionBody ? actionBody.value.trim() : "";
+      if (raw) {
+        try {
+          params = JSON.parse(raw);
+        } catch (error) {
+          setStatus(actionStatus, "请求包体不是有效 JSON");
+          toast("请求包体不是有效 JSON", "err");
+          return;
+        }
+      }
+      if (params === null || typeof params !== "object" || Array.isArray(params)) {
+        setStatus(actionStatus, "请求包体必须是 JSON 对象");
+        toast("请求包体必须是 JSON 对象", "err");
+        return;
+      }
+      if (!actionProtocol.value || !actionName.value || !actionAccount.value) {
+        setStatus(actionStatus, "请选择协议、动作和已登录账号");
+        toast("请选择协议、动作和已登录账号", "err");
+        return;
+      }
+      actionSend.disabled = true;
+      setStatus(actionStatus, "发送中…");
+      fetch("/api/debug/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          protocol: actionProtocol.value,
+          action: actionName.value,
+          account: actionAccount.value,
+          params: params,
+        }),
+      })
+        .then(function (response) {
+          return response.json().then(function (data) {
+            if (!response.ok || data.ok === false) throw new Error(data.error || ("HTTP " + response.status));
+            return data;
+          });
+        })
+        .then(function (data) {
+          if (actionResult) actionResult.textContent = JSON.stringify(data, null, 2);
+          setStatus(actionStatus, "已发送");
+          toast("动作已发送", "ok");
+        })
+        .catch(function (error) {
+          setStatus(actionStatus, error.message || "发送失败");
+          if (actionResult) actionResult.textContent = String((error && error.message) || error);
+          toast("动作发送失败：" + ((error && error.message) || error), "err");
+        })
+        .then(function () { actionSend.disabled = false; });
+    });
+
+    function stopEvents(message) {
+      if (source) {
+        source.close();
+        source = null;
+      }
+      if (eventStart) eventStart.textContent = "开始";
+      setStatus(eventStatus, message || "已暂停");
+    }
+
+    function appendEvent(raw) {
+      if (!eventOutput) return;
+      var text = raw;
+      try { text = JSON.stringify(JSON.parse(raw), null, 2); } catch (_) {}
+      eventOutput.value += (eventOutput.value ? "\n\n" : "") + text;
+      eventOutput.scrollTop = eventOutput.scrollHeight;
+    }
+
+    if (eventStart) {
+      eventStart.addEventListener("click", function () {
+        if (source) {
+          stopEvents("已暂停");
+          return;
+        }
+        if (!eventProtocol.value || !eventAccount.value) {
+          setStatus(eventStatus, "请选择协议和已登录账号");
+          toast("请选择协议和已登录账号", "err");
+          return;
+        }
+        var url = "/api/debug/events?protocol=" + encodeURIComponent(eventProtocol.value) +
+          "&account=" + encodeURIComponent(eventAccount.value);
+        source = new EventSource(url);
+        eventStart.textContent = "暂停";
+        setStatus(eventStatus, "连接中…");
+        source.onopen = function () { setStatus(eventStatus, "监听中…"); };
+        source.onmessage = function (event) { appendEvent(event.data); };
+        source.onerror = function () {
+          if (source) setStatus(eventStatus, "连接断开，正在重试…");
+        };
+      });
+    }
+
+    if (eventCopy) {
+      eventCopy.addEventListener("click", function () {
+        if (window.qsickCopy) window.qsickCopy("debug-event-output");
+      });
+    }
+    if (eventClear) {
+      eventClear.addEventListener("click", function () {
+        if (eventOutput) eventOutput.value = "";
+        setStatus(eventStatus, source ? "监听中…" : "已清除");
+      });
+    }
+    [eventProtocol, eventAccount].forEach(function (node) {
+      if (node) node.addEventListener("change", function () {
+        if (source) stopEvents("参数已改变，已暂停");
+      });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
+    initDebug();
     initNavNoop();
     initPrefetch();
     initLogs();

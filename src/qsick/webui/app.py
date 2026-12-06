@@ -73,7 +73,7 @@ ASSET_VERSION = _asset_version(BASE / "static")
 
 #: The settings page's sub-sections. Validated on the way in so an unknown ?tab= falls back instead of rendering a
 #: page with no panels at all.
-SETTINGS_TABS = ("general", "display", "security", "cache", "advanced")
+SETTINGS_TABS = ("general", "debug", "display", "security", "cache", "advanced")
 
 
 def _human_duration(seconds: float) -> str:
@@ -806,6 +806,159 @@ def create_app(runtime: "Runtime") -> FastAPI:
                                 status_code=502)
         return JSONResponse(result)
 
+    def _debug_protocols() -> list[dict[str, str]]:
+        protocols = netprofiles.chat_protocols()
+        if not protocols:
+            return [{"id": "onebotv11", "name": "OneBot v11"}]
+        return [{"id": str(item["id"]), "name": str(item["name"])} for item in protocols]
+
+    def _debug_accounts() -> list[dict[str, str]]:
+        accounts: list[dict[str, str]] = []
+        seen: set[str] = set()
+        try:
+            for row in runtime.session_rows():
+                info = row.get("account") or {}
+                uin = str(info.get("uin") or "").strip()
+                if not uin or not row.get("logged_in") or uin in seen:
+                    continue
+                seen.add(uin)
+                nickname = str(info.get("nickname") or "").strip()
+                accounts.append({
+                    "id": uin,
+                    "label": uin + ((" · " + nickname) if nickname else ""),
+                })
+        except Exception:  # noqa: BLE001 - the debug panel must still render
+            pass
+        try:
+            for instance_id, state in runtime._logins.items():
+                uin = str(getattr(state, "uin", "") or "").strip()
+                if not uin or uin == "0" or not getattr(state, "logged_in", False) or uin in seen:
+                    continue
+                seen.add(uin)
+                nickname = str(getattr(state, "nickname", "") or "").strip()
+                accounts.append({
+                    "id": uin,
+                    "label": uin + ((" · " + nickname) if nickname else " · " + instance_id),
+                })
+        except Exception:  # noqa: BLE001
+            pass
+        accounts.sort(key=lambda item: item["id"])
+        return accounts
+
+    def _debug_actions(protocol: str) -> list[dict[str, str]]:
+        if protocol == "milky":
+            try:
+                from protocols.milky import actions as milky_actions
+
+                names = sorted(set(milky_actions.SUPPORTED) | set(milky_actions.DYNAMIC))
+                return [{"name": name, "label": name, "summary": "Milky API"} for name in names]
+            except Exception:  # noqa: BLE001 - a missing optional adapter must not blank the panel
+                return []
+        return [
+            {
+                "name": str(spec["name"]),
+                "label": str(spec["name"]),
+                "summary": str(spec.get("summary") or ""),
+                "category": str(spec.get("category") or ""),
+            }
+            for spec in runtime.registry.specs()
+        ]
+
+    @app.get("/api/debug/options")
+    async def debug_options(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        protocols = _debug_protocols()
+        return JSONResponse({
+            "protocols": protocols,
+            "accounts": _debug_accounts(),
+            "actions": {item["id"]: _debug_actions(item["id"]) for item in protocols},
+        })
+
+    @app.post("/api/debug/action")
+    async def debug_action(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            data = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "请求体不是有效 JSON"}, status_code=400)
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": False, "error": "请求体必须是 JSON 对象"}, status_code=400)
+        protocol = str(data.get("protocol") or "").strip()
+        action = str(data.get("action") or "").strip()
+        account = str(data.get("account") or "").strip()
+        known_protocols = {item["id"] for item in _debug_protocols()}
+        known_actions = {item["name"] for item in _debug_actions(protocol)} if protocol in known_protocols else set()
+        if protocol not in known_protocols:
+            return JSONResponse({"ok": False, "error": "未知协议"}, status_code=400)
+        if action not in known_actions:
+            return JSONResponse({"ok": False, "error": "未知动作"}, status_code=400)
+        if not account:
+            return JSONResponse({"ok": False, "error": "请选择已登录账号"}, status_code=400)
+        params = data.get("params")
+        if isinstance(params, str):
+            try:
+                params = json.loads(params)
+            except ValueError:
+                return JSONResponse({"ok": False, "error": "请求包体不是有效 JSON"}, status_code=400)
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            return JSONResponse({"ok": False, "error": "请求包体必须是 JSON 对象"}, status_code=400)
+        params = dict(params)
+        params["account"] = account
+        try:
+            canonical, translated = runtime.pipelines.decode_action(protocol, action, params)
+        except Exception as exc:  # noqa: BLE001 - a protocol translator explains the mismatch
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=400)
+        try:
+            result = await runtime.invoke(canonical, translated)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=502)
+        return JSONResponse({
+            "ok": True,
+            "protocol": protocol,
+            "action": action,
+            "canonical": canonical,
+            "request": translated,
+            "response": result,
+        })
+
+    @app.get("/api/debug/events")
+    async def debug_events(request: Request, protocol: str = "", account: str = "") -> Any:
+        denied = guard(request)
+        if denied:
+            return denied
+        protocol = str(protocol or "").strip()
+        account = str(account or "").strip()
+        if protocol not in {item["id"] for item in _debug_protocols()}:
+            return JSONResponse({"ok": False, "error": "未知协议"}, status_code=400)
+        if not account:
+            return JSONResponse({"ok": False, "error": "请选择已登录账号"}, status_code=400)
+        queue = runtime.hub.add_sse(runtime.hub.connection(
+            "sse", "/api/debug/events", protocol=protocol, account=account, report_self=True))
+
+        async def stream() -> Any:
+            try:
+                yield "retry: 3000\n\n"
+                while True:
+                    try:
+                        item = await asyncio.wait_for(queue.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": keep-alive\n\n"
+                        continue
+                    except asyncio.CancelledError:
+                        raise
+                    yield f"data: {item}\n\n"
+            finally:
+                runtime.hub.remove_sse(queue)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
     @app.get("/plugins", response_class=HTMLResponse)
     async def plugins_page(request: Request) -> HTMLResponse:
         denied = guard(request)
@@ -1043,6 +1196,10 @@ def create_app(runtime: "Runtime") -> FastAPI:
         info = await _info()
         info["has_password"] = _auth(app).has_password
         info["token_enabled"] = bool(current_token())
+        debug_protocols = _debug_protocols()
+        debug_actions = (_debug_actions(debug_protocols[0]["id"])
+                         if chosen == "debug" and debug_protocols else [])
+        debug_accounts = _debug_accounts() if chosen == "debug" else []
         return templates.TemplateResponse(
             request,
             "settings.html",
@@ -1053,6 +1210,9 @@ def create_app(runtime: "Runtime") -> FastAPI:
                 "config_json": _config_json(runtime),
                 "saved": bool(saved),
                 "tab": chosen,
+                "debug_protocols": debug_protocols,
+                "debug_actions": debug_actions,
+                "debug_accounts": debug_accounts,
                 "cursor_types": CURSOR_STATES,
                 "caches": cachmod.measure(cachmod.collect(runtime)) if chosen == "cache" else [],
             },
