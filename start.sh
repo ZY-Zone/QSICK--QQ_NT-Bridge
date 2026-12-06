@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 必须保持 LF：shebang 末尾的 \r 会让 Linux 找不到 /usr/bin/env。
 # Linux counterpart of start.bat.
 #
 #   ./start.sh          WebUI with the default (headless/pipe) transport

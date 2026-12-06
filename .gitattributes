@@ -1,2 +1,4 @@
 # .bat 必须始终以 CRLF 检出：cmd.exe 解析 LF-only 的批处理会串行错乱。
 *.bat text eol=crlf
+# Shell 脚本必须始终以 LF 检出：shebang 后的 \r 会让 Linux 找不到解释器。
+*.sh text eol=lf
