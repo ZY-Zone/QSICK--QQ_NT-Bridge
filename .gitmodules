@@ -4,3 +4,6 @@
 [submodule "manager"]
 	path = manager
 	url = https://github.com/ZY-Zone/QSICK-Manager.git
+[submodule "SSHmanager"]
+	path = SSHmanager
+	url = https://github.com/ZY-Zone/SSH-QSICKmanager.git
