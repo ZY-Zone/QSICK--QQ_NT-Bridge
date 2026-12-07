@@ -23,12 +23,12 @@
 ***
 
 ## 快速上手
-**推荐：下载 QSICKmanager（启动器）直接开始使用**
-<https://github.com/ZY-Zone/QSICK--QQ_NT-Bridge/releases/download/M1/QSICK-Manager.exe>
-
-也可以访问站点：<https://www.sickcc.online/QSICK/>
-
-安装与启动的方式见文档站的快速开始：<https://www.sickcc.online/QSICK/docs/manager>
+**Windows启动器**\
+<https://github.com/ZY-Zone/QSICK--QQ_NT-Bridge/releases/download/M1/QSICK-Manager.exe>\
+**Linux服务器SSH**\
+<https://github.com/ZY-Zone/QSICK--QQ_NT-Bridge/releases/download/M1/SSH-QSICKmanager-Linux.exe>\
+站点：<https://www.sickcc.online/QSICK/>\
+文档站：<https://www.sickcc.online/QSICK/docs/>
 
 ## 文档
 
