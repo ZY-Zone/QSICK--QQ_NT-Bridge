@@ -1,13 +1,23 @@
-"""OneBot adapter for `get_group_detail_info`.
+"""获取群详细信息（NapCat 兼容动作）。
 
-Core side: parameter validation + retcode mapping.
-Payload side: implement the `get_group_detail_info` op (see docs/payload-ops.md).
+OneBot 的 ``get_group_info`` 只要求基础字段；NapCat/SnowLuma 的
+``get_group_detail_info`` 还会返回备注、群介绍、群主等字段。QSICK 的
+``group.info`` 载荷已经做过这些字段的归一化，因此这里直接复用同一份
+数据，不再复制一套原生实现。
 """
 
 from __future__ import annotations
 
-from qsick.onebot.actions.base import PayloadAction
+from typing import Any
+
+from qsick.onebot.actions.base import Action, call
 
 
-class GetGroupDetailInfoAction(PayloadAction):
-    op = "get_group_detail_info"
+class GetGroupDetailInfoAction(Action):
+    async def run(self, ctx: Any, group_id: int, no_cache: bool = False, **_: Any) -> Any:
+        return await call(
+            ctx,
+            "group.info",
+            {"group_id": group_id, "no_cache": no_cache},
+            "get group detail",
+        )

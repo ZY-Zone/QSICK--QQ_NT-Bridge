@@ -1,4 +1,4 @@
-﻿序号,协议,分类,用例,动作,请求参数,结果,耗时ms,还原,备注
+序号,协议,分类,用例,动作,请求参数,结果,耗时ms,还原,备注
 1,OneBot v11,账号路由,不传 account 的默认账号,get_login_info,{},成功,19,,默认账号=2208948865
 2,OneBot v11,账号路由,不传 account 取好友列表,get_friend_list,{},失败,835,,"get friend list: headless action failed: the request does not say which account should execute it, and several sessions are running"
 3,Milky,账号路由,不传 account 的默认账号,get_login_info,{},成功,9,,默认账号=3905548034
@@ -254,3 +254,9 @@
 191,OneBot v11,闪传,闪传下载地址（单文件自动选中）,get_flash_file_url,"{""file_set_id"":""4d11885d-fc81-418d-915f-40822220b839""}",成功,506,,与指定 file_name 返回同一地址
 192,OneBot v11,好友,最近会话（别名路径）,get_recent_contact,"{""count"":3}",成功,151,,传输层 list_fields 补 recent.contacts 别名前恒定 1502 invalid payload
 193,OneBot v11,好友,单向好友,get_unidirectional_friend_list,{},失败,182,,UNSUPPORTED 并带原因：需自定义命令名 MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0；不返回空列表
+194,OneBot v11,发送回执,群消息 send_msg 的 seq 与 get_msg 一致,send_msg,"{""message_type"":""group"",""group_id"":2169010946,""message"":[{""type"":""text"",""data"":{""text"":""...""}}]}",成功,1049,,2026-12-07 实机：send 1711 / get_msg 1711
+195,OneBot v11,Ark,群 Ark 卡片,ArkShareGroup,"{""group_id"":2169010946}",成功,436,,返回 com.tencent.contact.lua Ark JSON；查询不发送
+196,OneBot v11,Ark,好友 Ark 卡片,ArkSharePeer,"{""user_id"":2208948865}",成功,418,,"返回 {arkMsg: ""...""}"
+197,OneBot v11,事件,表情回应去重,notice/group_msg_emoji_like,{},成功,0,,2026-12-07 实机：同一次回应仅一条，message_id/sender 已补
+198,OneBot v11,事件,精华 operator_id,notice/essence,{},成功,0,,2026-12-07 实机：operator_id=3905548034；无法唯一判定时回退 self_id
+199,OneBot v11,poke,主动群戳,group_poke,"{""group_id"":2169010946,""user_id"":3905548034}",失败,499,,QQ OIDB 0xED3_1 result=145；事件形状已实测

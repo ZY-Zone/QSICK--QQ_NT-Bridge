@@ -2242,7 +2242,17 @@ class Runtime:
                         "card_old": previous,
                     })
         else:
-            mapped = await self.mapper.map(event)
+            # Notice mapping may need the message cache to resolve a
+            # reaction/essence target. The mapper's default store belongs to
+            # the primary instance; bind the event's own instance for the
+            # duration of the mapping so a second account's cache is used.
+            previous_store = self.mapper.store
+            try:
+                event_instance = str(getattr(event, "instance", "") or "C0")
+                self.mapper.store = self.instances.instance(event_instance).store
+                mapped = await self.mapper.map(event)
+            finally:
+                self.mapper.store = previous_store
             if not mapped:
                 return
             # 通知可能自带一批 uid -> uin 事实（宿主每次都会带上它已经知道的那些）。先并进表，
@@ -2404,11 +2414,108 @@ class Runtime:
     NOTICE_DEDUPE_TYPES = frozenset({
         "group_increase", "group_decrease", "group_admin", "friend_add",
         "group_ban", "group_whole_ban", "essence", "group_recall", "friend_recall",
+        "group_msg_emoji_like",
     })
 
     #: 这些类型的 `sub_type` 在两条通道上可能是**不同**的推断结果（同一件事，灰条说
     #: `approve`、包推送按类型码说 `invite`），所以键里不能带它，否则挡不住重复。
     NOTICE_SUBTYPE_UNRELIABLE = frozenset({"group_increase", "group_decrease", "group_admin"})
+
+    def _store_for_uin(self, uin: Any) -> MessageStore:
+        """Best-effort store for the account that produced an event."""
+        wanted = str(uin or "").strip()
+        if wanted and wanted != "0":
+            for item in self.instances_online():
+                if str(item.get("uin") or "").strip() == wanted:
+                    name = str(item.get("instance") or "").strip()
+                    if name:
+                        return self.instances.instance(name).store
+            if wanted in self.instances.names():
+                return self.instances.instance(wanted).store
+        return self.store
+
+    async def _enrich_notice_seq(self, event: dict[str, Any]) -> None:
+        """Resolve message_id/sender_id for notices that only carry message_seq.
+
+        Some notice paths (notably the olpush channel) produce an OneBot event
+        directly, bypassing EventMapper.  The message cache still has the
+        target by sequence, so fill the NapCat/SnowLuma fields here as well.
+        """
+        if str(event.get("post_type") or "") != "notice":
+            return
+        kind = str(event.get("notice_type") or "")
+        if kind not in ("essence", "group_msg_emoji_like"):
+            return
+        try:
+            group_id = int(event.get("group_id") or 0)
+            sequence = int(event.get("message_seq") or event.get("seq") or 0)
+        except (TypeError, ValueError):
+            return
+        if group_id <= 0 or sequence <= 0:
+            return
+        if kind == "essence" and event.get("operator_id") in (None, "", 0, "0"):
+            mapping = event.get("uin_by_uid")
+            target = str(event.get("sender_id") or "")
+            operators: set[int] = set()
+            if isinstance(mapping, dict):
+                for uin in mapping.values():
+                    text = str(uin or "").strip()
+                    if text.isdigit() and text not in ("0", target):
+                        operators.add(int(text))
+            if len(operators) == 1:
+                event["operator_id"] = next(iter(operators))
+            elif str(event.get("self_id") or "").isdigit():
+                event["operator_id"] = int(str(event["self_id"]))
+        # The event's instance attribution is not always populated on the
+        # dict paths (notably olpush), so try the account's store first and
+        # then the remaining instance stores/cache. Notice traffic is rare;
+        # correctness is worth the extra lookup.
+        candidates: list[Any] = [self._store_for_uin(event.get("self_id"))]
+        candidates.extend([self.store, self.cache_store])
+        for name in self.instances.names():
+            candidates.append(self.instances.instance(name).store)
+        seen: set[int] = set()
+        message = None
+        for store in candidates:
+            if id(store) in seen:
+                continue
+            seen.add(id(store))
+            finder = getattr(store, "find_seq", None)
+            if not callable(finder):
+                continue
+            try:
+                message = await asyncio.to_thread(finder, "group", group_id, sequence)
+            except Exception:  # noqa: BLE001 - enrichment is best effort
+                message = None
+            if message is not None:
+                break
+        if message is None:
+            return
+        message_id = int(getattr(message, "message_id", 0) or 0)
+        if message_id > 0:
+            event["message_id"] = message_id if message_id <= 9007199254740991 else str(message_id)
+        event["message_seq"] = str(sequence)
+        if kind == "essence" and event.get("sender_id") in (None, "", 0, "0"):
+            sender = int(getattr(message, "sender_uin", 0) or 0)
+            if sender > 0:
+                event["sender_id"] = sender
+        if kind == "essence" and event.get("operator_id") in (None, "", 0, "0"):
+            # The gray tip's sender is often a system identity, but the
+            # accompanying uid table contains the real participants. When
+            # exactly one participant differs from the target sender, that is
+            # the operator; otherwise leave it unknown rather than guess.
+            mapping = event.get("uin_by_uid")
+            target = str(event.get("sender_id") or "")
+            candidates: set[int] = set()
+            if isinstance(mapping, dict):
+                for uin in mapping.values():
+                    text = str(uin or "").strip()
+                    if text.isdigit() and text not in ("0", target):
+                        candidates.add(int(text))
+            if len(candidates) == 1:
+                event["operator_id"] = next(iter(candidates))
+            elif str(event.get("self_id") or "").isdigit():
+                event["operator_id"] = int(str(event["self_id"]))
 
     def _notice_dedupe_key(self, event: dict[str, Any]) -> tuple[Any, ...] | None:
         """给会被重复上报的通知算一个去重键；不参与去重的通知返回 None。"""
@@ -2417,11 +2524,25 @@ class Runtime:
         kind = str(event.get("notice_type") or "")
         if kind not in self.NOTICE_DEDUPE_TYPES:
             return None
-        parts: list[Any] = [event.get("self_id") or 0, kind,
-                            event.get("group_id") or 0, event.get("user_id") or 0]
+        parts: list[Any] = [str(event.get("self_id") or 0), kind,
+                            str(event.get("group_id") or 0),
+                            "" if kind == "group_msg_emoji_like" else str(event.get("user_id") or 0)]
         # 撤回按被撤回的消息区分；禁言按方向（ban / lift_ban）区分——同一个人先禁后解是两件事。
         if kind in ("group_recall", "friend_recall", "essence"):
             parts.append(event.get("message_id") or 0)
+        if kind == "group_msg_emoji_like":
+            # The gray-tip and olpush copies can disagree on whether the
+            # sequence/id is a string. Normalize both and include the
+            # reaction payload so two different emoji stay distinct.
+            parts.append(str(event.get("message_seq") or event.get("message_id") or ""))
+            likes = event.get("likes")
+            if isinstance(likes, list):
+                normalized = []
+                for item in likes:
+                    if isinstance(item, dict):
+                        normalized.append((str(item.get("emoji_id", "")),
+                                           int(item.get("count", 1) or 1)))
+                parts.append(tuple(sorted(normalized)))
         if kind in ("group_ban", "group_whole_ban"):
             parts.append(event.get("sub_type") or "")
         if kind not in self.NOTICE_SUBTYPE_UNRELIABLE:
@@ -2445,6 +2566,10 @@ class Runtime:
         ``message`` 是这条事件对应的内部消息。给了它，缓存就拿得到裁剪之前的元素（第 1 条说的
         正是这件事，只是以前实现拿到的是已经裁剪过的段）。
         """
+        # Same notice can arrive from the gray-tip and push channels. Enrich
+        # the sequence-only cases before dedupe, so the first copy already has
+        # the fields the consumer needs.
+        await self._enrich_notice_seq(event)
         # 同一件通知可能从两条通道各来一次（灰条 + 包推送），在这里挡掉第二次。
         # 放在最前面：重复的事件不该进缓存、不该触发 `#QS` 应答、更不该发给两个协议的客户端。
         key = self._notice_dedupe_key(event)

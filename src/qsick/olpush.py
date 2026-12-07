@@ -977,8 +977,15 @@ class PushEventMapper:
             # Milky 要显示的三个字段就在模板参数里；OneBot 的 poke 事件不带它们，多给的字段
             # 会被标准客户端忽略，但省掉它们就得让 Milky 侧留空。
             "target_id": to_uin or from_uin,
-            # NapCat 的事件带 `raw_info`（模板原文）；这是它的来源，同一条 732 的内层参数。
-            "raw_info": {"busi_type": body.nudge_busi_type, **params},
+            # NapCat/SnowLuma 的事件把模板原文作为列表交给消费者；
+            # `txt` 的位置与 QQ 的灰条模板保持一致：2 = 动作，4 = 后缀。
+            "raw_info": [
+                {"txt": ""},
+                {"txt": ""},
+                {"txt": params.get("action_str", "")},
+                {"txt": ""},
+                {"txt": params.get("suffix_str", "")},
+            ],
             # Milky 要显示的三个字段也在模板参数里；OneBot 客户端会忽略多余的字段。
             "display_action": params.get("action_str", ""),
             "display_suffix": params.get("suffix_str", ""),

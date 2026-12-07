@@ -8,6 +8,8 @@ and a plugin can contribute either half.
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 import re
 from typing import Any
@@ -256,6 +258,75 @@ async def send_message(ctx: ActionContext, chat: dict[str, Any], message: Any, a
         if rule in ("group", "private"):
             remember_sent(ctx.account, rule, peer, out.get("message_seq"), message_id)
     except Exception:  # noqa: BLE001 - bookkeeping must never fail a successful send
+        pass
+    return out
+
+
+async def ensure_send_receipt(
+    ctx: ActionContext, out: dict[str, Any], *, canonical: bool = False
+) -> dict[str, Any]:
+    """Fill a missing ``message_seq`` from the just-sent message if possible.
+
+    SnowLuma's adapter confirms a group send by calling ``get_msg`` and
+    requiring a positive ``message_seq``. The native receipt normally carries
+    it; an older payload can return only ``message_id``. Resolve that one gap
+    here instead of returning a value the consumer has to treat as unknown.
+    """
+    message_id = str(out.get("message_id") or "").strip()
+    current_seq = str(out.get("message_seq") or "").strip()
+    if message_id in ("", "0") or (not canonical and current_seq not in ("", "0")):
+        return out
+    # `ctx.store` is the primary instance in multi-account runs. Look through
+    # the event's account store and the remaining instance stores as well.
+    def locate_record() -> Any | None:
+        stores: list[Any] = [getattr(ctx, "store", None)]
+        runtime = getattr(ctx, "runtime", None)
+        instances = getattr(runtime, "instances", None)
+        names = list(instances.names()) if instances is not None else []
+        account = str(getattr(ctx, "account", "") or "")
+        if instances is not None and account in names:
+            stores.insert(0, instances.instance(account).store)
+        if instances is not None:
+            for name in names:
+                stores.append(instances.instance(name).store)
+        seen: set[int] = set()
+        for store in stores:
+            if store is None or id(store) in seen:
+                continue
+            seen.add(id(store))
+            try:
+                found = store.get(int(message_id))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if found is not None:
+                return found
+        return None
+
+    try:
+        record = locate_record()
+        record_seq = int(getattr(record, "seq", 0) or 0) if record is not None else 0
+        # The self-message event may land just after the send action returns.
+        for _ in range(20 if canonical and record_seq <= 0 else 0):
+            await asyncio.sleep(0.05)
+            record = locate_record()
+            record_seq = int(getattr(record, "seq", 0) or 0) if record is not None else 0
+            if record_seq > 0:
+                break
+        if record_seq > 0:
+            out["message_seq"] = record_seq
+            if getattr(record, "time", None) not in (None, 0):
+                out.setdefault("time", record.time)
+            return out
+    except (AttributeError, TypeError, ValueError):
+        pass
+    try:
+        detail = await call(ctx, "message.get", {"message_id": message_id}, "sent receipt")
+        if isinstance(detail, dict):
+            for key in ("message_seq", "time"):
+                if key in detail and (key not in out or not out[key]
+                                      or (key == "message_seq" and canonical)):
+                    out[key] = detail[key]
+    except Exception:  # noqa: BLE001 - receipt enrichment must not fail a sent message
         pass
     return out
 

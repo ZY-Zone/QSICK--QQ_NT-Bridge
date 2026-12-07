@@ -154,6 +154,23 @@ class MemoryStore:
     def get(self, message_id: int) -> Message | None:
         return self._messages.get(message_id)
 
+    def find_seq(self, chat_type: str, chat_id: int, seq: int) -> Message | None:
+        """Find a message by its real sequence within a conversation.
+
+        Notice events carry only a ``message_seq`` (reaction/essence tips do
+        not include the target message id). Consumers such as SnowLuma's
+        adapter expect ``message_id`` there, so the mapper resolves it from
+        the message cache before emitting.
+        """
+        if not seq:
+            return None
+        for message in reversed(self._messages.values()):
+            if (str(message.chat_type) == str(chat_type)
+                    and int(message.chat_id) == int(chat_id)
+                    and int(message.seq) == int(seq)):
+                return message
+        return None
+
     def recent(self, limit: int = 50, *, account: str = "") -> list[Message]:
         rows = list(self._messages.values())
         if account:
@@ -416,6 +433,18 @@ class SqliteStore:
         with self._lock:
             row = self._db.execute("SELECT raw FROM messages WHERE message_id = ?", (_sqlite_message_key(message_id),)).fetchone()
         return _message_from_raw(row["raw"]) if row else None
+
+    def find_seq(self, chat_type: str, chat_id: int, seq: int) -> Message | None:
+        """Find a cached message by its real sequence in one conversation."""
+        if not seq:
+            return None
+        with self._lock:
+            row = self._db.execute(
+                "SELECT raw FROM messages WHERE chat_type = ? AND chat_id = ? AND seq = ? "
+                "ORDER BY time DESC LIMIT 1",
+                (str(chat_type), int(chat_id), int(seq)),
+            ).fetchone()
+            return _message_from_raw(row["raw"]) if row else None
 
     def recent(self, limit: int = 50, *, account: str = "") -> list[Message]:
         """最新的一页，可按账号收窄。

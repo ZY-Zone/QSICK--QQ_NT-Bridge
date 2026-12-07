@@ -48,6 +48,7 @@
 | 其余 | [headless-capabilities.md](docs/headless-capabilities.md)                 | （已弃用）headless 宿主的能力边界与已知限制                  |
 | 其余 | [headless-events.md](docs/headless-events.md)                             | 事件从哪来：哪些有、哪些缺通道、为什么（对 pipe 同样适用）            |
 | 其余 | [onebot-action-audit-summary.md](docs/onebot-action-audit-summary.md)     | 2026-11-11 动作实现状态的静态审计结论                    |
+| 其余 | [QSICK实现实况/README.md](QSICK实现实况/README.md)                         | 2026-12-07 动作/事件实测状态、NapCat/SnowLuma 兼容对照与剩余限制 |
 | 其余 | [audit-onebot11-protocol-notes.md](docs/audit-onebot11-protocol-notes.md) | OneBot v11 协议与本地实现的差异记录                     |
 
 ## 免责声明

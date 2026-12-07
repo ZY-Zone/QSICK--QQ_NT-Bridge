@@ -60,8 +60,8 @@ def test_special_title_uses_reserved_zero_and_poke_uses_one():
 
     poke = source[source.index("if (op === 'poke.send')"):]
     poke = poke[:poke.index("// Field spellings")]
-    assert "sendOidbThrough(s, 0xED3, 1, body," in poke
-    assert "        1);" in poke, "0xED3_1 必须带 isReserved=1"
+    assert "sendOidbThrough(s, 0xED3, 1, writer.toBuffer()," in poke
+    assert "variant.reserved" in poke, "0xED3_1 must pass the reserve flag from the variant"
 
 
 def test_special_title_addresses_the_target_by_uid():
@@ -128,19 +128,16 @@ def test_both_ops_send_through_the_hook_backed_path():
         assert "await sendOidbThrough(" in body, f"{op} 必须走 hook 路径"
 
 
-def test_poke_omits_a_zero_ext():
-    """`ext` 在 NapCat 的 proto 里是 optional，值为 0 时省略。
-
-    显式写 `30 00` 实测返回 `result=145 请求包解析失败`。
-    """
+def test_poke_tries_the_napcat_ext_variant_after_a_parse_failure():
+    """NapCat passes ext: 0; QQ rejects the ext-less packet with 145."""
     source = ACTIONS.read_text(encoding="utf-8")
     start = source.index("if (op === 'poke.send')")
-    body = source[start:start + 4200]
+    body = source[start:start + 5200]
     code = "\n".join(line for line in body.splitlines()
-                     if not line.strip().startswith("//"))
-    assert ".varint(6, 0)" not in code, "ext=0 不该写出"
-    assert "const body = writer.toBuffer();" in code
-
+                       if not line.strip().startswith("//"))
+    assert "const variants = [" in code
+    assert "writer.varint(6, 0)" in code, "must have an ext=0 variant"
+    assert "variant.ext" in code and "variant.reserved" in code
 
 # ------------------------------------------------------------------ 协议侧
 

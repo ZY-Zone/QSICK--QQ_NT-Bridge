@@ -1,13 +1,12 @@
-"""OneBot adapter for `send_group_ark_share`.
-
-Core side: parameter validation + retcode mapping.
-Payload side: implement the `send_group_ark_share` op (see docs/payload-ops.md).
-"""
-
+"""NapCat-compatible ``send_group_ark_share`` (query only)."""
 from __future__ import annotations
 
-from qsick.onebot.actions.base import PayloadAction
+from typing import Any
+
+from qsick.onebot.actions.base import Action
+from ._ark_share import share_group
 
 
-class SendGroupArkShareAction(PayloadAction):
-    op = "send_group_ark_share"
+class SendGroupArkShareAction(Action):
+    async def run(self, ctx: Any, group_id: int, **_: Any) -> Any:
+        return await share_group(ctx, group_id)

@@ -417,7 +417,12 @@ function createNoticeExtractor(options) {
       const from = uinOf(named[0].uid, context.seeded);
       const to = uinOf(named[1].uid, context.seeded);
       if (!from || !to) return;
-      const payload = { sub_type: "poke", user_id: from, target_id: to };
+      const payload = {
+        sub_type: "poke", user_id: from, target_id: to,
+        // OneBot clients (SnowLuma adapter) parse raw_info as a list of
+        // template items and read `txt` at the action/suffix positions.
+        raw_info: items,
+      };
       if (context.groupId) payload.group_id = context.groupId;
       found.push({ cmd: "notice.notify", payload });
       return;

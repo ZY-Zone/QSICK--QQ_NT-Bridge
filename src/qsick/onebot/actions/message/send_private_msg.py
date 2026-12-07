@@ -17,12 +17,13 @@ from qsick.onebot.actions.base import (
     message_json_payload,
     message_to_elements,
     send_message,
+    ensure_send_receipt,
 )
 from qsick.protocol import elements as E
 
 
 async def _handle(ctx: Any, user_id: int, message: Any, auto_escape: bool = False, **_: Any) -> dict[str, Any]:
-    return await send_message(ctx, chat("private", user_id), message, auto_escape)
+    return await ensure_send_receipt(ctx, await send_message(ctx, chat("private", user_id), message, auto_escape))
 
 
 class SendPrivateMsgAction(Action):

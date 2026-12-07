@@ -38,6 +38,17 @@ async def test_get_action_ok(runtime):
     assert payload["data"]["user_id"] == 10001
 
 
+async def test_get_group_detail_info_reuses_group_info(runtime):
+    async with await _client(runtime) as client:
+        response = await client.get(
+            "/action", params={"action": "get_group_detail_info", "group_id": 30001}
+        )
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["data"]["group_id"] == 30001
+    assert payload["data"]["group_name"]
+
+
 async def test_get_on_the_http_path_is_served_by_the_stream(runtime):
     """The configured path's GET belongs to SSE, not to a JSON action reply.
 
@@ -122,6 +133,34 @@ def test_websocket_action_roundtrip(config: RuntimeConfig):
             assert reply["status"] == "ok"
             assert reply["echo"] == "x"
             assert reply["data"]["user_id"] == 10001
+
+
+def test_websocket_root_alias(config: RuntimeConfig):
+    """The SnowLuma adapter connects to the bare origin; the configured path still works."""
+    rt = Runtime(config)
+    app = create_app(rt)
+    with TestClient(app) as client:
+        with client.websocket_connect("/") as ws:
+            hello = ws.receive_json()
+            assert hello["meta_event_type"] == "lifecycle"
+            ws.send_json({"action": "get_login_info", "params": {}, "echo": "root"})
+            reply = ws.receive_json()
+            assert reply["status"] == "ok"
+            assert reply["echo"] == "root"
+
+
+def test_websocket_slash_ws_alias_when_configured_at_root(config: RuntimeConfig):
+    config.onebot.ws_path = "/"
+    rt = Runtime(config)
+    app = create_app(rt)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            hello = ws.receive_json()
+            assert hello["meta_event_type"] == "lifecycle"
+            ws.send_json({"action": "get_login_info", "params": {}, "echo": "ws"})
+            reply = ws.receive_json()
+            assert reply["status"] == "ok"
+            assert reply["echo"] == "ws"
 
 
 def test_websocket_rejects_bad_token(config: RuntimeConfig):

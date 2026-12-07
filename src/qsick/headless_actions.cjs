@@ -270,6 +270,7 @@ const REQUIREMENTS = Object.freeze({
   'group.members': ['Group', 'getAllMemberList'], 'group.member': ['Group', 'getAllMemberList'],
   'group.admins': ['Group', 'getAllMemberList'], 'group.member_count': ['Group', 'getAllMemberList'],
   'group.share_link': ['Group', 'getJoinGroupLink'], 'group.share_ark': ['Group', 'getGroupRecommendContactArkJson'],
+    'friend.share_ark': ['Buddy', 'getBuddyRecommendContactArkJson'],
   'friend.info': ['Profile', 'getUserDetailInfoByUin'],
   'set_qq_avatar': ['Profile', 'setHeader'],
   'set_qq_profile': ['Profile', 'modifyDesktopMiniProfile', 'getUserDetailInfoByUin'],
@@ -456,7 +457,7 @@ const REQUIREMENTS = Object.freeze({
   // implementation. Calling the wrong one is why every argument shape I tried returned
   // {result: 5, errMsg: ''} -- a constant error that never varied with the arguments, because it
   // was never looking at them.
-  'forward.send': ['Msg', 'multiForwardMsgWithComment'],
+  'forward.send': ['Msg', 'multiForwardMsgWithComment', 'addKernelMsgListener', 'removeKernelMsgListener'],
   'media.download': ['Msg', 'downloadRichMedia', 'addKernelMsgListener', 'removeKernelMsgListener'],
   // Voice URLs come from an OIDB exchange (0x126E_200 / 0x126D_200), not a kernel rich-media call,
   // so the only thing it needs from the service is the SSO channel.
@@ -1783,6 +1784,8 @@ function createActionDispatcher(options = {}) {
       'emoji.favorites', 'emoji.favorite.add', 'emoji.favorite.remove',
       // Destination is resolved by the handler from group_id OR user_id.
       'forward.send',
+      // Ark sharing for a friend is addressed by user_id, not group_id.
+      'friend.share_ark',
       // Same: its handler reads `group_id` and `user_id` as alternatives and rejects only when both are
       // absent. Without this exemption the private half was unreachable -- measured, `{user_id, count}`
       // failed with the group_id message while `{group_id, count}` worked.
@@ -1801,9 +1804,26 @@ function createActionDispatcher(options = {}) {
       if (typeof response.url !== 'string' || !response.url.trim() || response.url.includes('\0')) badResult('Group share link is missing or invalid');
       return { url: response.url }; // Native data only; never fetch/open the URL.
     }
+    if (op === 'friend.share_ark') {
+      const userId = id(p.user_id, 'user_id');
+      const phone = (p.phone_number === undefined || p.phone_number === '') ? '' : text(p.phone_number, 'phone_number', false);
+      const svc = service(s, 'Buddy', ['getBuddyRecommendContactArkJson']);
+      const response = await svc.getBuddyRecommendContactArkJson(String(userId), phone);
+      if (object(response) && response.result !== undefined && Number(response.result) !== 0) {
+        fail('UPSTREAM', String(response.errMsg || `getBuddyRecommendContactArkJson returned ${response.result}`), { serviceCode: Number(response.result) });
+      }
+      if (!object(response) || typeof response.arkMsg !== 'string' || !response.arkMsg) {
+        badResult('Friend share card is missing arkMsg');
+      }
+      return { ark_msg: response.arkMsg };
+    }
     if (op === 'group.share_ark') {
       const svc = service(s, 'Group', ['getGroupRecommendContactArkJson']);
-      const response = resultCode(await svc.getGroupRecommendContactArkJson(groupId));
+      const response = await svc.getGroupRecommendContactArkJson(groupId);
+      if (!object(response)) badResult('Group share card returned no object');
+      if (response.result !== undefined && Number(response.result) !== 0) {
+        fail('UPSTREAM', String(response.errMsg || `getGroupRecommendContactArkJson returned ${response.result}`), { serviceCode: Number(response.result) });
+      }
       if (typeof response.arkJson !== 'string') badResult('Group share card is missing arkJson');
       let card;
       try { card = JSON.parse(response.arkJson); } catch { badResult('Group share card is not JSON'); }
@@ -3087,15 +3107,21 @@ function createActionDispatcher(options = {}) {
       // OneBot callers build `node` segments instead, and a node's content has to be materialized before it
       // has an id -- so `source` cannot describe it. Testing for node segments rather than for `source`
       // keeps a caller that sends both from being routed into a branch that would reject every entry.
-      const looksLikeNodes = Array.isArray(p.messages)
-        && p.messages.some(n => object(n) && n.type === 'node');
-      if (object(srcChat) && Array.isArray(p.messages) && !looksLikeNodes) {
+      // OneBot names this field ``messages``; NapCat's action wrapper also
+      // accepts ``message``. QSICK advertises the former but must accept the
+      // latter so a NapCat-profile consumer can forward without special-casing.
+      const forwardEntries = Array.isArray(p.messages)
+        ? p.messages
+        : (Array.isArray(p.message) ? p.message : null);
+      const looksLikeNodes = Array.isArray(forwardEntries)
+        && forwardEntries.some(n => object(n) && n.type === 'node');
+      if (object(srcChat) && Array.isArray(forwardEntries) && !looksLikeNodes) {
         // Explicit source conversation: messages are identified by msgId within it.
         const srcType = srcChat.type === 'group' ? 2 : 1;
         const srcId = id(srcChat.id, 'source.id');
         const srcPeer = srcType === 2 ? srcId : await resolveUid(srcId);
         srcContact = { chatType: srcType, peerUid: String(srcPeer), guildId: '' };
-        msgInfos = p.messages.map(item => {
+        msgInfos = forwardEntries.map(item => {
           if (!object(item) || item.message_id === undefined) {
             invalid('each message needs message_id');
           }
@@ -3104,7 +3130,7 @@ function createActionDispatcher(options = {}) {
           const name = typeof item.name === 'string' ? item.name : '';
           return { msgId: m, senderShowName: name.slice(0, 64) };
         });
-      } else if (Array.isArray(p.messages)) {
+      } else if (Array.isArray(forwardEntries)) {
         // OneBot node list.
         //
         // A node carries either a message id (`data.id`) or message *content* (`data.content`). The
@@ -3120,7 +3146,7 @@ function createActionDispatcher(options = {}) {
         const selfUid = String(options.getIdentity().uid || '');
         if (!selfUid) fail('NOT_READY', 'The account has no uid yet; cannot materialize forward nodes');
         const infos = [];
-        for (const node of p.messages) {
+        for (const node of forwardEntries) {
           if (!object(node) || node.type !== 'node' || !object(node.data)) {
             invalid('each entry must be a node with a data object');
           }
@@ -3174,9 +3200,63 @@ function createActionDispatcher(options = {}) {
       // Passing `{}` there is a type mismatch the native binding does not reject cleanly: measured on this
       // client the call never returned at all, which blocked the JS thread and with it every later action
       // (`loop-ticks.txt` stops advancing and the only way out is a restart).
+      // Capture the card that was already at the top before sending. The
+      // native record is published asynchronously and its msgTime can be
+      // zero or slightly behind this process's clock, so "newer than now"
+      // alone is not a reliable test; a different msgId is.
+      let previousMessageId = '';
+      try {
+        const before = await svc.getAioFirstViewLatestMsgs(dstContact, 1);
+        const beforeList = object(before) && Array.isArray(before.msgList) ? before.msgList : [];
+        if (object(beforeList[0]) && beforeList[0].msgId !== undefined) {
+          previousMessageId = String(beforeList[0].msgId);
+        }
+      } catch (_) { /* a missing baseline only weakens the newness check */ }
       const startedAt = Math.floor(Date.now() / 1000);
-      const ack = resultCode(await svc.multiForwardMsgWithComment(
-        msgInfos, srcContact, dstContact, [], new Map()));
+      // The ack has no message id; the client publishes the card through
+      // NodeIKernelMsgListener/onMsgInfoListUpdate. Listen for it instead of
+      // polling the latest card, which can lag behind the native record.
+      let forwardHandle = null;
+      let forwardSettled = false;
+      let forwardResolve = () => {};
+      const selfUin = String(options.getIdentity().uin || '');
+      const receipt = new Promise((resolve) => { forwardResolve = resolve; });
+      const finishReceipt = (value) => {
+        if (forwardSettled) return;
+        forwardSettled = true;
+        try { if (forwardHandle !== null) svc.removeKernelMsgListener(forwardHandle); } catch (_) { /* gone */ }
+        forwardResolve(value);
+      };
+      const receiptTimer = setTimeout(() => finishReceipt(''), 3500);
+      try {
+        forwardHandle = svc.addKernelMsgListener({
+          onMsgInfoListUpdate: (payload) => {
+            let list = payload;
+            if (list && !Array.isArray(list) && Array.isArray(list[0])) list = list[0];
+            if (!Array.isArray(list)) return;
+            for (const item of list) {
+              if (!object(item)) continue;
+              if (String(item.chatType) !== String(dstType)) continue;
+              if (String(item.peerUid) !== String(dstPeer)) continue;
+              const sender = String(item.senderUin || (item.sender && item.sender.uin) || '');
+              if (selfUin && sender && sender !== selfUin) continue;
+              const mid = item.msgId === undefined ? '' : String(item.msgId);
+              if (mid) { finishReceipt(mid); return; }
+            }
+          },
+        });
+      } catch (_) {
+        finishReceipt('');
+      }
+      let ack;
+      try {
+        ack = resultCode(await svc.multiForwardMsgWithComment(
+          msgInfos, srcContact, dstContact, [], new Map()));
+      } catch (error) {
+        clearTimeout(receiptTimer);
+        finishReceipt('');
+        throw error;
+      }
       if (session() !== s) fail('NOT_READY', 'QQNT session changed during forward send');
       // The ack carries no message id; the card is published asynchronously.
       //
@@ -3185,20 +3265,27 @@ function createActionDispatcher(options = {}) {
       // accepts it only if it appeared after the call started. Bounded on purpose: a client that cannot answer
       // still gets `message_id: 0` rather than a stalled action.
       let messageId = 0;
+      const eventMessageId = await receipt;
+      clearTimeout(receiptTimer);
+      if (eventMessageId) messageId = eventMessageId;
       const resId = ack && ack.resId ? String(ack.resId) : '';
       // Reuse `svc`: it is already this session's Msg service. Asking `service()` for a second one re-validates
       // and can throw, which would abandon the lookup entirely -- measured as a 0.3 s return with no id even
       // though the very same method answers fine when the history action calls it.
-      for (let attempt = 0; attempt < 4 && !messageId; attempt += 1) {
+      for (let attempt = 0; attempt < 12 && !messageId; attempt += 1) {
         try {
-          if (attempt) await new Promise(resolve => setTimeout(resolve, 400));
+          if (attempt) await new Promise(resolve => setTimeout(resolve, 250));
           const latest = await svc.getAioFirstViewLatestMsgs(dstContact, 1);
           const list = object(latest) && Array.isArray(latest.msgList) ? latest.msgList : [];
           const newest = list[0];
           if (!object(newest)) continue;
+          const candidate = resultId(newest.msgId, 'msgId');
           const sentAt = Number(newest.msgTime) || 0;
-          // Only accept a message that appeared after this call started; otherwise it is the previous card.
-          if (sentAt >= startedAt) messageId = resultId(newest.msgId, 'msgId');
+          // Prefer a different id from the baseline; fall back to the
+          // timestamp when the baseline could not be read.
+          if (candidate !== previousMessageId || (!previousMessageId && sentAt >= startedAt)) {
+            messageId = candidate;
+          }
         } catch (_) { /* keep trying, the forward itself already succeeded */ }
       }
       return { message_id: messageId, res_id: resId };
@@ -4415,18 +4502,38 @@ function createActionDispatcher(options = {}) {
 
     const writer = new oidb.ProtoWriter().varint(1, targetId);
     if (isGroup) writer.varint(2, groupRaw); else writer.varint(5, targetId);
-    // `ext` is optional in NapCat's proto (`ext: ProtoField(6, ScalarType.UINT32, true)`), so a zero
-    // is omitted rather than written as `30 00`. Measured: writing it produced
-    // `result=145 请求包解析失败` on an otherwise correct packet.
-    const body = writer.toBuffer();
-
-    let sent;
-    try {
-      sent = await sendOidbThrough(s, 0xED3, 1, body,
-        p.timeout_ms === undefined ? 15000 : integer(p.timeout_ms, 'timeout_ms', 1000, 60000),
-        1);
-    } catch (error) {
-      fail('UPSTREAM', String((error && error.message) || error).slice(0, 300), {
+    // NapCat's SendPoke sets `ext: 0` in the protobuf payload and builds
+    // 0xED3_1 with isUid=true (field 12 = 1). QSICK used to omit `ext`;
+    // QQ answers that with result=145 ("request packet parse failed").
+    // Keep the old shape as the first variant for older clients, then try
+    // the NapCat-compatible shape and the other reserve flag. Only a
+    // transport/parse failure retries, so a successful poke is never sent
+    // twice.
+    const variants = [
+      { ext: false, reserved: 1 },
+      { ext: true, reserved: 1 },
+      { ext: false, reserved: 0 },
+      { ext: true, reserved: 0 },
+    ];
+    let sent = null;
+    let lastError = null;
+    for (const variant of variants) {
+      const writer = new oidb.ProtoWriter().varint(1, targetId);
+      if (isGroup) writer.varint(2, groupRaw); else writer.varint(5, targetId);
+      if (variant.ext) writer.varint(6, 0);
+      try {
+        sent = await sendOidbThrough(s, 0xED3, 1, writer.toBuffer(),
+          p.timeout_ms === undefined ? 15000 : integer(p.timeout_ms, 'timeout_ms', 1000, 60000),
+          variant.reserved);
+        break;
+      } catch (error) {
+        lastError = error;
+        const message = String((error && error.message) || error);
+        if (!/result=145|parse failed|解析失败/.test(message)) break;
+      }
+    }
+    if (!sent) {
+      fail('UPSTREAM', String((lastError && lastError.message) || lastError || 'poke failed').slice(0, 300), {
         command: 0xED3, sub_command: 1, user_id: targetId,
       });
     }

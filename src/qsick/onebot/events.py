@@ -71,7 +71,7 @@ class EventMapper:
         if cmd in ("message.group", "message.private", "message.sent"):
             return [await self.message(Message.from_payload(event.json()), sent=cmd == "message.sent")]
         if cmd.startswith("notice."):
-            built = self._notice(cmd, event.json())
+            built = await self._notice(cmd, event.json())
             return [] if built is None else [built]
         if cmd in ("trace.call", "trace.send", "trace.recv"):
             payload = event.json()
@@ -221,10 +221,12 @@ class EventMapper:
     #: be arriving only to be discarded, which is worse than not sending it.
     NOT_ONEBOT_NOTICES = frozenset({"group_whole_ban"})
 
-    def _notice(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    async def _notice(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         notice_type = cmd.split(".", 1)[1] if "." in cmd else "unknown"
         if notice_type in self.NOT_ONEBOT_NOTICES:
             return None
+        if notice_type in ("essence", "group_msg_emoji_like"):
+            await self._enrich_seq_notice(payload, notice_type)
         out: dict[str, Any] = {
             "post_type": "notice",
             "notice_type": notice_type,
@@ -233,6 +235,42 @@ class EventMapper:
         }
         out.update(payload)
         return out
+
+    async def _enrich_seq_notice(self, payload: dict[str, Any], notice_type: str) -> None:
+        """Resolve the message id a reaction/essence tip only carries by seq.
+
+        QQ's group reaction and essence gray tips name the target message by
+        ``msgSeq``; NapCat enriches them from its message cache, and the
+        SnowLuma adapter expects ``message_id`` (and, for essence,
+        ``sender_id``). QSICK has the same cache, so resolve it here instead
+        of emitting the otherwise-unavoidable sentinel 0.
+        """
+        group_id = payload.get("group_id")
+        seq = payload.get("message_seq", payload.get("seq"))
+        try:
+            group_number = int(group_id)
+            sequence = int(seq)
+        except (TypeError, ValueError):
+            return
+        if group_number <= 0 or sequence <= 0:
+            return
+        finder = getattr(self.store, "find_seq", None)
+        if not callable(finder):
+            return
+        try:
+            message = await asyncio.to_thread(finder, "group", group_number, sequence)
+        except Exception:  # noqa: BLE001 - notice enrichment is best effort
+            return
+        if message is None:
+            return
+        message_id = int(getattr(message, "message_id", 0) or 0)
+        if message_id > 0:
+            payload["message_id"] = message_id if message_id <= 9007199254740991 else str(message_id)
+        payload["message_seq"] = str(sequence)
+        if notice_type == "essence":
+            sender = int(getattr(message, "sender_uin", 0) or 0)
+            if sender > 0:
+                payload["sender_id"] = sender
 
     def _request(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any]:
         request_type = cmd.split(".", 1)[1] if "." in cmd else "unknown"

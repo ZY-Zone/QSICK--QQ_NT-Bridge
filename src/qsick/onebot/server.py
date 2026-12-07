@@ -469,6 +469,16 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
             await hub.remove_ws(ws)
             ws_log.info("onebot websocket disconnected", clients=len(hub._websockets))
 
+    # Keep the configured path and also accept the two conventional OneBot
+    # paths. Consumers such as SnowLuma's adapter connect to the bare origin
+    # (``ws://host:port``), while NapCat deployments commonly mount ``/ws``.
+    if config.enable_ws and ws_protocol != "milky":
+        configured_ws = route_path(config.ws_path)
+        for alias in ("/", "/ws"):
+            alias_path = route_path(alias)
+            if alias_path != configured_ws:
+                app.add_api_websocket_route(alias_path, websocket_endpoint)
+
     if config.enable_sse and http_protocol != "milky":
 
         @app.get(route_path(config.sse_path))

@@ -16,6 +16,8 @@ from types import SimpleNamespace
 import json
 
 from qsick.onebot.events import EventMapper
+from qsick.protocol.message import Message
+from qsick.storage import MemoryStore
 from qsick.transport.base import PacketEvent
 
 SELF = 3905548034
@@ -83,3 +85,28 @@ async def test_input_status_is_dropped_when_the_uid_cannot_be_resolved():
     mapper = _mapper(forward_noise=True)
     mapper.uid_to_uin = lambda uid: ""
     assert await mapper.map(_event("noise", "noise.input_status", payload)) == []
+
+
+async def test_essence_and_reaction_notices_resolve_message_id_from_seq():
+    """A gray tip names the target only by seq; consumers need the real id."""
+    store = MemoryStore()
+    store.put(Message(
+        message_id=9001, seq=77, time=1, chat_type="group", chat_id=456,
+        sender_uin=321, sender_name="sender",
+    ))
+    mapper = EventMapper(SimpleNamespace(forward_noise=False), store, None, self_id=SELF)
+
+    essence = await mapper.map(_event("notice", "notice.essence", {
+        "group_id": 456, "message_id": 0, "message_seq": "77",
+        "operator_id": 654, "sub_type": "add",
+    }))
+    assert essence[0]["message_id"] == 9001
+    assert essence[0]["message_seq"] == "77"
+    assert essence[0]["sender_id"] == 321
+
+    reaction = await mapper.map(_event("notice", "notice.group_msg_emoji_like", {
+        "group_id": 456, "user_id": 654, "message_seq": "77",
+        "is_add": True, "likes": [{"emoji_id": "128", "count": 1}],
+    }))
+    assert reaction[0]["message_id"] == 9001
+    assert reaction[0]["message_seq"] == "77"

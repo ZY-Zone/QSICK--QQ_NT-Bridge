@@ -22,9 +22,49 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
-      "op": "ArkSharePeer",
-      "wire": "pending"
+      "params": [
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": ""
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": ""
+        },
+        {
+          "name": "phone_number",
+          "kind": "str",
+          "required": false,
+          "default": "",
+          "desc": ""
+        }
+      ],
+      "wire": "core"
+    },
+    {
+      "name": "ArkShareGroup",
+      "module": "extended/arksharegroup",
+      "class": "ArkShareGroupAction",
+      "category": "extended",
+      "summary": "获取群分享 Ark 卡片",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": true,
+          "default": null,
+          "desc": ""
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "_del_group_notice",
@@ -1472,9 +1512,23 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
-      "op": "get_group_detail_info",
-      "wire": "pending"
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": true,
+          "default": null,
+          "desc": ""
+        },
+        {
+          "name": "no_cache",
+          "kind": "bool",
+          "required": false,
+          "default": false,
+          "desc": ""
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "get_group_file_system_info",
@@ -3201,9 +3255,30 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
-      "op": "send_ark_share",
-      "wire": "pending"
+      "params": [
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": ""
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": ""
+        },
+        {
+          "name": "phone_number",
+          "kind": "str",
+          "required": false,
+          "default": "",
+          "desc": ""
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "send_custom_face",
@@ -3261,9 +3336,16 @@
       "summary": "",
       "status": "implemented",
       "read_only": false,
-      "params": [],
-      "op": "send_group_ark_share",
-      "wire": "pending"
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": true,
+          "default": null,
+          "desc": ""
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "send_group_forward_msg",
