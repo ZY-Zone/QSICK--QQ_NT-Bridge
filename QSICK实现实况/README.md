@@ -26,12 +26,19 @@
 - `get_group_notifications`：补齐完整 GroupNotification 联合类型。
 - `group_join_request` / `group_invited_join_request` / `group_invitation`：在事件发出前关联 pending notification，填入 `notification_seq` / `invitation_seq`；找不到 pending 行时跳过，不伪造。
 - `get_user_profile`：`long_nick` 映射为 `bio/personal_note`；宿主没有的 level/country/city/school 仍保持空值。
+- `get_impl_info`：补 `qq_protocol_version`（启动版本/固定构建）与平台类型；2026-12-08 实机返回 `9.9.33-52230`。
+- `get_friend_list` / `get_friend_info`：改用原生 `friend.categories`，补齐 `category_id/category_name`；2026-12-08 实机验证。
+- `recall_private_message` / `recall_group_message`：与 reference 的缓存/历史解析一致，已有 retcode 0 证据，状态改为已实现。
+- `accept_group_invitation` / `reject_group_invitation`：通知类型码修正为 Invite=22；待真实邀请复测。
+- `mark_message_as_read`：SsoReadedReport 在当前客户端报 `request body decode failed`，已回退 `setMsgRead`；返回 ok 但回退仍会整会话已读，状态保持部分。
+- `get_resource_temp_url`：NTV2 `reserved` 改为 0 后实机仍报 `result=145`，未取得 URL，状态保持部分。
+
 
 Milky 动作状态（65）：
 
 | 支持 | 部分 | 不支持 |
 |---:|---:|---:|
-| 47 | 18 | 0 |
+| 52 | 13 | 0 |
 
 ## 2026-12-07 实机验证
 

@@ -1663,15 +1663,31 @@ function createActionDispatcher(options = {}) {
           .varint(3, sentAt)
           .varint(4, Number(msgSeq)));
       }
-      const svc = service(s, 'Msg', ['sendSsoCmdReqByContend']);
-      const response = await svc.sendSsoCmdReqByContend(
-        'trpc.msg.msg_svc.MsgService.SsoReadedReport', report.toBuffer());
-      if (object(response) && response.result !== undefined
-          && Number(response.result) !== 0 && !response.rspbuffer && !response.rsp) {
-        fail('SERVICE_ERROR', String(response.errMsg
-          || `SsoReadedReport returned ${response.result}`));
+      try {
+        const svc = service(s, 'Msg', ['sendSsoCmdReqByContend']);
+        const response = await svc.sendSsoCmdReqByContend(
+          'trpc.msg.msg_svc.MsgService.SsoReadedReport', report.toBuffer());
+        if (object(response) && response.result !== undefined
+            && Number(response.result) !== 0 && !response.rspbuffer && !response.rsp) {
+          fail('SERVICE_ERROR', String(response.errMsg
+            || `SsoReadedReport returned ${response.result}`));
+        }
+        return { message_id: msgId, message_seq: msgSeq, chat_type: chatType === 2 ? 'group' : 'private',
+          read: true, via: 'SsoReadedReport' };
+      } catch (seqError) {
+        // The custom SSO channel is lossy for binary bodies on some Windows
+        // builds ("request body decode failed"). Keep the API usable, but be
+        // explicit that this fallback marks the whole conversation.
+        const legacy = service(s, 'Msg', ['setMsgRead']);
+        const peer = { chatType, peerUid: String(peerUid), guildId: '' };
+        const fallback = await legacy.setMsgRead(peer);
+        if (object(fallback) && fallback.result !== undefined && Number(fallback.result) !== 0) {
+          fail('SERVICE_ERROR', String(fallback.errMsg || 'The read receipt was refused'));
+        }
+        return { message_id: msgId, message_seq: msgSeq,
+          chat_type: chatType === 2 ? 'group' : 'private', read: true,
+          via: 'setMsgRead-fallback', sequence_fallback: String(seqError && seqError.message || seqError).slice(0, 200) };
       }
-      return { message_id: msgId, message_seq: msgSeq, chat_type: chatType === 2 ? 'group' : 'private', read: true };
     }
     if (op === 'message.get') {
       const msgId = id(p.message_id, 'message_id', true);

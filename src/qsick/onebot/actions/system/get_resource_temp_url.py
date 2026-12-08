@@ -99,7 +99,10 @@ class GetResourceTempUrlAction(Action):
             "command": command,
             "sub_command": 200,
             "body_hex": body.hex(),
-            "reserved": 1,
+            # NTV2 rich-media OIDB uses isReserved=false (Lagrange OidbService
+            # and acidify both default to 0). Sending 1 makes QQ reject the
+            # request body with result=145.
+            "reserved": 0,
         }, "resource temp url")
         error = int(result.get("error_code") or 0)
         if error:

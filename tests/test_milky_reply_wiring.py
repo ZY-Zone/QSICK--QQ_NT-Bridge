@@ -22,8 +22,8 @@ def reply(api, data):
 def test_impl_info_uses_spec_fields_without_guessing_qq_version():
     data = MilkyProtocol().local_reply("get_impl_info")["data"]
     assert data["milky_version"] == "1.3"
-    assert data["qq_protocol_type"] == "windows"
-    assert data["qq_protocol_version"] == ""
+    assert data["qq_protocol_type"] in {"windows", "linux", "macos"}
+    assert data["qq_protocol_version"]
 
 
 def test_send_receipt_decimal_strings_are_losslessly_converted():

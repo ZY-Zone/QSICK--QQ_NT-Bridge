@@ -396,3 +396,82 @@ def test_forward_card_without_res_id_is_indexed_by_its_message_id(tmp_path):
     assert rows and rows[0]["message_id"] == "324"
     assert rows[0]["context_kind"] == "forward"
     store.close()
+
+
+def test_group_invitation_uses_the_invite_notification_type():
+    from protocols.milky.actions import _group_decision
+
+    action, params = _group_decision({
+        "group_id": 1, "invitation_seq": 2, "notification_type": "invited_join_request",
+    }, approve=True)
+    assert action == "set_group_add_request"
+    assert params["type"] == 22
+
+
+def test_friend_list_uses_native_categories():
+    from types import SimpleNamespace
+    from qsick.onebot.actions.friend import get_friend_list as module
+
+    async def fake_call(ctx, op, params, what=""):
+        assert op == "friend.categories"
+        return [{
+            "categoryId": 7, "categoryName": "friends",
+            "buddyList": [{"uin": 2, "user_id": 2, "nickname": "n", "remark": ""}],
+        }]
+
+    original = module.call
+    module.call = fake_call
+    try:
+        ctx = SimpleNamespace(config=SimpleNamespace(onebot=SimpleNamespace(cache_seconds=0)))
+        rows = asyncio.run(module._handle(ctx))
+    finally:
+        module.call = original
+    assert rows[0]["category_id"] == 7
+    assert rows[0]["category_name"] == "friends"
+
+
+def test_friend_info_requests_category_enrichment():
+    from protocols.milky import actions
+
+    action, params = actions.resolve("get_friend_info", {"user_id": 2})
+    assert action == "get_stranger_info"
+    assert params["include_category"] is True
+
+
+def test_accept_group_invitation_supplies_the_invite_type():
+    from protocols.milky.actions import resolve
+
+    action, params = resolve("accept_group_invitation", {"group_id": 1, "invitation_seq": 2})
+    assert action == "set_group_add_request"
+    assert params["type"] == 22
+    assert params["approve"] is True
+
+
+def test_resource_temp_url_uses_ntv2_reserved_zero():
+    from types import SimpleNamespace
+    from qsick.onebot.actions.system import get_resource_temp_url as module
+
+    captured = {}
+    async def fake_call(ctx, op, params, what=""):
+        assert op == "oidb.call"
+        captured.update(params)
+        return {"error_code": 1, "body_hex": ""}
+
+    original = module.call
+    module.call = fake_call
+    try:
+        ctx = SimpleNamespace(runtime=SimpleNamespace(_uid_to_uin={"u_self": "1"}),
+                              self_id=1, account="1")
+        # Base64url of a tiny protobuf FileId with appId 1407.
+        import base64
+        from qsick.protocol import pb
+        raw = pb.message({3: pb.varint_field(3, 1), 4: pb.varint_field(4, 1407)})
+        resource = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        try:
+            asyncio.run(module.GetResourceTempUrlAction().run(ctx, resource_id=resource))
+        except Exception:
+            pass
+    finally:
+        module.call = original
+    assert captured["reserved"] == 0
+    assert captured["command"] == 0x11C4

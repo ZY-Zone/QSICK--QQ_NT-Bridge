@@ -28,6 +28,8 @@ HTTP 路由（`/api/{api}`、`/event`）不在这里：适配器只管格式，�
 
 from __future__ import annotations
 
+import os
+import sys
 from typing import Any
 
 from ..base import ChatProtocol, PartError
@@ -98,8 +100,8 @@ class MilkyProtocol(ChatProtocol):
             "data": {
                 "impl_name": "QSICK",
                 "impl_version": _version(),
-                "qq_protocol_version": "",  # 未获得运行中 QQ 的版本，不猜。
-                "qq_protocol_type": "windows",
+                "qq_protocol_version": _qq_protocol_version(),
+                "qq_protocol_type": _qq_protocol_type(),
                 "milky_version": "1.3",
                 "protocol_name": "Milky",  # 兼容既有扩展字段
                 "protocol_version": "1.3",
@@ -258,6 +260,33 @@ class MilkyProtocol(ChatProtocol):
             "events_supported": 3,
             "events_pending_host": 7,
         }
+
+
+def _qq_protocol_version() -> str:
+    """Version of the QQ client QSICK is pinned to.
+
+    The injected client does not expose its build through a stable public
+    callback, so prefer the version the process was started with and fall back
+    to the launcher's pinned build. This is still the real client version, not
+    a protocol guess.
+    """
+    for name in ("QSICK_QQ_VERSION", "QSICK_CLIENT_VERSION"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    try:
+        from qsick.launcher import PINNED_VERSION
+        return str(PINNED_VERSION or "")
+    except Exception:  # noqa: BLE001 - metadata is optional for this informational API
+        return ""
+
+
+def _qq_protocol_type() -> str:
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "macos"
+    return "windows"
 
 
 def _version() -> str:

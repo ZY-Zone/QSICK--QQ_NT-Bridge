@@ -57,7 +57,6 @@ SUPPORTED: dict[str, str] = {
     "get_friend_list": "get_friend_list",
     "get_peer_pins": "get_peer_pins",
     "set_peer_pin": "set_peer_pin",
-    "get_friend_info": "get_stranger_info",
     "get_group_list": "get_group_list",
     "get_group_info": "get_group_info",
     "get_group_member_list": "get_group_member_list",
@@ -293,7 +292,9 @@ def _group_notifications(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 #: `handle async message fail`（实机验证：同一 seq 带 `type=7` 立刻成功，见
 #: `实测/20261202T153422`）。`join_request` 的类型码是 7（列表里所有入群申请都是 7）。
 #: `invited_join_request` 的真实码还没有实测数据，所以**不猜**——留空让调用方看明确失败。
-_KERNEL_NOTIFY_TYPE = {"join_request": 7, "invited_join_request": 1}
+# QQNT `GroupNotifyMsgType`: 7 is an ordinary join request; 22 is an invite
+# notification (the same code `get_group_notices` exposes as `invited_join_request`).
+_KERNEL_NOTIFY_TYPE = {"join_request": 7, "invited_join_request": 22}
 
 
 def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict[str, Any]]:
@@ -324,11 +325,34 @@ def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict
 
 
 def _accept_group_request(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    return _group_decision(params, approve=True)
+    body = dict(params)
+    body.setdefault("notification_type", "join_request")
+    return _group_decision(body, approve=True)
 
 
 def _reject_group_request(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    return _group_decision(params, approve=False)
+    body = dict(params)
+    body.setdefault("notification_type", "join_request")
+    return _group_decision(body, approve=False)
+
+
+def _accept_group_invitation(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    body = dict(params)
+    body["notification_type"] = "invited_join_request"
+    return _group_decision(body, approve=True)
+
+
+def _reject_group_invitation(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    body = dict(params)
+    body["notification_type"] = "invited_join_request"
+    return _group_decision(body, approve=False)
+
+
+def _friend_info(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """FriendEntity includes the category, unlike the generic UserProfile."""
+    body = dict(params)
+    body["include_category"] = True
+    return "get_stranger_info", body
 
 
 #: Milky API -> 解析函数。函数返回 `(内部动作名, 内部参数)`。
@@ -343,10 +367,11 @@ DYNAMIC: dict[str, Callable[[dict[str, Any]], tuple[str, dict[str, Any]]]] = {
     "get_group_essence_messages": _essence_page,
     "set_group_essence_message": _essence,
     "get_group_notifications": _group_notifications,
+    "get_friend_info": _friend_info,
     "accept_group_request": _accept_group_request,
     "reject_group_request": _reject_group_request,
-    "accept_group_invitation": _accept_group_request,
-    "reject_group_invitation": _reject_group_request,
+    "accept_group_invitation": _accept_group_invitation,
+    "reject_group_invitation": _reject_group_invitation,
 }
 
 

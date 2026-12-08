@@ -2771,6 +2771,13 @@
           "required": false,
           "default": false,
           "desc": ""
+        },
+        {
+          "name": "include_category",
+          "kind": "bool",
+          "required": false,
+          "default": false,
+          "desc": "附带好友分组"
         }
       ],
       "wire": "core"
