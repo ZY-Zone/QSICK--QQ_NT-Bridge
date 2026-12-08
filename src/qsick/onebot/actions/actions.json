@@ -2778,6 +2778,13 @@
           "required": false,
           "default": false,
           "desc": "附带好友分组"
+        },
+        {
+          "name": "full_profile",
+          "kind": "bool",
+          "required": false,
+          "default": false,
+          "desc": "补充 OIDB 0xFE1_2 资料"
         }
       ],
       "wire": "core"

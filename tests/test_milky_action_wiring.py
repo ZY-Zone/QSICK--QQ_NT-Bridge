@@ -269,7 +269,7 @@ def test_a_notification_that_is_not_a_join_request_is_refused_with_a_reason():
     with pytest.raises(BridgeError) as caught:
         asyncio.run(MilkyBridge(runtime).prepare(
             "accept_group_request", {"account": "1", "notification_seq": 88}))
-    assert "not a join request" in str(caught.value)
+    assert "not a join request or invitation" in str(caught.value)
 
 
 def test_group_decision_refuses_when_the_notification_is_gone():

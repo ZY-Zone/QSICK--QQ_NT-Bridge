@@ -346,3 +346,26 @@ async def test_the_pending_row_wins_when_history_also_matches():
     ]})
     await SetGroupAddRequestAction().run(ctx, flag="group:%s:u_a" % ACCOUNTS.group_text, approve=True)
     assert ctx.seen[1][1]["seq"] == "new"
+
+
+def test_invite_approval_uses_napcat_type_one():
+    import asyncio
+    from types import SimpleNamespace
+    from qsick.onebot.actions.request import set_group_add_request as module
+
+    async def fake_call(ctx, op, payload, what=""):
+        assert op == "group.request.operate"
+        assert payload["type"] == 1
+        assert payload["doubt"] is False
+        return {}
+
+    original = module.call
+    module.call = fake_call
+    try:
+        out = asyncio.run(module._handle(SimpleNamespace(), flag="123",
+                                          sub_type="invite", approve=True,
+                                          group_id="456"))
+    finally:
+        module.call = original
+    assert out["action"] == "agree"
+    assert out["sub_type"] == "invite"

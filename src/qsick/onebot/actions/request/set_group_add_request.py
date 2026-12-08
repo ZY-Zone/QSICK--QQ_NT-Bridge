@@ -82,10 +82,16 @@ async def _handle(ctx: Any, flag: str = "", sub_type: str = "", approve: Any = T
     seq, row_doubt = await _resolve_flag(ctx, str(flag))
     request_type = sub_type or (str(type) if isinstance(type, str) else "")
     agreed = approve in (True, "true", 1, "1")
+    invite = request_type in ("invite", "invited_join_request")
     payload: dict[str, Any] = {"seq": seq, "action": _ACTIONS["agree" if agreed else "refuse"]}
     # `type` doubles as the OneBot sub-type string and the kernel's numeric notify type. A numeric
     # value is passed through; a string is not, because it means add/invite rather than a notify type.
-    if isinstance(type, int) and not isinstance(type, bool):
+    if invite:
+        # NapCat synthesizes the qun.invite card as GroupNotify type=1 with
+        # doubt=false; that is the shape operateSysNotify accepts.
+        payload["type"] = 1
+        payload["doubt"] = False
+    elif isinstance(type, int) and not isinstance(type, bool):
         payload["type"] = type
     if group_id not in (None, ""):
         payload["group_code"] = str(group_id)
@@ -100,9 +106,9 @@ async def _handle(ctx: Any, flag: str = "", sub_type: str = "", approve: Any = T
     # 复合 flag 的桶由 `_resolve_flag` 查出来；老调用方显式传的 `doubt` 优先。
     # Omitted means false, which is what every earlier caller sent -- so a caller that does not know
     # about the field keeps behaving exactly as before.
-    if doubt not in (None, ""):
+    if doubt not in (None, "") and not invite:
         payload["doubt"] = doubt in (True, "true", 1, "1")
-    elif row_doubt is not None:
+    elif row_doubt is not None and not invite:
         payload["doubt"] = row_doubt
     result = await call(ctx, "group.request.operate", payload, "handle group request")
     out: dict[str, Any] = {"flag": seq, "action": payload["action"]}

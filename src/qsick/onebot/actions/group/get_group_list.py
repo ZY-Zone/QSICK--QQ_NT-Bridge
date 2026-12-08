@@ -40,6 +40,26 @@ async def _handle(ctx: Any, **_: Any) -> list[dict[str, Any]]:
         }
         for group in groups
     ]
+    # The group-list event is cache-backed and often only carries the basic
+    # fields. Fetch the detail for rows that are still missing the optional
+    # GroupEntity facts; do not issue one query per complete row.
+    optional = ("remark", "created_time", "description", "question", "announcement")
+    for row in result:
+        if all(row.get(key) not in (None, "") for key in optional):
+            continue
+        try:
+            detail = await call(ctx, "group.info", {
+                "group_id": row["group_id"], "no_cache": False,
+            }, "get group detail")
+        except Exception:  # noqa: BLE001 - the list remains usable
+            continue
+        if not isinstance(detail, dict):
+            continue
+        for key in optional:
+            if row.get(key) in (None, "") and detail.get(key) not in (None, ""):
+                row[key] = detail[key]
+        if row.get("owner") in (None, "") and detail.get("owner") not in (None, ""):
+            row["owner"] = detail["owner"]
     if ttl > 0:
         ctx.cache.set("group.list", result, ttl)
     return result

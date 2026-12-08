@@ -183,25 +183,34 @@ class MilkyBridge:
         rows = (data or {}).get("notifies") or []
         row = next((item for item in rows
                     if str(item.get("flag") or item.get("seq") or "") == wanted), None)
+        invite = (str(body.get("notification_type") or "") == "invited_join_request"
+                  or api.endswith("invitation"))
         if row is None:
-            raise BridgeError(f"no pending group notification with seq {wanted}", -404)
+            # An invitation can arrive as an ark card whose msgseq is the kernel
+            # sequence, while getSingleScreenNotifies (and even the 0x10C0
+            # fallback on this build) does not list type 22. The card is still
+            # actionable: operateSysNotify takes the seq and type directly.
+            if invite and wanted.isdigit() and body.get("group_id") not in (None, ""):
+                row = {"type": 1, "group_id": body["group_id"], "doubt": False}
+            else:
+                raise BridgeError(f"no pending group notification with seq {wanted}", -404)
+        kind = int(row.get("type") or 0)
         # 11 = 成员退群、12 = 取消管理员：这些行只是通知，客户端不接受对它们的审批。
-        # 报"不是加群申请"比让内核回 `handle async message fail` 更接近真相。
-        if row.get("type") != 7:
+        # 只有 type 7（入群申请）和 type 22（邀请入群）可以审批。
+        if kind not in (7, 22, 1):
             raise BridgeError(
-                f"seq {wanted} is not a join request (kernel type {row.get('type')}); "
-                "only type 7 can be approved or refused", -400)
+                f"seq {wanted} is not a join request or invitation (kernel type {kind}); "
+                "only type 7, 1 and 22 can be approved or refused", -400)
         params: dict[str, Any] = {
             "account": account,
             "flag": wanted,
             "approve": api.startswith("accept"),
+            "type": kind,
         }
-        if row.get("type") not in (None, ""):
-            params["type"] = int(row["type"])
         if row.get("group_id") not in (None, ""):
             params["group_id"] = row["group_id"]
         # 桶标记必须与通知所在桶一致，否则客户端去另一个列表里找这条通知。
-        params["doubt"] = bool(row.get("doubt"))
+        params["doubt"] = bool(row.get("doubt", False)) if kind in (1, 22) else bool(row.get("doubt"))
         if not params["approve"] and body.get("reason"):
             params["reason"] = str(body["reason"])
         return "set_group_add_request", params

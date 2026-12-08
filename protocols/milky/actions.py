@@ -53,7 +53,6 @@ class UnknownAction(PartError):
 SUPPORTED: dict[str, str] = {
     # ---------------------------------------------------------------- 系统（13）
     "get_login_info": "get_login_info",
-    "get_user_profile": "get_stranger_info",
     "get_friend_list": "get_friend_list",
     "get_peer_pins": "get_peer_pins",
     "set_peer_pin": "set_peer_pin",
@@ -294,7 +293,7 @@ def _group_notifications(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 #: `invited_join_request` 的真实码还没有实测数据，所以**不猜**——留空让调用方看明确失败。
 # QQNT `GroupNotifyMsgType`: 7 is an ordinary join request; 22 is an invite
 # notification (the same code `get_group_notices` exposes as `invited_join_request`).
-_KERNEL_NOTIFY_TYPE = {"join_request": 7, "invited_join_request": 22}
+_KERNEL_NOTIFY_TYPE = {"join_request": 7, "invited_join_request": 1}
 
 
 def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict[str, Any]]:
@@ -317,6 +316,11 @@ def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict
     # `is_filtered` 决定客户端去哪个桶里找这条通知；给错桶就是"列表里有、却批不了"。
     if params.get("is_filtered") is not None:
         body["doubt"] = bool(params.get("is_filtered"))
+    elif kind == "invited_join_request":
+        # NapCat synthesizes an invitation notification with type=1 and
+        # doubt=false from the qun.invite ark card; that is the shape
+        # operateSysNotify accepts on QQNT.
+        body["doubt"] = False
     if not approve and params.get("reason"):
         body["reason"] = str(params["reason"])
     if params.get("account") is not None:
@@ -348,6 +352,12 @@ def _reject_group_invitation(params: dict[str, Any]) -> tuple[str, dict[str, Any
     return _group_decision(body, approve=False)
 
 
+def _user_profile(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    body = dict(params)
+    body["full_profile"] = True
+    return "get_stranger_info", body
+
+
 def _friend_info(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """FriendEntity includes the category, unlike the generic UserProfile."""
     body = dict(params)
@@ -368,6 +378,7 @@ DYNAMIC: dict[str, Callable[[dict[str, Any]], tuple[str, dict[str, Any]]]] = {
     "set_group_essence_message": _essence,
     "get_group_notifications": _group_notifications,
     "get_friend_info": _friend_info,
+    "get_user_profile": _user_profile,
     "accept_group_request": _accept_group_request,
     "reject_group_request": _reject_group_request,
     "accept_group_invitation": _accept_group_invitation,

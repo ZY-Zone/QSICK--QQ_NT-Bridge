@@ -177,8 +177,13 @@ def convert(api: str, data: Any) -> Any:
     if api == "get_history_messages":
         out = _list(data, "messages", _message)
         out["messages"].sort(key=lambda item: item["message_seq"])
-        # No pagination cursor can be inferred from an arbitrary/filtered batch.
-        out.setdefault("next_message_seq", None)
+        # Lagrange computes the next cursor from the oldest returned sequence.
+        # An arbitrary/filtered batch with no rows has no honest cursor.
+        if out["messages"]:
+            next_seq = min(item["message_seq"] for item in out["messages"]) - 1
+            out["next_message_seq"] = next_seq if next_seq > 0 else None
+        else:
+            out["next_message_seq"] = None
         return out
     if api == "get_forwarded_messages":
         return _list(data, "messages", _forward)

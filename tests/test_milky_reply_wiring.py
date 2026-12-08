@@ -132,7 +132,7 @@ def test_message_wrap_and_history_sort_without_id_as_sequence():
     assert "group" not in data  # No invented default entity.
     history = reply("get_history_messages", {"messages": [message, {**message, "message_seq": 11}]})["data"]
     assert [m["message_seq"] for m in history["messages"]] == [11, 12]
-    assert history["next_message_seq"] is None
+    assert history["next_message_seq"] == 10
     del message["message_seq"]
     assert reply("get_message", message)["status"] == "failed"
 

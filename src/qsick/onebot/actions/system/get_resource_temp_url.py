@@ -13,6 +13,8 @@ from typing import Any
 
 from qsick.onebot import models
 from qsick.onebot.actions.base import Action, ActionError, call
+from qsick.onebot.actions.media_resolve import resolve_identifier
+from qsick.onebot.media_lookup import candidate_stores
 from qsick.protocol import pb
 
 # app id -> (command, requestType, businessType, sceneType)
@@ -47,6 +49,43 @@ def _first_text(fields: dict[int, list[Any]], key: int) -> str:
     return item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
 
 
+async def _cached_url(ctx: Any, resource: str) -> str:
+    """Reuse an HTTP URL already carried by the cached media element.
+
+    Received images/records often include a usable URL even when the NTV2
+    OIDB path is unavailable. This is not a fallback guess: the URL came from
+    the same server response that produced the resource ID.
+    """
+    for store in candidate_stores(ctx):
+        lookup = getattr(store, "find_media_owner", None)
+        getter = getattr(store, "get", None)
+        if not callable(lookup) or not callable(getter):
+            continue
+        try:
+            owner = lookup(resource, limit=50)
+        except Exception:  # noqa: BLE001 - another store may still have it
+            owner = None
+        if not owner:
+            continue
+        try:
+            message = getter(int(owner.get("message_id") or 0))
+        except Exception:  # noqa: BLE001
+            message = None
+        if message is None:
+            continue
+        for element in getattr(message, "elements", []) or []:
+            data = getattr(element, "data", {}) or {}
+            values = [str(data.get(key) or "") for key in
+                      ("file_id", "file_uuid", "resource_id", "id", "file_name")]
+            if resource not in values:
+                continue
+            for key in ("url", "temp_url", "download_url"):
+                url = str(data.get(key) or "").strip()
+                if url.startswith(("http://", "https://")):
+                    return url
+    return ""
+
+
 class GetResourceTempUrlAction(Action):
     async def run(self, ctx: Any, resource_id: Any = None, **_: Any) -> Any:
         resource = str(resource_id or "").strip()
@@ -54,6 +93,24 @@ class GetResourceTempUrlAction(Action):
             raise ActionError("get_resource_temp_url: resource_id is required", models.BAD_REQUEST)
         if resource.startswith(("http://", "https://")):
             return {"url": resource}
+
+        cached = await _cached_url(ctx, resource)
+        if cached:
+            return {"url": cached, "via": "cached-media-element"}
+
+        try:
+            app, _store, _ttl = _file_id(resource)
+        except ActionError:
+            app = 0
+        kind = {1406: "image", 1407: "image", 1402: "record",
+                1403: "record", 1413: "video", 1415: "video"}.get(app)
+        if kind:
+            try:
+                resolved = await resolve_identifier(ctx, kind, resource)
+            except LookupError:
+                resolved = None
+            if resolved and resolved.get("url"):
+                return {"url": resolved["url"], "via": "cached-media-resolver"}
 
         app, store, ttl = _file_id(resource)
         target = _APPS.get(app)

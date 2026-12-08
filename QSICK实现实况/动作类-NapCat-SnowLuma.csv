@@ -14,7 +14,7 @@ ACT-FRD-001,POST /delete_friend,"{""friend_id"":<string|int64>,""user_id"":<stri
 ACT-FRD-002,POST /get_friend_list,"{""no_cache"":<bool|string>,""with_profile"":<bool>}",no_cache(可选，仅NapCat)；with_profile(可选，仅SnowLuma),获取好友列表,是,,,
 ACT-FRD-003,POST /get_stranger_info,"{""user_id"":<int64:QQ号>,""no_cache"":<bool|string>}",user_id(必需)；no_cache(可选，仅NapCat),获取陌生人信息,是,,,
 ACT-REQ-001,POST /set_friend_add_request,"{""flag"":<string>,""approve"":<string|bool>,""remark"":<string>}",flag(必需)；approve(可选)；remark(可选，仅NapCat),处理加好友请求,是,,,
-ACT-REQ-002,POST /set_group_add_request,"{""flag"":<string>,""approve"":<bool|string>,""reason"":<string>,""count"":<int64>,""sub_type"":<string>,""type"":<string>}",flag(必需)；approve(可选)；reason(可选)；count(可选，仅NapCat)；sub_type(可选，仅SnowLuma)；type(可选，仅SnowLuma),处理加群请求,是,,,
+ACT-REQ-002,POST /set_group_add_request,"{""flag"":<string>,""approve"":<bool|string>,""reason"":<string>,""count"":<int64>,""sub_type"":<string>,""type"":<string>}",flag(必需)；approve(可选)；reason(可选)；count(可选，仅NapCat)；sub_type(可选，仅SnowLuma)；type(可选，仅SnowLuma),处理加群请求,是,2026-12-08 实机：邀请卡片 flag + sub_type=invite 走 type=1/doubt=false；同意后重试返回 already agree,实测/2026-12-08 accept_group_invitation,sub_type=invite 时映射内核 type=1；doubt 强制 false；群管理员仍需在群侧通过
 ACT-GRP-001,POST /get_group_honor_info,"{""group_id"":<int64:QQ号>,""type"":<string>}",group_id(必需)；type(可选),获取群荣誉信息,否（实测 1502：需 qun.qq.com 的 HTTP 调用，未实现）,2026-12-01 实机 1502,,
 ACT-GRP-002,POST /get_group_info,"{""group_id"":<int64:QQ号>,""no_cache"":<bool>}",group_id(必需)；no_cache(可选，仅SnowLuma),获取群信息,是,,,
 ACT-GRP-003,POST /get_group_list,"{""no_cache"":<bool|string>}",no_cache(可选),获取群列表,是,,,

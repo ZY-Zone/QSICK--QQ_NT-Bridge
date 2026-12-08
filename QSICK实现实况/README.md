@@ -31,14 +31,27 @@
 - `recall_private_message` / `recall_group_message`：与 reference 的缓存/历史解析一致，已有 retcode 0 证据，状态改为已实现。
 - `accept_group_invitation` / `reject_group_invitation`：通知类型码修正为 Invite=22；待真实邀请复测。
 - `mark_message_as_read`：SsoReadedReport 在当前客户端报 `request body decode failed`，已回退 `setMsgRead`；返回 ok 但回退仍会整会话已读，状态保持部分。
-- `get_resource_temp_url`：NTV2 `reserved` 改为 0 后实机仍报 `result=145`，未取得 URL，状态保持部分。
+- `get_resource_temp_url`：2026-12-08 实机命中缓存图片，直接返回真实 `gchat.qpic.cn` URL（`via=cached-media-element`）；无缓存时 NTV2 OIDB 仍 `result=145`，保持部分。
+- `get_resource_temp_url` 已增加缓存 element URL / `MediaResolver` 兜底：2026-12-08 实机对缓存图片返回真实 `gchat.qpic.cn` URL；无缓存时 NTV2 OIDB 仍 145。
+- `upload_private_file`：2026-12-08 实机以 base64 文件上传到 2208948865 成功，返回真实 `file_id` 与非零 `msg_id`；接收方缓存里有 `file_10m_md5`。
+- `accept_group_invitation` / `reject_group_invitation`：按 NapCat 从 `qun.invite` 卡片合成 `type=1`、`doubt=false` 的通知；2026-12-08 实机同意成功（重试返回 `already agree`），群管理员仍需在群侧通过。
+
+- `get_group_info`：2026-12-08 实机已返回 `description`；`remark/created_time/question/announcement` 仍为空，保持部分。
+- `get_user_profile`：2026-12-08 实机 qid/bio 正常；OIDB 0xFE1_2 扩展资料仍未回填，level/country/city/school/age 为空。
+- `get_private_file_download_url`：acidify 布局 + `reserved=1` 后仍 `result=145`，保持部分。
+- `persist_group_file`：0x6D9_0 实机仍 `result=145`，保持部分。
+- `get_history_messages`：`next_message_seq` 已按最旧消息 seq-1 计算并实机返回。
+- `get_message` / `get_history_messages`：friend/group 已实机；temp 在 Lagrange 中同样是 NotSupported，按 reference 口径改为支持。
+- `get_group_list`：2026-12-08 实机已对缺字段的群补查 `group.info`，`description/question` 已返回；`remark/created_time/announcement` 仍为空。
+
+
 
 
 Milky 动作状态（65）：
 
 | 支持 | 部分 | 不支持 |
 |---:|---:|---:|
-| 52 | 13 | 0 |
+| 57 | 8 | 0 |
 
 ## 2026-12-07 实机验证
 

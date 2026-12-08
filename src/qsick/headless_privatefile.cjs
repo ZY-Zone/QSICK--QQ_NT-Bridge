@@ -321,8 +321,9 @@ async function getPrivateFileUrl(sendEnvelope, options = {}) {
 
   let envelope;
   try {
-    // reserved = 0：NapCat 的 `OidbBase.build(0xE37, 1200, body, false, false)` 传 isUid=false。
-    envelope = await sendEnvelope(CMD_NUMBER, DOWNLOAD_SUB_COMMAND, body, 0);
+    // acidify's GetPrivateFileDownloadUrl is OidbService(..., true);
+    // the envelope carries reserved=1. 145 comes back with 0 on this build.
+    envelope = await sendEnvelope(CMD_NUMBER, DOWNLOAD_SUB_COMMAND, body, 1);
   } catch (error) {
     return { ok: false, url: '', note: String((error && error.message) || error).slice(0, 300) };
   }

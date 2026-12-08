@@ -697,17 +697,23 @@ function createActionDispatcher(options = {}) {
     return Number.isFinite(number) ? Math.trunc(number) : 0;
   }
   function normalizeGroup(g) {
-    if (!object(g) || typeof g.groupName !== 'string') badResult('Malformed group record');
-    const created = pick(g, ['createTime', 'groupCreateTime', 'createTimeStamp', 'create_time']);
+    if (!object(g) || typeof (g.groupName ?? (g.info || {}).groupName) !== 'string') {
+      badResult('Malformed group record');
+    }
+    const info = object(g.info) ? g.info : {};
+    const custom = object(g.customInfo) ? g.customInfo : {};
+    const created = pick(g, ['createTime', 'groupCreateTime', 'createTimeStamp', 'create_time'])
+      ?? pick(info, ['createdTime', 'createTime', 'groupCreateTime', 'createTimeStamp']);
     const out = { group_id: resultId(g.groupCode, 'groupCode'), group_name: g.groupName,
       member_count: resultInteger(g.memberCount ?? g.memberNum, 'member_count'),
       max_member_count: resultInteger(g.maxMember ?? g.maxMemberNum, 'max_member_count') };
     // Milky 的 GroupEntity 还要求这几项；能拿到就给，拿不到就不写（下游会看到缺失，
     // 比写一个空串更诚实）。
-    const remark = pick(g, ['groupRemark', 'remark']);
-    const description = pick(g, ['groupMemo', 'fingerMemo', 'groupDesc', 'description']);
-    const question = pick(g, ['groupQuestion', 'question']);
-    const announcement = pick(g, ['groupNotice', 'announcement']);
+    const remark = pick(g, ['groupRemark', 'remark']) ?? pick(custom, ['remark']);
+    const description = pick(g, ['groupMemo', 'fingerMemo', 'groupDesc', 'description'])
+      ?? pick(info, ['description', 'groupMemo', 'fingerMemo']);
+    const question = pick(g, ['groupQuestion', 'question']) ?? pick(info, ['question']);
+    const announcement = pick(g, ['groupNotice', 'announcement']) ?? pick(info, ['announcement']);
     if (remark !== undefined) out.remark = optionalText(remark);
     if (description !== undefined) out.description = optionalText(description);
     if (question !== undefined) out.question = optionalText(question);

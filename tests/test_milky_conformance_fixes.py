@@ -405,7 +405,7 @@ def test_group_invitation_uses_the_invite_notification_type():
         "group_id": 1, "invitation_seq": 2, "notification_type": "invited_join_request",
     }, approve=True)
     assert action == "set_group_add_request"
-    assert params["type"] == 22
+    assert params["type"] == 1
 
 
 def test_friend_list_uses_native_categories():
@@ -443,7 +443,7 @@ def test_accept_group_invitation_supplies_the_invite_type():
 
     action, params = resolve("accept_group_invitation", {"group_id": 1, "invitation_seq": 2})
     assert action == "set_group_add_request"
-    assert params["type"] == 22
+    assert params["type"] == 1
     assert params["approve"] is True
 
 
@@ -475,3 +475,73 @@ def test_resource_temp_url_uses_ntv2_reserved_zero():
         module.call = original
     assert captured["reserved"] == 0
     assert captured["command"] == 0x11C4
+
+
+def test_full_profile_parses_oidb_fe1_properties():
+    from types import SimpleNamespace
+    from qsick.onebot.actions.friend import get_stranger_info as module
+    from qsick.protocol import pb
+
+    def number(key, value):
+        return pb.message({1: pb.varint_field(1, key), 2: pb.varint_field(2, value)})
+
+    def text(key, value):
+        return pb.message({1: pb.varint_field(1, key), 2: pb.string_field(2, value)})
+
+    props = pb.message({
+        1: b"".join(pb.message_field(1, number(key, value))
+                    for key, value in ((105, 32), (20009, 2), (20037, 24))),
+        2: b"".join(pb.message_field(2, text(key, value))
+                    for key, value in ((102, "sign"), (103, "remark"),
+                                       (20003, "CN"), (20004, "Shanghai"),
+                                       (20021, "school"), (27394, "qid"))),
+    })
+    answer = pb.message_field(1, pb.message_field(2, props))
+
+    async def fake_call(ctx, op, params, what=""):
+        assert op == "oidb.call"
+        assert params["command"] == 0xFE1
+        return {"error_code": 0, "body_hex": answer.hex()}
+
+    original = module.call
+    module.call = fake_call
+    try:
+        out = asyncio.run(module._full_profile(SimpleNamespace(), 2))
+    finally:
+        module.call = original
+    assert out["level"] == 32
+    assert out["sex"] == "female"
+    assert out["age"] == 24
+    assert out["bio"] == "sign"
+    assert out["country"] == "CN"
+    assert out["city"] == "Shanghai"
+    assert out["school"] == "school"
+    assert out["qid"] == "qid"
+
+
+def test_resource_temp_url_reuses_cached_element_url():
+    from types import SimpleNamespace
+    from qsick.protocol.elements import Element
+    from qsick.protocol.message import Message
+    from qsick.storage import MemoryStore
+    from qsick.onebot.actions.system.get_resource_temp_url import _cached_url
+
+    store = MemoryStore()
+    store.put(Message(1, 1, 1, "group", 2, 3,
+                      elements=[Element("image", {
+                          "file_id": "resource", "url": "https://example.invalid/image",
+                      })]))
+    ctx = SimpleNamespace(store=store, runtime=SimpleNamespace(store=None, cache_store=None),
+                          account="3")
+    assert asyncio.run(_cached_url(ctx, "resource")) == "https://example.invalid/image"
+
+
+
+def test_group_invitation_uses_napcat_synthetic_type():
+    from protocols.milky.actions import _accept_group_invitation
+
+    action, body = _accept_group_invitation({"invitation_seq": 123})
+    assert action == "set_group_add_request"
+    assert body["type"] == 1
+    assert body["doubt"] is False
+    assert body["approve"] is True
