@@ -37,18 +37,21 @@ class MediaResolver:
         self._rkey = rkey
 
     async def url_for(self, element: Element, *, scope: str = "group", account: str = "",
-                      peer: Any = None) -> str | None:
+                      peer: Any = None, message_id: Any = None) -> str | None:
         """A URL this element's content can be fetched from, or None.
 
         `peer` is the conversation the message belongs to (a group number or a user number). It is
-        required for the kinds whose URL comes from a command that has to name the chat -- voice is
-        the case that forced it: its address comes from NTV2 rich media (`media.url` ->
-        OIDB 0x126E_200 / 0x126D_200), which cannot be asked without knowing where the message is.
+        required for the kinds whose URL comes from a command that has to name the chat -- voice and
+        video are the cases that forced it: their addresses come from NTV2 rich media
+        (`media.url` -> OIDB 0x126E_200 / 0x126D_200, or `getVideoPlayUrlV2`).
+
+        `message_id` is needed for video as well: `getVideoPlayUrlV2(peer, msgId, elementId, ...)`
+        cannot identify the element without it.
         """
         # 图片和商城表情不走载荷。
         #
-        # 载荷那侧的 `media.url` 只为语音实现：传别的种类一律回 UNSUPPORTED（
-        # `headless_actions.cjs` 里 `if (kind !== 'record')`）。所以对图片问它必输，代价是每条
+        # 载荷那侧的 `media.url` 只为语音和视频实现：传别的种类一律回 UNSUPPORTED（
+        # `headless_actions.cjs` 里 `if (kind !== 'record' && kind !== 'video')`）。所以对图片问它必输，代价是每条
         # 图片消息多一次注定失败的 IPC 往返 —— 日志里那行 `media.url rejected kind=image`
         # 就是这么来的。这两类的地址本地就能拼，直接拼。
         if element.type == "image":
@@ -58,11 +61,12 @@ class MediaResolver:
             return mface_url(str(element.data.get("emoji_id") or "")) or None
         if element.type == "file":
             return await self._file_url(element, scope, peer, account)
-        payload_url = await self._payload_url(element, scope, peer, account)
+        payload_url = await self._payload_url(element, scope, peer, account,
+                                              message_id=message_id)
         return payload_url or None
 
     async def _payload_url(self, element: Element, scope: str, peer: Any = None,
-                           account: str = "") -> str | None:
+                           account: str = "", *, message_id: Any = None) -> str | None:
         params: dict[str, Any] = {
             "kind": element.type,
             "scope": scope,
@@ -85,6 +89,8 @@ class MediaResolver:
         for key in ("file_name", "name", "file_size", "element_id", "msg_id", "file_set_id"):
             if element.data.get(key) is not None:
                 params[key] = element.data[key]
+        if message_id not in (None, "", 0, "0"):
+            params["message_id"] = str(message_id)
         try:
             result = await self._transport.send("media.url", params)
         except Exception as exc:  # transport may be mid-reconnect

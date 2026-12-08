@@ -2622,12 +2622,64 @@ tick(); setInterval(tick, 2000);
         if isinstance(stored_url, str) and stored_url.startswith("/"):
             stored_url = "https://gchat.qpic.cn" + stored_url
         stored_usable = isinstance(stored_url, str) and stored_url.startswith(("http://", "https://"))
-        if stored_usable and str(getattr(element, "type", "") or "").lower() not in ("image", "mface"):
+        if stored_usable and str(getattr(element, "type", "") or "").lower() not in (
+                "image", "mface", "video", "record"):
             # Non-image kinds have no builder of their own; the stored URL is all there is.
             return RedirectResponse(stored_url)
 
         kind = str(getattr(element, "type", "") or "").lower()
         remote = ""
+        video_error = ""
+
+        # Video and voice are NTV2 rich media: the cached element normally has
+        # no URL at all, only a local path that may already have been deleted.
+        # `download_file` -> `media.download` is the path that works and it is
+        # the same route already used for private files.
+        if kind == "video":
+            element_id = str(data.get("element_id") or "").strip()
+            if not element_id:
+                return PlainTextResponse(
+                    "this cached video has no element_id (recorded before elements carried one), "
+                    "so the download cannot be correlated; re-receive the message",
+                    status_code=409)
+            try:
+                answer = await runtime.invoke("download_file", {
+                    "message_id": str(wanted),
+                    "element_id": element_id,
+                    "chat_type": "group" if target.is_group else "private",
+                    "chat_id": int(target.chat_id),
+                    "index": index,
+                    "account": str(getattr(target, "account", "") or ""),
+                })
+            except Exception as exc:  # noqa: BLE001 - retry through a stored URL below
+                video_error = f"{type(exc).__name__}: {exc}"
+                answer = {}
+            payload = answer.get("data") if isinstance(answer, dict) else None
+            staged = payload.get("file_path") if isinstance(payload, dict) else None
+            if isinstance(staged, str) and staged:
+                source = Path(staged)
+                if source.is_file():
+                    directory = downloads.export_dir(_QSICK_ROOT)
+                    name = downloads.name_for(
+                        wanted, index,
+                        str(data.get("file_name") or data.get("name") or ""),
+                        str(data.get("file_id") or data.get("file") or staged))
+                    destination = directory / name
+                    try:
+                        directory.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(source, destination)
+                    except OSError as exc:
+                        return PlainTextResponse(f"could not keep the downloaded video: {exc}",
+                                                 status_code=500)
+                    logmod.get_logger("WebUI.Messages").debug(
+                        "downloaded a video for the cache page",
+                        message_id=wanted, name=name, size=destination.stat().st_size)
+                    return RedirectResponse(f"/downloads/{quote(name)}")
+                video_error = f"the client reported {staged!r} but nothing is there"
+            else:
+                message = (answer.get("message") if isinstance(answer, dict) else "") or ""
+                video_error = message or video_error or "no local path returned"
+            remote = stored_url if stored_usable else ""
 
         # A group file is not reachable by rkey: its content comes from OIDB 0x6d6_2, which `get_group_file_url`
         # wraps. Without this branch a file element fell through to "nothing to download".
@@ -2723,7 +2775,8 @@ tick(); setInterval(tick, 2000);
                     remote = await runtime.media.url_for(
                         element, scope=scope,
                         account=str(getattr(target, "account", "") or ""),
-                        peer=getattr(target, "chat_id", None))
+                        peer=getattr(target, "chat_id", None),
+                        message_id=wanted)
                 except Exception as exc:  # noqa: BLE001
                     return PlainTextResponse(f"could not build the URL: {exc}", status_code=502)
                 if not remote:
@@ -2732,6 +2785,8 @@ tick(); setInterval(tick, 2000);
             remote = stored_url if stored_usable else ""
 
         if not remote:
+            if kind == "video" and video_error:
+                return PlainTextResponse(f"video download failed: {video_error}", status_code=502)
             return PlainTextResponse("this element has nothing to download", status_code=404)
 
         # Fetch it here and hand over the local file. The remote host refuses the browser's Referer, and this is
@@ -2753,7 +2808,8 @@ tick(); setInterval(tick, 2000);
                     runtime.rkey.forget(account)
                     rebuilt = await runtime.media.url_for(
                         element, scope="group" if target.is_group else "private", account=account,
-                        peer=getattr(target, "chat_id", None))
+                        peer=getattr(target, "chat_id", None),
+                        message_id=wanted)
                 except Exception:  # noqa: BLE001 - the first error is the one worth reporting
                     rebuilt = ""
                 # A different token is worth one more request; the same one would answer the same way.

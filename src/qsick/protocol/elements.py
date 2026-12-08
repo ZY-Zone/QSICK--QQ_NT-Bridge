@@ -284,7 +284,14 @@ def to_onebot(element: Element) -> dict[str, Any]:
     if t == "record":
         return {"type": "record", "data": _record_data(d)}
     if t == "video":
-        return {"type": "video", "data": _media_data(d, extra=("duration", "thumb"))}
+        data = _media_data(d, extra=("duration", "thumb"))
+        # NapCat falls back to `element.filePath` when the rich-media URL cannot be obtained.
+        # Keep that compatibility: the local path at least gives a consumer something it can
+        # resolve on the same machine, and `resolve_media` replaces it with a real URL first when
+        # `media.url`/getVideoPlayUrlV2 answers.
+        if not data.get("url") and (d.get("path") or d.get("local_path")):
+            data["url"] = str(d.get("path") or d.get("local_path"))
+        return {"type": "video", "data": data}
     if t == "file":
         return {"type": "file", "data": _media_data(d, extra=("name", "file_name", "size", "file_size"))}
     if t == "flashtransfer":

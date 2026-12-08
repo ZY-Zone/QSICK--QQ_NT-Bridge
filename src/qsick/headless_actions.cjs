@@ -461,7 +461,7 @@ const REQUIREMENTS = Object.freeze({
   'media.download': ['Msg', 'downloadRichMedia', 'addKernelMsgListener', 'removeKernelMsgListener'],
   // Voice URLs come from an OIDB exchange (0x126E_200 / 0x126D_200), not a kernel rich-media call,
   // so the only thing it needs from the service is the SSO channel.
-  'media.url': ['Msg', 'sendSsoCmdReqByContend'],
+  'media.url': ['Msg', 'RichMedia', 'sendSsoCmdReqByContend'],
   'recent.list': ['RecentContact', 'getRecentContactListSnapShot'],
   'message.reactions': ['Msg', 'getMsgEmojiLikesList'],
   // 闪传（文件集）：两步都走内核服务，不是 OIDB。
@@ -2263,12 +2263,63 @@ function createActionDispatcher(options = {}) {
       // 0x126D_200 for a private chat, both replying with `{domain, urlPath, rKeyParam}` that
       // concatenate into the address (NapCat's `DownloadGroupPtt` / `DownloadPtt`).
       //
-      // Only `record` is implemented here. Pictures already resolve through their own rkey route,
-      // and files have dedicated commands (`group.file.download` / `private.file.download_url`);
-      // answering for those from here would mean guessing which route a caller wanted.
+      // Only `record` and `video` are implemented here. Pictures already resolve through their own
+      // rkey route, and files have dedicated commands (`group.file.download` /
+      // `private.file.download_url`); answering for those from here would mean guessing which
+      // route a caller wanted.
+      //
+      // Video needs both the message and the element: QQ's `getVideoPlayUrlV2(peer, msgId,
+      // elementId, ...)` cannot identify the rich-media element from the file UUID alone.
       const kind = text(p.kind, 'kind', false) || '';
+      if (kind === 'video') {
+        const messageId = text(p.message_id, 'message_id');
+        const elementId = text(p.element_id, 'element_id');
+        const inGroup = String(p.scope || 'group') === 'group';
+        let peer;
+        if (inGroup) {
+          peer = { chatType: 2, guildId: '', peerUid: String(id(p.group_id, 'group_id')) };
+        } else {
+          const userId = id(p.user_id, 'user_id');
+          const peerUid = await resolveUid(userId);
+          if (typeof peerUid !== 'string' || !/^u_[A-Za-z0-9_-]+$/.test(peerUid)) {
+            fail('UNSUPPORTED', 'No verified private-peer UID for this video download');
+          }
+          peer = { chatType: 1, guildId: '', peerUid };
+        }
+        let media = null;
+        try {
+          media = service(s, 'RichMedia', []);
+        } catch (error) {
+          media = null;
+        }
+        let method = media && typeof media.getVideoPlayUrlV2 === 'function'
+          ? 'getVideoPlayUrlV2' : '';
+        let serviceObject = media;
+        if (!method && typeof s.getMsgService === 'function') {
+          const msgService = s.getMsgService();
+          if (msgService && typeof msgService.getVideoPlayUrlV2 === 'function') {
+            serviceObject = msgService;
+            method = 'getVideoPlayUrlV2';
+          }
+        }
+        if (!method) fail('UNSUPPORTED', 'getVideoPlayUrlV2 is unavailable on this client');
+        let answer;
+        try {
+          answer = await serviceObject[method](peer, messageId, elementId, 0, {
+            downSourceType: 1,
+            triggerType: 1,
+          });
+        } catch (error) {
+          fail('SERVICE_ERROR', `video URL request failed: ${String(error && error.message || error)}`);
+        }
+        if (session() !== s) fail('NOT_READY', 'QQNT session changed during the video URL lookup');
+        const urlResult = answer && answer.urlResult;
+        const url = urlResult && (urlResult.domainUrl || urlResult.url);
+        if (!url) fail('SERVICE_ERROR', 'video URL response carried no domainUrl');
+        return { url: String(url) };
+      }
       if (kind !== 'record') {
-        fail('UNSUPPORTED', `media.url handles voice only; ${kind || 'this kind'} has its own `
+        fail('UNSUPPORTED', `media.url handles voice and video only; ${kind || 'this kind'} has its own `
           + 'command (pictures: rkey download route; files: group.file.download / private.file.download_url)');
       }
       const fileUuid = text(p.file_id ?? p.file_uuid ?? p.file, 'file_id');
