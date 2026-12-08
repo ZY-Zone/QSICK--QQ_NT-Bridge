@@ -25,5 +25,20 @@ def _group_id(value: Any) -> int:
 
 
 class GetEssenceMsgListAction(Action):
-    async def run(self, ctx: Any, group_id: Any = None, **_: Any) -> Any:
-        return await get_essence_list(ctx, _group_id(group_id))
+    async def run(self, ctx: Any, group_id: Any = None, page_index: Any = None,
+                  page_size: Any = None, _milky_page: bool = False, **_: Any) -> Any:
+        rows = await get_essence_list(ctx, _group_id(group_id))
+        if not _milky_page:
+            # OneBot's action has always returned a bare list; preserve that.
+            return rows
+        try:
+            start = max(0, int(page_index or 0))
+            size = int(page_size or 20)
+        except (TypeError, ValueError):
+            raise ActionError("page_index/page_size must be integers",
+                              models.BAD_REQUEST) from None
+        if size <= 0:
+            raise ActionError("page_size must be positive", models.BAD_REQUEST)
+        offset = start * size
+        page = rows[offset:offset + size]
+        return {"messages": page, "is_end": offset + len(page) >= len(rows)}

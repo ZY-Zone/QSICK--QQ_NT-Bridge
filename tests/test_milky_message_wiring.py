@@ -80,9 +80,11 @@ def test_essence_requires_real_random():
         asyncio.run(MilkyBridge(rt).prepare("set_group_essence_message", {"account": "11", "group_id": 22, "message_seq": 7, "is_set": True}))
 
 
-def test_forward_without_context_fails():
-    with pytest.raises(BridgeError, match="context"):
-        asyncio.run(MilkyBridge(runtime()).prepare("get_forwarded_messages", {"account": "11", "forward_id": "resource"}))
+def test_forward_without_context_uses_longmsg_resource():
+    action, params = asyncio.run(MilkyBridge(runtime()).prepare(
+        "get_forwarded_messages", {"account": "11", "forward_id": "resource"}))
+    assert action == "get_forward_msg"
+    assert params == {"account": "11", "id": "resource"}
 
 
 def test_forward_context_from_account_scoped_cache():
@@ -92,7 +94,8 @@ def test_forward_context_from_account_scoped_cache():
     rt = runtime(message)
     action, params = asyncio.run(MilkyBridge(rt).prepare("get_forwarded_messages", {"account": "11", "forward_id": "resource"}))
     assert action == "get_forward_msg"
-    assert params == {"account": "11", "id": "resource", "chat_type": "group", "chat_id": 22}
+    assert params == {"account": "11", "id": "resource", "chat_type": "group",
+                      "chat_id": 22, "root_msg_id": "9001"}
 
 
 def test_account_instance_store_is_consulted():
@@ -172,17 +175,19 @@ def test_forward_with_empty_res_id_falls_back_to_the_message_id():
         "get_forwarded_messages", {"account": "11", "forward_id": str(message.message_id)}))
     assert action == "get_forward_msg"
     assert params == {"account": "11", "id": str(message.message_id),
-                      "chat_type": "group", "chat_id": 22}
+                      "chat_type": "group", "chat_id": 22,
+                      "root_msg_id": str(message.message_id)}
 
 
-def test_forward_id_that_is_neither_a_res_id_nor_a_known_message_still_fails():
+def test_forward_id_without_context_also_uses_longmsg_resource():
     from qsick.protocol.elements import Element
 
     message = msg()
     message.elements = [Element("forward", {"res_id": "", "summary": "查看3条转发消息"})]
-    with pytest.raises(BridgeError, match="context"):
-        asyncio.run(MilkyBridge(runtime(message)).prepare(
-            "get_forwarded_messages", {"account": "11", "forward_id": "404404"}))
+    action, params = asyncio.run(MilkyBridge(runtime(message)).prepare(
+        "get_forwarded_messages", {"account": "11", "forward_id": "404404"}))
+    assert action == "get_forward_msg"
+    assert params == {"account": "11", "id": "404404"}
 
 
 def test_a_duplicate_sequence_prefers_the_real_message():
@@ -300,3 +305,24 @@ def test_the_earlier_of_two_duplicates_wins_when_both_look_like_messages():
                         elements=[Element("text", {"text": "b"})])
     chosen = MilkyBridge._preferred([restamped, original])
     assert chosen is not None and chosen.message_id == 9301
+
+
+def test_forward_context_is_read_from_persistent_index():
+    class Store:
+        def recent(self, *args, **kwargs):
+            return []
+
+        def forward_contexts(self, forward_id, *, account=""):
+            assert forward_id == "persisted-resource"
+            assert account == "11"
+            return [{"chat_type": "group", "chat_id": 22, "message_id": "321",
+                     "seen_at": 2, "context_kind": "forward"}]
+
+    rt = runtime()
+    rt.store = Store()
+    action, params = asyncio.run(MilkyBridge(rt).prepare(
+        "get_forwarded_messages", {"account": "11", "forward_id": "persisted-resource"}))
+    assert action == "get_forward_msg"
+    assert params == {"account": "11", "id": "persisted-resource",
+                      "chat_type": "group", "chat_id": 22,
+                      "root_msg_id": "321"}

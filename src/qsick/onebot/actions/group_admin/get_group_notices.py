@@ -39,7 +39,7 @@ def _row(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _handle(ctx: Any, count: Any = None, timeout_ms: Any = None, doubt: Any = None,
-                  **_: Any) -> dict[str, Any]:
+                  include_all: Any = False, **_: Any) -> dict[str, Any]:
     params: dict[str, Any] = {}
     if count not in (None, ""):
         params["count"] = int(count)
@@ -49,11 +49,12 @@ async def _handle(ctx: Any, count: Any = None, timeout_ms: Any = None, doubt: An
     if doubt not in (None, ""):
         params["doubt"] = doubt in (True, "true", 1, "1")
     data = await call(ctx, "group.notices", params, "group notices")
-    # 只留 `type == 7`（需要管理员审批的加群申请）。内核的 `GroupNotifyMsgType` 里还有
-    # 11（成员主动退群）、12（取消管理员）等，那些是通知，不是可以审批的请求；
-    # NapCat 的 `GetGroupAddRequest` 同样是 `filter(notify => notify.type === 7)`。
+    # OneBot's get_group_notices only exposes approvable join requests (type 7).
+    # Milky's get_group_notifications covers the whole GroupNotification union, so
+    # its resolver asks for all rows and maps them in the bridge.
+    include = include_all in (True, "true", 1, "1")
     notifies = [_row(item) for item in (data.get("notifies") or [])
-                if isinstance(item, dict) and item.get("type") == 7]
+                if isinstance(item, dict) and (include or item.get("type") == 7)]
     return {
         "count": len(notifies),
         "doubt": bool(data.get("doubt")),

@@ -40,9 +40,9 @@ def test_new_standard_segments_round_trip():
         assert E.to_onebot(E.from_onebot(segment)) == segment
 
 
-async def test_forward_action_requires_a_conversation_and_reports_empty_forwards():
+async def test_forward_action_reports_empty_forwards():
     async def fake_call(op, params, *, timeout=None):
-        assert op == "forward.get"
+        assert op in {"forward.get", "forward.get.by_resid"}
         return ok({"message": []})
 
     ctx = SimpleNamespace(call=fake_call, store=None)

@@ -197,7 +197,17 @@ def convert(api: str, data: Any) -> Any:
     if api == "get_user_profile":
         # `bio`（个性签名）在载荷侧叫 `long_nick`（`baseInfo.longNick` 的直译），
         # 两个名字都认，免得上游为了一个别名再转一次。
-        return _require(_aliases(data, {"bio": ("personal_note", "long_nick")}), "nickname")
+        out = _require(_aliases(data, {"bio": ("personal_note", "long_nick")}), "nickname")
+        out.setdefault("qid", "")
+        out.setdefault("age", 0)
+        out.setdefault("sex", "unknown")
+        out.setdefault("remark", "")
+        out.setdefault("bio", "")
+        out.setdefault("level", 0)
+        out.setdefault("country", "")
+        out.setdefault("city", "")
+        out.setdefault("school", "")
+        return out
     if api == "get_custom_face_url_list":
         out = _list(data, "urls", lambda value: value)
         if not all(isinstance(url, str) for url in out["urls"]):

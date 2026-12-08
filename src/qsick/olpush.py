@@ -840,10 +840,11 @@ class PushEventMapper:
         if joined_at is not None and self._time() - joined_at <= SELF_JOIN_INVITE_WINDOW:
             return None
         # NapCat 把 87 当作"他人邀请自身入群"，sub_type 是 invite —— 与 84 的"申请入群"相对。
-        return self._group_request(invite.group_uin, invite.inviter_uid, "", sub_type="invite")
+        return self._group_request(invite.group_uin, invite.inviter_uid, "", sub_type="invite",
+                                   target_uid=invite.target_uid)
 
     def _group_request(self, group_id: int, uid: str, comment: str,
-                       *, sub_type: str = "add") -> dict[str, Any] | None:
+                       *, sub_type: str = "add", target_uid: str = "") -> dict[str, Any] | None:
         initiator = self._uin(uid)
         event = self._request("group", sub_type)
         event.update({
@@ -871,6 +872,11 @@ class PushEventMapper:
             event["user_id"] = initiator
         if sub_type == "invite":
             event["sub_type"] = "invite"
+            if target_uid:
+                event["target_user_uid"] = target_uid
+                target = self._uin(target_uid)
+                if target:
+                    event["target_user_id"] = target
         return event
 
     def _event_0x20d(self, frame: Frame) -> dict[str, Any] | None:
@@ -880,7 +886,8 @@ class PushEventMapper:
         invite = decode_group_invite(body)
         if not invite.group_uin:
             return None
-        return self._group_request(invite.group_uin, invite.inviter_uid, "", sub_type="invite")
+        return self._group_request(invite.group_uin, invite.inviter_uid, "", sub_type="invite",
+                                   target_uid=invite.target_uid)
 
     # -------------------------------------------------------------------- 528
 

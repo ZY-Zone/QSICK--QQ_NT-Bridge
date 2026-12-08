@@ -1,6 +1,6 @@
 # QSICK 实现实况
 
-最后更新：2026-12-07（OneBot v11 / NapCat + SnowLuma 兼容）
+最后更新：2026-12-08（Milky 协议与消息缓存库更新）
 
 本目录保存按动作、事件和实测能力整理的现状表。Markdown 只做汇总，逐项字段仍以 CSV 为准。
 
@@ -8,12 +8,30 @@
 
 | 项目 | 数值 |
 |---|---:|
-| 动作注册表 `actions.json` | 251 |
+| 动作注册表 `actions.json` | 253 |
 | 兼容别名 | 7 |
-| 外层端点表（NapCat + SnowLuma 去重） | 244 |
-| 实测支持 / 部分 / 不支持 | 229 / 4 / 11 |
+| 外层端点表（NapCat + SnowLuma 去重） | 248 |
+| 实测支持 / 部分 / 不支持 | 234 / 4 / 10 |
 
-`251` 是 QSICK 内部注册的动作数；`244` 是按两个客户端动作名去重后的端点表，二者分母不同，不能直接相加。
+`253` 是 QSICK 内部注册的动作数；`248` 是按两个客户端动作名去重后的端点表，二者分母不同，不能直接相加。
+
+## 2026-12-08 Milky / 缓存库更新
+
+- `get_resource_temp_url`：按 FileId 的 appId 路由到 NTV2 OIDB（record/image/video），不再要求规范外的 `user_id`；已做请求/响应单测，待活体验证。
+- `persist_group_file`：接入 OIDB `0x6D9_0`；已做请求体单测，待活体验证。
+- `get_forwarded_messages`：新增 `forward_contexts` 持久化上下文；`forward_id` 可从库恢复 `chat_type/chat_id/rootMsgId`。2026-12-08 用 390/3098 与 Milky 3099 实测：新发送卡片只传 `forward_id` 即可取回真实节点；旧 `res_id` 由 QQ 返回 `result=5`。
+- `mark_message_as_read`：改用 `SsoReadedReport`，按 `startSequence` 与私聊 `time` 标记，不再整会话 `setMsgRead`；单测覆盖，待活体验证。
+- `get_message`：增加历史回退与 `message_refs` 查找，旧消息不再依赖进程内 `messageRefs`。
+- `get_history_messages`：`limit` 按规范限制为 1..30。
+- `get_group_notifications`：补齐完整 GroupNotification 联合类型。
+- `group_join_request` / `group_invited_join_request` / `group_invitation`：在事件发出前关联 pending notification，填入 `notification_seq` / `invitation_seq`；找不到 pending 行时跳过，不伪造。
+- `get_user_profile`：`long_nick` 映射为 `bio/personal_note`；宿主没有的 level/country/city/school 仍保持空值。
+
+Milky 动作状态（65）：
+
+| 支持 | 部分 | 不支持 |
+|---:|---:|---:|
+| 47 | 18 | 0 |
 
 ## 2026-12-07 实机验证
 

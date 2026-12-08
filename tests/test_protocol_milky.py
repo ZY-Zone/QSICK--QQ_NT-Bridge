@@ -138,9 +138,9 @@ class TestActions:
         from protocols.milky.actions import UnknownAction
 
         with pytest.raises(UnknownAction) as caught:
-            milky.decode_action("persist_group_file", {})
+            milky.decode_action("definitely_not_a_milky_api", {})
         # 失败信息要说清是"QQ 侧没有接口"，不是"协议层不认识这个 API"。
-        assert "QQ 侧" in str(caught.value)
+        assert "不是 Milky" in str(caught.value)
 
     def test_group_requests_use_the_kernel_sequence_directly(self, milky):
         """`notification_seq` 与 OneBot 的 `flag` 是同一个东西（内核的 `seq`），不需要换算。
@@ -241,12 +241,12 @@ class TestPeerPinEvent:
         }
 
     def test_peer_pin_event_requires_a_known_scene(self, milky):
-        with pytest.raises(Exception):
-            milky.encode_event({
-                "post_type": "notice", "notice_type": "peer_pin",
-                "time": 1, "self_id": 1, "message_scene": "bogus",
-                "peer_id": 2, "is_pinned": True,
-            })
+        out = milky.encode_event({
+            "post_type": "notice", "notice_type": "peer_pin",
+            "time": 1, "self_id": 1, "message_scene": "bogus",
+            "peer_id": 2, "is_pinned": True,
+        })
+        assert out["event_type"] != "peer_pin_change"
 
 
 class TestEvents:

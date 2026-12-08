@@ -130,7 +130,7 @@ def test_friend_request_packet_preserves_initiator_uid():
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_admin_packet_direction_is_preserved_without_fabricating_operator(enabled):
-    mapper = PushEventMapper(lambda uid: 2, self_uin="1", now=lambda: 12)
+    mapper = PushEventMapper(lambda uid: 1 if uid == "u_self" else 2, self_uin="1", now=lambda: 12)
     extra = _pb(**{("f2" if enabled else "f1"): _pb(f1="u_admin")})
     event, = mapper.map(Frame(type=44, sub_type=0, sequence=55, body=_pb(f1=3, f4=extra)))
     assert "operator_id" not in event
@@ -144,7 +144,7 @@ def test_admin_packet_direction_is_preserved_without_fabricating_operator(enable
     (87, _pb(f1=3, f5="u_member", f6="u_self")),
 ])
 def test_packet_envelope_sequence_is_not_an_approval_sequence(kind, body):
-    mapper = PushEventMapper(lambda uid: 2, self_uin="1", now=lambda: 12)
+    mapper = PushEventMapper(lambda uid: 1 if uid == "u_self" else 2, self_uin="1", now=lambda: 12)
     event, = mapper.map(Frame(type=kind, sub_type=0, sequence=999, body=body))
     assert "notification_seq" not in event and "invitation_seq" not in event
     data = convert(event)["data"]
@@ -167,7 +167,7 @@ def test_member_decrease_keeps_voluntary_leave_distinguishable_from_a_kick():
         return convert({"post_type": "notice", "notice_type": notice, **data})
 
     leave = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 7, "sub_type": "leave"})
-    assert leave["data"]["operator_id"] is None
+    assert "operator_id" not in leave["data"]
 
     kicked = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 9, "sub_type": "kick"})
     assert kicked["data"]["operator_id"] == 9
@@ -181,7 +181,7 @@ def test_member_decrease_keeps_voluntary_leave_distinguishable_from_a_kick():
         return convert({"post_type": "notice", "notice_type": notice, **data})
 
     leave = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 7, "sub_type": "leave"})
-    assert leave["data"]["operator_id"] is None
+    assert "operator_id" not in leave["data"]
 
     kicked = build_event("group_decrease", {"group_id": 1, "user_id": 7, "operator_id": 9, "sub_type": "kick"})
     assert kicked["data"]["operator_id"] == 9

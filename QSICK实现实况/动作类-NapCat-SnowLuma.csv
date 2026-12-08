@@ -5,7 +5,7 @@ ACT-INF-003,POST /get_login_info,{},无参数（传 {}）,获取登录号信息,
 ACT-INF-004,POST /get_status,{},无参数（传 {}）,获取运行状态,是,,,
 ACT-INF-005,POST /get_version_info,{},无参数（传 {}）,获取版本信息,是,,,
 ACT-MSG-001,POST /delete_msg,"{""message_id"":<int64|string>}",message_id(必需),撤回消息,是,,,
-ACT-MSG-002,POST /get_msg,"{""message_id"":<int64|string>}",message_id(必需),获取消息,是,,,
+ACT-MSG-002,POST /get_msg,"{""message_id"":<int64|string>}",message_id(必需),获取消息,部分（message_refs 与历史回退已接；只给 message_id 时可由持久化索引恢复会话/seq；仍受限于 QQ 历史接口）,旧消息历史回退单测通过；重启后待复测,tests/test_milky_conformance_fixes.py,
 ACT-MSG-003,POST /send_custom_face,"{""emoji_id"":<string>,""group_id"":<int64:QQ号>,""user_id"":<int64:QQ号>,""reply_to"":<int64>}",emoji_id(必需)；group_id(可选)；user_id(可选)；reply_to(可选),发送账号收藏表情（emoji_id 或 MD5），保留表情显示样式,是,,,仅 SnowLuma 提供（收藏表情扩展）：NapCat 未实现
 ACT-MSG-004,POST /send_group_msg,"{""group_id"":<int64:QQ号>,""message"":<消息段>,""auto_escape"":<bool>}",group_id(必需)；message(必需)；auto_escape(可选),发送群消息,是,,,
 ACT-MSG-005,POST /send_msg,"{""message_type"":<string>,""user_id"":<int64:QQ号>,""group_id"":<int64:QQ号>,""message"":<消息段>,""auto_escape"":<bool|string>,""source"":<string>,""news"":<array>,""summary"":<string>,""prompt"":<string>,""timeout"":<int64>}",message_type(可选)；user_id(可选)；group_id(可选)；message(必需)；auto_escape(可选)；source(可选，仅NapCat)；news(可选，仅NapCat)；summary(可选，仅NapCat)；prompt(可选，仅NapCat)；timeout(可选，仅NapCat),发送消息,是,,,
@@ -155,7 +155,7 @@ ACT-EXT-042,POST /get_fileset_id,"{""share_code"":<string>}",share_code(必需),
 ACT-EXT-043,POST /get_fileset_info,"{""fileset_id"":<string>}",fileset_id(必需),获取文件集信息,是,,,
 ACT-EXT-044,POST /get_flash_file_list,"{""fileset_id"":<string>,""count"":<int64>}",fileset_id(必需)；count(可选),获取闪传文件列表,是（载荷 flash.list 本轮实现：getFlashTransferService.getFileList）,2026-12-03 实机 400 ms 返回 logo.png / 1232856 B,,闪传到货形式是 markdown 元素（elementType=14），fileset_id 在 mqqapi 深链解码后的 schema 里
 ACT-EXT-045,POST /get_flash_file_url,"{""fileset_id"":<string>,""file_name"":<string>,""file_index"":<int64>}",fileset_id(必需)；file_name(可选)；file_index(可选),获取闪传文件链接,是（本轮实现：getFileList 选文件 + startFileTransferUrl(<文件对象>)）,2026-12-03 实机 502 ms 返回地址，下载 HTTP 200 / 1232856 B / PNG 魔数,,startFileTransferUrl 只收一个参数且必须是文件对象——传字符串会一直挂着不返回；单文件自动选中，多个需 file_name/file_index
-ACT-EXT-046,POST /get_forward_msg,"{""message_id"":<int64|string>,""id"":<string>}",message_id(可选)；id(可选),获取合并转发消息,是,,,
+ACT-EXT-046,POST /get_forward_msg,"{""message_id"":<int64|string>,""id"":<string>}",message_id(可选)；id(可选),获取合并转发消息,是（forward_contexts 持久化索引已接；只给 forward_id 时可恢复 chat/rootMsgId；2026-12-08 实机取回真实节点）,2026-12-08：390/3098 只传 id 成功取回 node；旧 res_id 由 QQ 返回 result=5,实测/2026-12-08 persistent forward context；tests/test_milky_conformance_fixes.py,rootMsgId 必须是转发卡片 message_id，不能与 resId 混用
 ACT-EXT-047,POST /get_friend_msg_history,"{""user_id"":<int64:QQ号>,""message_seq"":<string>,""count"":<int64>,""reverse_order"":<bool>,""disable_get_url"":<bool>,""parse_mult_msg"":<bool>,""quick_reply"":<bool>,""reverseOrder"":<bool>,""message_id"":<int64>}",user_id(必需)；message_seq(可选，仅NapCat)；count(可选)；reverse_order(可选)；disable_get_url(可选，仅NapCat)；parse_mult_msg(可选，仅NapCat)；quick_reply(可选，仅NapCat)；reverseOrder(可选，仅NapCat)；message_id(可选，仅SnowLuma),获取好友历史消息,是,,,
 ACT-EXT-048,POST /get_friends_with_category,"{""with_profile"":<bool>}",with_profile(可选，仅SnowLuma),获取带分组的好友列表,是,,,
 ACT-EXT-049,POST /get_group_at_all_remain,"{""group_id"":<int64:QQ号>}",group_id(必需),获取群艾特全体剩余次数,是,,,
@@ -183,7 +183,7 @@ ACT-EXT-070,POST /get_unidirectional_friend_list,{},无参数（传 {}）,获取
 ACT-EXT-071,POST /group_poke,"{""group_id"":<int64:QQ号>,""user_id"":<int64:QQ号>,""target_id"":<int64:QQ号>}",group_id(可选·NapCat；必需·SnowLuma)；user_id(必需)；target_id(可选，仅NapCat),群拍一拍,部分（事件形状可用；主动发送被 QQ OIDB 拒绝）,2026-12-07 3098 实测：OidbSvcTrpcTcp.0xED3_1 result=145 请求包解析失败,,同 friend_poke：入站群戳事件 raw_info 为列表；主动发送被 0xED3_1 拒绝。
 ACT-EXT-072,POST /list_filesets,{},无参数（传 {}）,列出当前账号的所有闪传文件集,是,,,仅 SnowLuma 提供（闪传扩展）：NapCat 未实现
 ACT-EXT-073,POST /mark_group_msg_as_read,"{""user_id"":<string|int64>,""group_id"":<int64:QQ号>,""message_id"":<int64>}",user_id(可选，仅NapCat)；group_id(可选)；message_id(可选·NapCat；必需·SnowLuma),标记群聊已读,是,,,
-ACT-EXT-074,POST /mark_msg_as_read,"{""user_id"":<string|int64>,""group_id"":<int64:QQ号>,""message_id"":<int64>,""target_id"":<int64:QQ号>}",user_id(可选，仅NapCat)；group_id(可选，仅NapCat)；message_id(可选·NapCat；必需·SnowLuma)；target_id(可选，仅SnowLuma),标记消息已读（Go-CQHTTP）,是,,,
+ACT-EXT-074,POST /mark_msg_as_read,"{""user_id"":<string|int64>,""group_id"":<int64:QQ号>,""message_id"":<int64>,""target_id"":<int64:QQ号>}",user_id(可选，仅NapCat)；group_id(可选，仅NapCat)；message_id(可选·NapCat；必需·SnowLuma)；target_id(可选，仅SnowLuma),标记消息已读（Go-CQHTTP）,部分（已改 SsoReadedReport，按 message_seq/time；message_id 可经 message_refs 补全会话）,单测覆盖；待活体验证,tests/test_milky_conformance_fixes.py,
 ACT-EXT-075,POST /mark_private_msg_as_read,"{""user_id"":<string|int64>,""group_id"":<int64:QQ号>,""message_id"":<int64>}",user_id(可选)；group_id(可选，仅NapCat)；message_id(可选·NapCat；必需·SnowLuma),标记私聊已读,是,,,
 ACT-EXT-076,POST /modify_custom_face,"{""emoji_id"":<string>,""desc"":<string>}",emoji_id(必需)；desc(可选),修改收藏表情备注,是,,,仅 SnowLuma 提供（收藏表情扩展）：NapCat 未实现；2026-12-03 载荷补齐 modify_custom_face op（modifyFavEmojiDesc），单测覆盖，待重建会话后实机验证；2026-12-03 实机：改描述→读回一致→还原成功
 ACT-EXT-077,POST /move_custom_face_to_front,"{""emoji_id"":<string>}",emoji_id(必需),收藏表情移到最前,是,,,仅 SnowLuma 提供（收藏表情扩展）：NapCat 未实现

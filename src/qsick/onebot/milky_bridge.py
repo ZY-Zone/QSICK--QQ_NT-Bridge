@@ -254,6 +254,39 @@ class MilkyBridge:
                         found[(m.message_id, m.chat_type, m.chat_id, m.seq)] = m
         return list(found.values())
 
+    def _persisted_forward_contexts(self, account: str, forward_id: str) -> list[dict[str, Any]]:
+        stores = [getattr(self.runtime, name, None) for name in ("store", "cache_store")]
+        hub = getattr(self.runtime, "instances", None)
+        if hub is not None:
+            for name in hub.names():
+                instance = hub.get(name)
+                if instance is not None and str(instance.account) == account:
+                    stores.append(instance.store)
+        rows: dict[tuple[str, int], dict[str, Any]] = {}
+        visited = set()
+        for store in stores:
+            if store is None or id(store) in visited:
+                continue
+            visited.add(id(store))
+            lookup = getattr(store, "forward_contexts", None)
+            if not callable(lookup):
+                continue
+            try:
+                found = lookup(str(forward_id), account=account)
+            except Exception:  # noqa: BLE001 - one store must not hide another
+                continue
+            for row in found or []:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    key = (str(row.get("chat_type")), int(row.get("chat_id")))
+                except (TypeError, ValueError):
+                    continue
+                old = rows.get(key)
+                if old is None or int(row.get("seen_at") or 0) >= int(old.get("seen_at") or 0):
+                    rows[key] = row
+        return sorted(rows.values(), key=lambda row: int(row.get("seen_at") or 0), reverse=True)
+
     @staticmethod
     def _preferred(candidates: list[Any]) -> Any:
         """Pick the row that is actually the message, when several share one sequence.
@@ -417,11 +450,13 @@ class MilkyBridge:
                 raise BridgeError("forward_id is required")
             cached = await asyncio.to_thread(self._stored, account)
             contexts = set()
+            roots: dict[tuple[str, int], Any] = {}
             for m in cached:
                 for element in m.elements:
                     data = element.data
                     if element.type == "forward" and fid in {str(data.get(k) or "") for k in ("id", "res_id", "forward_id")}:
                         contexts.add((m.chat_type, m.chat_id))
+                        roots[(m.chat_type, m.chat_id)] = m.message_id
             if not contexts and fid.isdigit():
                 # 本客户端收到的转发元素 `res_id` 是空的（实测 `{"res_id": "", "summary": …}`），
                 # 所以规范里的 forward_id 在我们这边只能是"这条转发消息自己的 id"。按消息 id 再找
@@ -431,11 +466,26 @@ class MilkyBridge:
                     if str(getattr(m, "message_id", "")) == fid and any(
                             element.type == "forward" for element in m.elements):
                         contexts.add((m.chat_type, m.chat_id))
+                        roots[(m.chat_type, m.chat_id)] = m.message_id
                         break
             if len(contexts) != 1:
-                raise BridgeError("forward_id has no unambiguous cached conversation context", -404)
+                persisted = await asyncio.to_thread(
+                    self._persisted_forward_contexts, account, fid)
+                if persisted:
+                    row = persisted[0]
+                    contexts = {(str(row.get("chat_type")), row.get("chat_id"))}
+                    roots = {(str(row.get("chat_type")), row.get("chat_id")): row.get("message_id")}
+                else:
+                    # No cached or persisted conversation. The LongMsg service
+                    # can read the resource directly from its id, but that path
+                    # is still experimental on this client.
+                    return "get_forward_msg", {"account": account, "id": fid}
             kind, peer = contexts.pop()
-            return "get_forward_msg", {"account": account, "id": fid, "chat_type": kind, "chat_id": peer}
+            params = {"account": account, "id": fid, "chat_type": kind, "chat_id": peer}
+            root = roots.get((kind, peer))
+            if root not in (None, ""):
+                params["root_msg_id"] = str(root)
+            return "get_forward_msg", params
         if api == "send_group_message_reaction":
             # The spec names the message by `message_seq`; the emoji action wants `message_id`.
             #
@@ -459,11 +509,22 @@ class MilkyBridge:
         seq = _positive(body.get("message_seq"), "message_seq")
         mid, stored = await self._resolve(account, kind, peer, seq)
         params = {"account": account, "message_id": mid}
+        if api == "get_message":
+            # `get_msg` first checks its caches. Keep the sequence/chat so it can
+            # read the anchored history row even when the native `messageRefs`
+            # index (process-local) no longer has this message.
+            params.update({
+                "message_seq": str(seq),
+                "group_id" if kind == "group" else "user_id": peer,
+            })
         if api == "mark_message_as_read":
             # The native read receipt is per-conversation; include the scope so it can work even
             # when this process no longer has a messageRefs entry for the message.
             params["group_id" if kind == "group" else "user_id"] = peer
             params["message_seq"] = str(seq)
+            # C2C read receipts need the anchored message's timestamp.
+            if stored is not None and getattr(stored, "time", None):
+                params["time"] = int(getattr(stored, "time"))
         if api == "set_group_essence_message":
             native = getattr(stored, "native", {}) or {}
             raw = getattr(stored, "raw", {}) or {}
@@ -530,15 +591,13 @@ class MilkyBridge:
         return {**result, "data": {"requests": out[:max(1, min(200, limit))]}}
 
     def group_notifications(self, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
-        """内部待处理群通知 -> Milky `GroupNotification[]`（`type=join_request`）。
+        """Internal pending group notifications -> Milky `GroupNotification[]`.
 
-        内核行的 `flag` 就是 Milky 要的 `notification_seq`，`doubt` 就是 `is_filtered`，所以这里
-        只做形状映射，不换标识。
-
-        `state` 由内核的 `status` 数值推得：2 已同意 / 3 已拒绝 / 4 已忽略，其余（含 0、1）按
-        "待处理"。原始数值同时以 `status` 保留，映射错了调用方还能自己判断。`nt_type` 是内核的
-        通知类型码（7 = 需要管理员审批的入群申请），Milky 的枚举里没有对应项，故原样透出而不是
-        硬塞进 `type`。
+        The kernel stores several `GroupNotifyMsgType` values; the bridge maps
+        them to the spec union (`join_request`, `invited_join_request`,
+        `admin_change`, `kick`, `quit`) instead of dropping everything except
+        join requests. Missing optional operator IDs are omitted, not written
+        as zero.
         """
         if result.get("status") == "failed":
             return result
@@ -548,49 +607,97 @@ class MilkyBridge:
             return result
         table = getattr(self.runtime, "_uid_to_uin", None)
         uin_of = (lambda uid: str(table.get(uid) or "")) if isinstance(table, dict) else (lambda uid: "")
-        # NapCat 的内核通知类型（`GroupNotifyMsgType`）里，只有 7 是"需要管理员审批的加群申请"：
-        # `GetGroupAddRequest` 也是 `filter(notify => notify.type === 7)`。11 = 成员主动退群、
-        # 12 = 取消管理员，都是通知而不是请求，既不能审批也不该出现在待处理列表里
-        # （实机：这类行 status 恒为 KINIT 0，审批被客户端拒绝）。
         states = {1: "pending", 2: "accepted", 3: "rejected", 4: "ignored"}
+
+        def _int(value: Any, default: int = 0) -> int:
+            try:
+                return int(str(value or "0"))
+            except (TypeError, ValueError):
+                return default
+
+        def _uid_to_uin(value: Any) -> int:
+            try:
+                return int(uin_of(str(value or "")) or 0)
+            except (TypeError, ValueError):
+                return 0
+
         out: list[dict[str, Any]] = []
         for row in rows:
-            if not isinstance(row, dict) or row.get("type") != 7:
+            if not isinstance(row, dict):
                 continue
-            try:
-                seq = int(str(row.get("flag") or row.get("seq") or "0"))
-            except (TypeError, ValueError):
-                seq = 0
-            try:
-                group = int(str(row.get("group_id") or "0"))
-            except (TypeError, ValueError):
-                group = 0
-            # 载荷已经把申请人 uid 换成号码了（`user_id`）；运行时缓存只作兜底。
-            try:
-                initiator = int(row.get("user_id") or 0) or int(uin_of(str(row.get("user_id_uid") or "")) or 0)
-            except (TypeError, ValueError):
-                initiator = 0
-            try:
-                status = int(row.get("status") or 0)
-            except (TypeError, ValueError):
-                status = 0
-            out.append({
-                "type": "join_request",
-                "group_id": group,
-                "notification_seq": seq,
-                "is_filtered": bool(row.get("doubt")),
-                "initiator_id": initiator,
-                "state": states.get(status, "pending"),
-                "comment": str(row.get("comment") or ""),
-                # 以下字段不在规范里，保留给排查与后续映射用。
+            kind = _int(row.get("type"))
+            seq = _int(row.get("flag") or row.get("seq"))
+            group = _int(row.get("group_id"))
+            status = _int(row.get("status"))
+            target = _int(row.get("user_id")) or _uid_to_uin(row.get("user_id_uid"))
+            operator = _int(row.get("inviter_id")) or _uid_to_uin(row.get("inviter_uid"))
+
+            item: dict[str, Any] | None = None
+            if kind == 7:
+                item = {
+                    "type": "join_request",
+                    "group_id": group,
+                    "notification_seq": seq,
+                    "is_filtered": bool(row.get("doubt")),
+                    "initiator_id": target,
+                    "state": states.get(status, "pending"),
+                    "comment": str(row.get("comment") or ""),
+                }
+                if operator:
+                    item["operator_id"] = operator
+            elif kind in (1, 5):
+                # INVITED_BY_MEMBER / INVITED_NEED_ADMINI_STRATOR_PASS.
+                item = {
+                    "type": "invited_join_request",
+                    "group_id": group,
+                    "notification_seq": seq,
+                    "initiator_id": operator,
+                    "target_user_id": target,
+                    "state": states.get(status, "pending"),
+                }
+                if operator:
+                    item["operator_id"] = operator
+            elif kind in (8, 12, 13):
+                # SET_ADMIN / CANCEL_ADMIN_NOTIFY_CANCELED / CANCEL_ADMIN_NOTIFY_ADMIN.
+                item = {
+                    "type": "admin_change",
+                    "group_id": group,
+                    "notification_seq": seq,
+                    "target_user_id": target,
+                    "is_set": kind == 8,
+                    "operator_id": operator,
+                }
+            elif kind in (9, 10):
+                # KICK_MEMBER_NOTIFY_ADMIN / KICK_MEMBER_NOTIFY_KICKED.
+                item = {
+                    "type": "kick",
+                    "group_id": group,
+                    "notification_seq": seq,
+                    "target_user_id": target,
+                    "operator_id": operator,
+                }
+            elif kind == 11:
+                # MEMBER_LEAVE_NOTIFY_ADMIN.
+                item = {
+                    "type": "quit",
+                    "group_id": group,
+                    "notification_seq": seq,
+                    "target_user_id": target,
+                }
+            if item is None:
+                continue
+            # Extra upstream facts are retained for diagnosis; they are not part of
+            # GroupNotification and clients ignore unknown fields.
+            item.update({
                 "status": status,
-                "nt_type": row.get("type", 0),
+                "nt_type": kind,
                 "group_name": str(row.get("group_name") or ""),
                 "initiator_uid": str(row.get("user_id_uid") or ""),
                 "nickname": str(row.get("nickname") or ""),
                 "inviter_uid": str(row.get("inviter_uid") or ""),
                 "action_time": row.get("action_time", ""),
             })
+            out.append(item)
         out.sort(key=lambda item: item["notification_seq"], reverse=True)
         start = params.get("start_notification_seq")
         if start not in (None, ""):

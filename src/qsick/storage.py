@@ -64,11 +64,90 @@ END;
 """
 
 
+#: Persistent forward-card context: a forward resource ID does not contain
+#: the conversation, but the native `getMultiMsg` call does. The messages
+#: table already stores the card, so this compact table is only a lookup
+#: index that survives restarts and cache-window trimming.
+_FORWARD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS forward_contexts (
+    forward_id TEXT    NOT NULL,
+    chat_type  TEXT    NOT NULL,
+    chat_id    INTEGER NOT NULL,
+    message_id TEXT    NOT NULL,
+    account      TEXT    NOT NULL DEFAULT '',
+    seen_at      INTEGER NOT NULL DEFAULT 0,
+    context_kind TEXT    NOT NULL DEFAULT 'forward',
+    PRIMARY KEY (forward_id, chat_type, chat_id, message_id, account)
+);
+CREATE INDEX IF NOT EXISTS idx_forward_contexts_lookup
+ON forward_contexts(context_kind, forward_id, account, seen_at);
+"""
+
+_FORWARD_KEYS = ("id", "res_id", "forward_id")
+
+
+def forward_context_rows_from_elements(elements: Any, *, chat_type: str, chat_id: Any,
+                                      message_id: Any, account: str = "", time: Any = 0
+                                      ) -> list[tuple[str, str, int, str, str, int]]:
+    """Extract forward-card contexts from parsed or raw element dicts."""
+    if not isinstance(elements, list):
+        return []
+    out: list[tuple[str, str, int, str, str, int]] = []
+    for element in elements:
+        if isinstance(element, dict):
+            kind, data = element.get("type"), element.get("data")
+        else:
+            kind, data = getattr(element, "type", None), getattr(element, "data", None)
+        if kind != "forward" or not isinstance(data, dict):
+            continue
+        values: list[str] = []
+        for key in _FORWARD_KEYS:
+            value = str(data.get(key) or "").strip()
+            if value and value not in values:
+                values.append(value)
+        # A sent card has `res_id=""`; its forward identity is the card's own
+        # message id. Index that too so a restart can still resolve it.
+        own_id = str(message_id or "").strip()
+        if own_id and own_id not in values:
+            values.append(own_id)
+        for value in values:
+            out.append((value, str(chat_type or ""), int(chat_id or 0),
+                        str(message_id), str(account or ""), int(time or 0)))
+    return out
+
+
+def forward_context_rows(message: Any) -> list[tuple[str, str, int, str, str, int]]:
+    """Extract `(forward_id, chat_type, chat_id, message_id, account, time)`."""
+    return forward_context_rows_from_elements(
+        getattr(message, "elements", None), chat_type=getattr(message, "chat_type", ""),
+        chat_id=getattr(message, "chat_id", 0), message_id=getattr(message, "message_id", ""),
+        account=getattr(message, "account", ""), time=getattr(message, "time", 0))
+
+
+#: Compact `message_id -> (chat, seq, time)` index.  The messages table already
+#: carries these columns, but this table is the stable lookup path for actions
+#: that only have a message id; it also keeps working if a future store prunes
+#: heavy `elements`/`raw` payloads independently.
+_REF_SCHEMA = """
+CREATE TABLE IF NOT EXISTS message_refs (
+    message_id INTEGER PRIMARY KEY,
+    chat_type  TEXT    NOT NULL,
+    chat_id    INTEGER NOT NULL,
+    seq        INTEGER NOT NULL DEFAULT 0,
+    time       INTEGER NOT NULL DEFAULT 0,
+    account    TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_message_refs_chat ON message_refs(chat_type, chat_id, seq);
+"""
+
+
 class MessageStore(Protocol):
     backend: str
 
     def put(self, message: Message) -> None: ...
     def get(self, message_id: int) -> Message | None: ...
+    def ref(self, message_id: int) -> dict[str, Any] | None: ...
+    def forward_contexts(self, forward_id: str, *, account: str = "") -> list[dict[str, Any]]: ...
     def recent(self, limit: int = 50, *, account: str = "") -> list[Message]: ...
     def search(self, query: str = "", offset: int = 0, limit: int = 50) -> list[Message]: ...
     def count_matching(self, query: str = "") -> int: ...
@@ -151,6 +230,25 @@ class MemoryStore:
         self._messages[message.message_id] = message
         self._messages.move_to_end(message.message_id)
 
+    def forward_contexts(self, forward_id: str, *, account: str = "") -> list[dict[str, Any]]:
+        wanted = str(forward_id or "").strip()
+        if not wanted:
+            return []
+        found: dict[tuple[str, int], dict[str, Any]] = {}
+        for message in reversed(self._messages.values()):
+            if account and str(message.account or "") != str(account):
+                continue
+            for fid, kind, chat_id, mid, acct, stamp in forward_context_rows(message):
+                if fid != wanted:
+                    continue
+                key = (kind, int(chat_id))
+                old = found.get(key)
+                if old is None or stamp >= int(old.get("seen_at") or 0):
+                    found[key] = {"forward_id": fid, "chat_type": kind, "chat_id": int(chat_id),
+                                  "message_id": mid, "account": acct, "seen_at": stamp,
+                                  "context_kind": "forward"}
+        return sorted(found.values(), key=lambda row: row["seen_at"], reverse=True)
+
     def get(self, message_id: int) -> Message | None:
         return self._messages.get(message_id)
 
@@ -170,6 +268,19 @@ class MemoryStore:
                     and int(message.seq) == int(seq)):
                 return message
         return None
+
+    def ref(self, message_id: int) -> dict[str, Any] | None:
+        message = self._messages.get(int(message_id))
+        if message is None:
+            return None
+        return {
+            "message_id": int(message.message_id),
+            "chat_type": str(message.chat_type or ""),
+            "chat_id": int(message.chat_id or 0),
+            "seq": int(message.seq or 0),
+            "time": int(message.time or 0),
+            "account": str(message.account or ""),
+        }
 
     def recent(self, limit: int = 50, *, account: str = "") -> list[Message]:
         rows = list(self._messages.values())
@@ -366,7 +477,86 @@ class SqliteStore:
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_time_account ON messages(time, account)"
         )
+        self._ensure_refs_locked()
+        self._ensure_forward_contexts_locked()
         self._ensure_media_fts_locked()
+
+    def _ensure_refs_locked(self) -> None:
+        """Keep the compact message-id lookup table in sync with messages."""
+        self._db.executescript(_REF_SCHEMA)
+        self._db.execute(
+            "INSERT OR REPLACE INTO message_refs "
+            "(message_id, chat_type, chat_id, seq, time, account) "
+            "SELECT message_id, chat_type, chat_id, seq, time, account FROM messages"
+        )
+        self._db.execute(
+            "DELETE FROM message_refs WHERE message_id NOT IN (SELECT message_id FROM messages)"
+        )
+        self._db.executescript("""
+        CREATE TRIGGER IF NOT EXISTS message_refs_ai AFTER INSERT ON messages BEGIN
+            DELETE FROM message_refs WHERE message_id = new.message_id;
+            INSERT INTO message_refs
+                (message_id, chat_type, chat_id, seq, time, account)
+            VALUES (new.message_id, new.chat_type, new.chat_id, new.seq, new.time, new.account);
+        END;
+        CREATE TRIGGER IF NOT EXISTS message_refs_au AFTER UPDATE ON messages BEGIN
+            DELETE FROM message_refs WHERE message_id = new.message_id;
+            INSERT INTO message_refs
+                (message_id, chat_type, chat_id, seq, time, account)
+            VALUES (new.message_id, new.chat_type, new.chat_id, new.seq, new.time, new.account);
+        END;
+        CREATE TRIGGER IF NOT EXISTS message_refs_ad AFTER DELETE ON messages BEGIN
+            DELETE FROM message_refs WHERE message_id = old.message_id;
+        END;
+        """)
+
+    def _ensure_forward_contexts_locked(self) -> None:
+        """Create/backfill the persistent forward-card context index."""
+        self._db.executescript(_FORWARD_SCHEMA)
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(forward_contexts)")}
+        if "context_kind" not in columns:
+            self._db.execute(
+                "ALTER TABLE forward_contexts ADD COLUMN context_kind TEXT NOT NULL DEFAULT 'forward'")
+        rows = self._db.execute(
+            "SELECT message_id, time, chat_type, chat_id, elements, account "
+            "FROM messages WHERE elements LIKE '%\"type\": \"forward\"%'"
+        ).fetchall()
+        for row in rows:
+            try:
+                elements = json.loads(row["elements"] or "[]")
+            except (TypeError, ValueError):
+                continue
+            for values in forward_context_rows_from_elements(
+                    elements, chat_type=row["chat_type"], chat_id=row["chat_id"],
+                    message_id=row["message_id"], account=row["account"],
+                    time=row["time"]):
+                self._db.execute(
+                    "INSERT OR REPLACE INTO forward_contexts "
+                    "(forward_id, chat_type, chat_id, message_id, account, seen_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)", values)
+
+    def _record_forward_contexts(self, message: Message) -> None:
+        for values in forward_context_rows(message):
+            self._db.execute(
+                "INSERT OR REPLACE INTO forward_contexts "
+                "(forward_id, chat_type, chat_id, message_id, account, seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)", values)
+
+    def forward_contexts(self, forward_id: str, *, account: str = "") -> list[dict[str, Any]]:
+        wanted = str(forward_id or "").strip()
+        if not wanted:
+            return []
+        clauses = ["context_kind = 'forward'", "forward_id = ?"]
+        params: list[Any] = [wanted]
+        if account:
+            clauses.append("(account = ? OR account = '')")
+            params.append(str(account))
+        rows = self._db.execute(
+            "SELECT forward_id, chat_type, chat_id, message_id, account, seen_at, context_kind "
+            "FROM forward_contexts WHERE " + " AND ".join(clauses)
+            + " ORDER BY seen_at DESC", tuple(params)
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def _ensure_media_fts_locked(self) -> None:
         """建媒体反查的 FTS5 索引；SQLite 没有 FTS5/trigram 时退回 LIKE。"""
@@ -427,7 +617,17 @@ class SqliteStore:
                     str(message.account or ""),
                 ),
             )
+            self._record_forward_contexts(message)
             self._db.commit()
+
+    def ref(self, message_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT message_id, chat_type, chat_id, seq, time, account "
+                "FROM message_refs WHERE message_id = ?",
+                (_sqlite_message_key(message_id),),
+            ).fetchone()
+        return dict(row) if row else None
 
     def get(self, message_id: int) -> Message | None:
         with self._lock:
@@ -780,6 +980,7 @@ class SqliteStore:
     def delete(self, message_id: int) -> bool:
         with self._lock:
             cursor = self._db.execute("DELETE FROM messages WHERE message_id = ?", (_sqlite_message_key(message_id),))
+            self._db.execute("DELETE FROM forward_contexts WHERE message_id = ?", (str(message_id),))
             self._db.commit()
             return cursor.rowcount > 0
 

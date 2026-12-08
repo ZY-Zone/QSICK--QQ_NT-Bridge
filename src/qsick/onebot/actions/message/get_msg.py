@@ -30,14 +30,58 @@ from qsick.onebot.actions.base import (
     message_to_elements,
     send_message,
 )
-from qsick.onebot.media_lookup import find_message
+from qsick.onebot.media_lookup import candidate_stores, find_message
 from qsick.protocol import elements as E
 
 
-async def _handle(ctx: Any, message_id: int, **_: Any) -> dict[str, Any]:
-    stored = find_message(ctx, message_id)
-    if stored is not None:
-        return message_json(ctx, stored)
+async def _handle(ctx: Any, message_id: int = 0, message_seq: Any = None,
+                  group_id: Any = None, user_id: Any = None, **_: Any) -> dict[str, Any]:
+    if message_id:
+        stored = find_message(ctx, message_id)
+        if stored is not None:
+            return message_json(ctx, stored)
+        # The compact reference index survives even when the caller only has the
+        # message id. It gives the history fallback the conversation and seq
+        # without requiring the process-local messageRefs map.
+        if message_seq in (None, "", 0, "0"):
+            ref = None
+            for store in candidate_stores(ctx):
+                lookup = getattr(store, "ref", None)
+                if not callable(lookup):
+                    continue
+                try:
+                    ref = lookup(int(message_id))
+                except (TypeError, ValueError):
+                    ref = None
+                if ref:
+                    break
+            if ref:
+                message_seq = ref.get("seq")
+                if str(ref.get("chat_type")) == "group":
+                    group_id = ref.get("chat_id")
+                else:
+                    user_id = ref.get("chat_id")
+    # A Milky get_message addresses a sequence, and the bridge may have
+    # resolved it from history without putting it back into messageRefs.
+    # Read the anchored history row directly before falling back to the
+    # process-local native index.
+    if message_seq not in (None, "", 0, "0"):
+        try:
+            seq = int(message_seq)
+        except (TypeError, ValueError):
+            seq = 0
+        if seq > 0 and (group_id not in (None, "") or user_id not in (None, "")):
+            params = {"message_seq": seq, "count": 3}
+            op = "history.group" if group_id not in (None, "") else "history.private"
+            params["group_id" if op == "history.group" else "user_id"] = (
+                group_id if op == "history.group" else user_id)
+            data = await call(ctx, op, params, "get message history")
+            for item in data.get("messages", []) if isinstance(data, dict) else []:
+                if not isinstance(item, dict) or str(item.get("message_seq")) != str(seq):
+                    continue
+                return message_json_payload(ctx, item)
+    if not message_id:
+        raise ActionError(f"message {message_id!r} is not in the cache", models.NOT_FOUND)
     # 本地确实没有（例如消息早于本进程的缓存），才让会话自己去找。
     data = await call(ctx, "message.get", {"message_id": message_id}, "get message")
     return message_json_payload(ctx, data)

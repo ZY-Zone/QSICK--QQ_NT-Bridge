@@ -24,7 +24,8 @@ from .protocol.message import Message
 from .protocol_bridge import ensure_importable
 # 元素匹配规则与 storage 那边共用一份：两套库（maxStore / SqliteStore）对"这段媒体属于哪条消息"
 # 必须给出一致的答案，否则同一条语音在缓存里查得到、在实例库里查不到。
-from .storage import _MEDIA_ID_FIELDS, _element_matching  # noqa: F401
+from .storage import (_FORWARD_SCHEMA, _MEDIA_ID_FIELDS, _element_matching,
+                      forward_context_rows_from_elements)  # noqa: F401
 
 
 class RawMessageStore:
@@ -46,6 +47,33 @@ class RawMessageStore:
         self.max_messages = max(0, max_messages)
         self.max_days = max(0, max_days)
         self._store = SqliteMaxStore(self.path, protocol=protocol)
+        connection = getattr(self._store, "_db", None)
+        if connection is not None:
+            try:
+                connection.executescript(_FORWARD_SCHEMA)
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(forward_contexts)")}
+                if "context_kind" not in columns:
+                    connection.execute(
+                        "ALTER TABLE forward_contexts ADD COLUMN context_kind TEXT NOT NULL DEFAULT 'forward'")
+                rows = connection.execute(
+                    "SELECT message_id, time, chat_type, chat_id, elements_json, account "
+                    "FROM messages WHERE elements_json LIKE '%forward%'"
+                ).fetchall()
+                for row in rows:
+                    try:
+                        elements = json.loads(row["elements_json"] or "[]")
+                    except (TypeError, ValueError):
+                        continue
+                    for values in forward_context_rows_from_elements(
+                            elements, chat_type=row["chat_type"], chat_id=row["chat_id"],
+                            message_id=row["message_id"], account=row["account"], time=row["time"]):
+                        connection.execute(
+                            "INSERT OR REPLACE INTO forward_contexts "
+                            "(forward_id, chat_type, chat_id, message_id, account, seen_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?)", values)
+                connection.commit()
+            except Exception:  # noqa: BLE001 - a missing index must not stop the store
+                pass
 
     def clear(self) -> int:
         """Drop every raw record.
@@ -65,6 +93,7 @@ class RawMessageStore:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute("DELETE FROM raw_frames")
             connection.execute("DELETE FROM messages")
+            connection.execute("DELETE FROM forward_contexts")
             connection.commit()
         except Exception:  # noqa: BLE001
             try:
@@ -133,8 +162,52 @@ class RawMessageStore:
 
     def _append(self, payload: dict[str, Any]) -> None:
         self._store.append(payload)
+        message = _to_message(payload)
+        if message is not None:
+            connection = getattr(self._store, "_db", None)
+            if connection is not None:
+                try:
+                    for values in forward_context_rows_from_elements(
+                            message.elements, chat_type=message.chat_type,
+                            chat_id=message.chat_id, message_id=message.message_id,
+                            account=message.account, time=message.time):
+                        connection.execute(
+                            "INSERT OR REPLACE INTO forward_contexts "
+                            "(forward_id, chat_type, chat_id, message_id, account, seen_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?)", values)
+                    connection.commit()
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ---------------------------------------------------------------- 读取
+
+    def forward_contexts(self, forward_id: str, *, account: str = "") -> list[dict[str, Any]]:
+        wanted = str(forward_id or "").strip()
+        if not wanted:
+            return []
+        connection = getattr(self._store, "_db", None)
+        if connection is None:
+            return []
+        clauses = ["context_kind = 'forward'", "forward_id = ?"]
+        params: list[Any] = [wanted]
+        if account:
+            clauses.append("(account = ? OR account = '')")
+            params.append(str(account))
+        try:
+            rows = connection.execute(
+                "SELECT forward_id, chat_type, chat_id, message_id, account, seen_at, context_kind "
+                "FROM forward_contexts WHERE " + " AND ".join(clauses)
+                + " ORDER BY seen_at DESC", tuple(params)).fetchall()
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for row in rows:
+            try:
+                out.append(dict(row))
+            except Exception:  # noqa: BLE001
+                out.append({"forward_id": row[0], "chat_type": row[1], "chat_id": row[2],
+                            "message_id": row[3], "account": row[4], "seen_at": row[5]})
+        return out
 
     def get(self, message_id: int) -> Message | None:
         record = self._store.get(message_id)
@@ -415,6 +488,27 @@ class MemoryRawMessageStore:
         self._records.move_to_end(key)
 
     # ---------------------------------------------------------------- 读取
+
+    def forward_contexts(self, forward_id: str, *, account: str = "") -> list[dict[str, Any]]:
+        wanted = str(forward_id or "").strip()
+        if not wanted:
+            return []
+        found: dict[tuple[str, int], dict[str, Any]] = {}
+        for message in self._iter():
+            if message is None or (account and str(message.account) != str(account)):
+                continue
+            for fid, kind, chat_id, mid, acct, stamp in forward_context_rows_from_elements(
+                    message.elements, chat_type=message.chat_type, chat_id=message.chat_id,
+                    message_id=message.message_id, account=message.account, time=message.time):
+                if fid != wanted:
+                    continue
+                key = (kind, int(chat_id))
+                old = found.get(key)
+                if old is None or stamp >= int(old.get("seen_at") or 0):
+                    found[key] = {"forward_id": fid, "chat_type": kind, "chat_id": int(chat_id),
+                                  "message_id": mid, "account": acct, "seen_at": stamp,
+                                  "context_kind": "forward"}
+        return sorted(found.values(), key=lambda row: row["seen_at"], reverse=True)
 
     def get(self, message_id: int) -> Message | None:
         payload = self._records.get(str(message_id))

@@ -275,7 +275,7 @@ const REQUIREMENTS = Object.freeze({
   'set_qq_avatar': ['Profile', 'setHeader'],
   'set_qq_profile': ['Profile', 'modifyDesktopMiniProfile', 'getUserDetailInfoByUin'],
   'set_group_portrait': ['Group', 'setHeader'],
-  'message.read': ['Msg', 'setMsgRead'],
+  'message.read': ['Msg', 'sendSsoCmdReqByContend'],
   'friend.delete': ['Buddy', 'delBuddy', 'getBuddyListFromCache'],
   'friend.delete.oidb': ['Msg', 'sendSsoCmdReqByContend'],
   'peer.pin': ['Buddy', 'setTop'],
@@ -303,6 +303,7 @@ const REQUIREMENTS = Object.freeze({
   'friend.like': ['ProfileLike', 'setBuddyProfileLike'],
   'cache.clean': ['StorageClean', 'clearCacheDataByKeys'],
   'forward.get': ['Msg', 'getMultiMsg'],
+  'forward.get.by_resid': ['Msg', 'sendSsoCmdReqByContend'],
   // Message history.
   //
   // getLatestDbMsgs is what every other read depends on -- forward.send resolves msgIds through it,
@@ -791,6 +792,10 @@ function createActionDispatcher(options = {}) {
     if (longNick !== undefined) out.long_nick = optionalText(longNick);
     const categoryId = pick(info.baseInfo, ['categoryId']);
     if (categoryId !== undefined) out.category_id = optionalInteger(categoryId);
+    for (const key of ['level', 'country', 'city', 'school']) {
+      const value = pick(info.baseInfo, [key]);
+      if (value !== undefined) out[key] = typeof value === 'number' ? value : optionalText(value);
+    }
     const topTime = pick(c, ['topTime', 'top_time'])
       ?? pick(info.baseInfo, ['topTime', 'top_time'])
       ?? pick(info, ['topTime', 'top_time']);
@@ -1635,11 +1640,36 @@ function createActionDispatcher(options = {}) {
         }
       }
       if (chatType !== 1 && chatType !== 2) fail('UNSUPPORTED', 'Read receipts support only C2C and group messages');
-      const peer = { chatType, peerUid: String(peerUid), guildId: '' };
-      const msg = service(s, 'Msg', ['setMsgRead']);
-      const response = await msg.setMsgRead(peer);
-      if (object(response) && response.result !== undefined && Number(response.result) !== 0) {
-        fail('SERVICE_ERROR', String(response.errMsg || 'The read receipt was refused'));
+      const oidb = typeof options.loadModule === 'function'
+        ? options.loadModule('headless_oidb.cjs')
+        : require('./headless_oidb.cjs');
+      // Read up to `message_seq`, not the whole conversation.
+      //
+      // `Msg.setMsgRead(peer)` takes no sequence, so a Milky
+      // mark_message_as_read(message_seq=N) previously marked every message in
+      // the conversation. Acidify's ReportMessageRead uses this same
+      // `trpc.msg.msg_svc.MsgService.SsoReadedReport` request.
+      const report = new oidb.ProtoWriter();
+      if (chatType === 2) {
+        report.message(1, new oidb.ProtoWriter()
+          .varint(1, Number(peerUid))
+          .varint(2, Number(msgSeq)));
+      } else {
+        const sentAt = p.time === undefined || p.time === ''
+          ? Math.floor(Date.now() / 1000)
+          : integer(p.time, 'time', 0, 4294967295);
+        report.message(2, new oidb.ProtoWriter()
+          .bytes(2, peerUid)
+          .varint(3, sentAt)
+          .varint(4, Number(msgSeq)));
+      }
+      const svc = service(s, 'Msg', ['sendSsoCmdReqByContend']);
+      const response = await svc.sendSsoCmdReqByContend(
+        'trpc.msg.msg_svc.MsgService.SsoReadedReport', report.toBuffer());
+      if (object(response) && response.result !== undefined
+          && Number(response.result) !== 0 && !response.rspbuffer && !response.rsp) {
+        fail('SERVICE_ERROR', String(response.errMsg
+          || `SsoReadedReport returned ${response.result}`));
       }
       return { message_id: msgId, message_seq: msgSeq, chat_type: chatType === 2 ? 'group' : 'private', read: true };
     }
@@ -1750,7 +1780,8 @@ function createActionDispatcher(options = {}) {
     const NO_GROUP_ID_OPS = new Set([
       'friend.like', 'friend.unidirectional', 'friend.delete', 'friend.delete.oidb',
       'set_qq_avatar', 'set_qq_profile',
-      'message.read', 'peer.pin', 'cache.clean', 'forward.get', 'media.download', 'recent.list',
+      'message.read', 'peer.pin', 'cache.clean', 'forward.get', 'forward.get.by_resid',
+    'media.download', 'recent.list',
       'message.reactions', 'message.emoji_like', 'system.ocr', 'system.rkey', 'system.oidb_probe',
       // Addresses a chat by `scope`: a group by group_id, a private chat by user_id. Without the
       // exemption the private branch was unreachable -- it failed on the group_id check first.
@@ -3064,6 +3095,153 @@ function createActionDispatcher(options = {}) {
       const response = resultCode(await clean.clearCacheDataByKeys([...keys]));
       if (session() !== s) fail('NOT_READY', 'QQNT session changed during cache clean');
       return { keys: [...keys], result: response.result };
+    }
+    if (op === 'forward.get.by_resid') {
+      // `getMultiMsg(peer, root, resId)` needs a conversation; a Milky
+      // `get_forwarded_messages(forward_id)` does not have one. Read the
+      // service-side resource directly through the LongMsg TRPC service
+      // (the same path Lagrange.Core / acidify use).
+      const resId = text(p.res_id === undefined ? p.id : p.res_id, 'res_id');
+      const who = await options.getIdentity();
+      if (!object(who) || (!who.uid && !who.uin)) {
+        fail('NOT_READY', 'Login identity is not available for the forward request');
+      }
+      const selfUid = /^u_[A-Za-z0-9_-]+$/.test(String(who.uid || ''))
+        ? String(who.uid) : await resolveUid(who.uin);
+      if (!/^u_[A-Za-z0-9_-]+$/.test(selfUid)) {
+        fail('UNSUPPORTED', 'No verified self UID for the forward request');
+      }
+      const isGroup = bool(p, 'is_group', true);
+      const oidb = typeof options.loadModule === 'function'
+        ? options.loadModule('headless_oidb.cjs') : require('./headless_oidb.cjs');
+      const svc = service(s, 'Msg', ['sendSsoCmdReqByContend']);
+      // `sendSsoCmdReqByContend` returns its payload as a UTF-8 string unless
+      // the napi2native hook is installed; that string destroys every byte
+      // above 0x7F, which is why the first live response looked like truncated
+      // protobuf. Install the same hook group-file download uses.
+      let hook = null;
+      try {
+        const binary = typeof options.loadModule === 'function'
+          ? options.loadModule('headless_groupfile.cjs')
+          : require('./headless_groupfile.cjs');
+        if (binary && typeof binary.ensureHook === 'function') {
+          hook = binary.ensureHook(typeof require === 'function'
+            ? require : (options.loadModule && options.loadModule.require));
+        }
+      } catch (error) {
+        hook = { ok: false, reason: String(error && error.message || error).slice(0, 200) };
+      }
+      // A nested forward is addressed as `outerResId:fileName` (acidify does
+      // the same). A plain resId means the root `MultiMsg` item.
+      const sep = resId.indexOf(':');
+      const outerResId = sep > 0 ? resId.slice(0, sep) : resId;
+      const targetName = sep > 0 ? resId.slice(sep + 1) : 'MultiMsg';
+      const parseResponse = response => {
+        if (!object(response)) badResult('LongMsg response is not an object');
+        const rawReply = response.rspbuffer || response.rsp;
+        if (!rawReply) fail('UPSTREAM', 'LongMsg response carried no payload');
+        // Native bindings return the business packet either as a Buffer or as a
+        // binary/latin1 string. Some builds hand back base64 text; try both
+        // encodings rather than assuming one (the string path in
+        // `friend.unidirectional` also reads latin1).
+        const candidates = Buffer.isBuffer(rawReply)
+          ? [rawReply]
+          : [Buffer.from(String(rawReply), 'latin1'), Buffer.from(String(rawReply), 'base64')];
+        let lastError = null;
+        for (const candidate of candidates) {
+          try {
+            let raw = candidate;
+            // `rspbuffer` is the business packet, not the gzip blob: unwrap
+            // LongMsgInterfaceRsp.1.recvRsp.4.payload first when present.
+            try {
+              const envelope = oidb.decode(raw);
+              const recv = firstOf(envelope, 1);
+              if (recv) {
+                const inner = oidb.decode(recv);
+                const innerPayload = firstOf(inner, 4);
+                if (innerPayload) raw = Buffer.from(innerPayload);
+              }
+            } catch {
+              // Some client builds hand back the payload directly; leave it alone.
+            }
+            const zlib = require('zlib');
+            try {
+              raw = zlib.unzipSync(raw);
+            } catch {
+              raw = zlib.inflateSync(raw);
+            }
+            const root = oidb.decode(raw);
+            const items = root.get(2) || [];
+            let messages = [];
+            for (const itemBytes of items) {
+              const item = oidb.decode(itemBytes);
+              const name = String(firstOf(item, 1) || '');
+              const buffer = firstOf(item, 2);
+              if (!buffer || (name !== targetName && name !== 'MultiMsg')) continue;
+              const inner = oidb.decode(buffer);
+              messages = inner.get(1) || [];
+              if (name === targetName) break;
+            }
+            if (!messages.length) messages = root.get(1) || [];
+            if (messages.length) return messages;
+            lastError = new Error('LongMsg returned no messages');
+          } catch (error) {
+            lastError = error;
+          }
+        }
+        if (lastError instanceof ActionError) throw lastError;
+        const probe = Buffer.from(String(rawReply), 'latin1');
+        fail('UPSTREAM', `LongMsg payload could not be decoded (${typeof rawReply}, `
+          + `${probe.length} bytes, head=${probe.subarray(0, 24).toString('hex')}, `
+          + `preview=${JSON.stringify(probe.subarray(0, 80).toString('latin1'))}): `
+          + String(lastError && lastError.message || lastError));
+      };
+      // The two reference implementations disagree about msgType:
+      // Lagrange uses group=1/private=3, acidify the reverse. Try the
+      // platform's likely order, then the other, before reporting failure.
+      let messages = [];
+      let lastError = null;
+      for (const msgType of (isGroup ? [1, 3] : [3, 1])) {
+        const body = new oidb.ProtoWriter()
+          .message(1, new oidb.ProtoWriter()
+            .message(1, new oidb.ProtoWriter().bytes(2, selfUid))
+            .bytes(2, outerResId)
+            .varint(3, msgType))
+          .message(15, new oidb.ProtoWriter()
+            .varint(1, 2).varint(2, 1).varint(3, 3).varint(4, 0))
+          .toBuffer();
+        try {
+          messages = parseResponse(await svc.sendSsoCmdReqByContend(
+            'trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg', body));
+          if (messages.length) break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (!messages.length) {
+        if (lastError instanceof ActionError) throw lastError;
+        fail('NOT_FOUND', 'LongMsg returned no messages');
+      }
+      if (!options.codec || typeof options.codec.normalizeMessage !== 'function') {
+        fail('UNSUPPORTED', 'Message codec is unavailable');
+      }
+      const nodes = [];
+      for (const rawMessage of messages) {
+        const mapped = options.codec.normalizeMessage(rawMessage, String(who.uin || ''), {});
+        if (!mapped) continue;
+        const senderUin = String(mapped.sender.uin || '');
+        nodes.push({ type: 'node', data: {
+          user_id: Number(senderUin) || 0,
+          nickname: mapped.sender.nickname || '',
+          time: Number(mapped.time) || 0,
+          message_seq: Number(mapped.seq) || 0,
+          avatar_url: senderUin && senderUin !== '0'
+            ? `https://q.qlogo.cn/headimg_dl?dst_uin=${senderUin}&spec=0&img_type=jpg` : '',
+          content: mapped.elements,
+        } });
+      }
+      if (!nodes.length) fail('NOT_FOUND', 'Forward contains no readable messages');
+      return { message: nodes };
     }
     if (op === 'forward.get') {
       const resId = p.res_id === undefined ? p.id : p.res_id;

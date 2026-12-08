@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from . import codec
@@ -49,6 +50,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "group_essence_message_change",
     "group_file_upload",
     "group_invitation",
+    "group_invited_join_request",
     "group_join_request",
     "group_member_decrease",
     "group_member_increase",
@@ -434,13 +436,18 @@ def _notice(event: dict[str, Any]) -> dict[str, Any] | None:
 
 def _member_increase(event: dict[str, Any]) -> dict[str, Any]:
     out = _envelope("group_member_increase", event)
+    operator = _uin_or_zero(event.get("operator_id"))
+    invitor = _uin_or_zero(event.get("invitor_id"))
     out["data"] = {
         "group_id": _uin(event.get("group_id")),
         "user_id": _uin(event.get("user_id")),
-        "operator_id": _uin_or_zero(event.get("operator_id")),
-        # OneBot 的 `group_increase` 不区分邀请人；有就带上，没有就给 0。
-        "invitor_id": _uin_or_zero(event.get("invitor_id")),
     }
+    # Both are optional in the spec. A zero is not a QQ number and must not be
+    # presented as one.
+    if operator:
+        out["data"]["operator_id"] = operator
+    if invitor:
+        out["data"]["invitor_id"] = invitor
     return out
 
 
@@ -462,8 +469,12 @@ def _member_decrease(event: dict[str, Any]) -> dict[str, Any]:
     out["data"] = {
         "group_id": _uin(event.get("group_id")),
         "user_id": _uin(event.get("user_id")),
-        "operator_id": None if sub_type == "leave" else _uin_or_zero(event.get("operator_id")),
     }
+    # `operator_id` is optional: it exists only when an administrator removed
+    # the member, not when the member left voluntarily.
+    operator = _uin_or_zero(event.get("operator_id"))
+    if sub_type != "leave" and operator:
+        out["data"]["operator_id"] = operator
     return out
 
 
@@ -582,14 +593,16 @@ def _reaction(event: dict[str, Any]) -> dict[str, Any] | None:
     """
     likes = event.get("likes") if isinstance(event.get("likes"), list) else []
     first = likes[0] if likes and isinstance(likes[0], dict) else {}
+    reaction_type = str(event.get("reaction_type") or "face").strip().lower()
+    if reaction_type not in ("face", "emoji"):
+        reaction_type = "face"
     out = _envelope("group_message_reaction", event)
     out["data"] = {
         "group_id": _uin(event.get("group_id")),
         "user_id": _uin(event.get("user_id")),
         "message_seq": _uin_or_zero(event.get("message_seq")),
         "face_id": str(first.get("emoji_id") or ""),
-        # Milky 区分 face 与 emoji；OneBot 不区分，表情回应本身就来自 emoji 接口，报 face。
-        "reaction_type": "face",
+        "reaction_type": reaction_type,
         "is_add": bool(event.get("is_add", True)),
     }
     return out
@@ -638,8 +651,11 @@ def _nudge(event: dict[str, Any]) -> dict[str, Any] | None:
         }
         return out
     out = _envelope("friend_nudge", event)
+    # Milky 的 `user_id` 是好友 QQ 号，不是发送者 QQ 号：
+    # 自己戳对方时 sender 是自己，好友号在 target_id。
+    friend_id = sender if not self_id or sender != self_id else receiver
     out["data"] = {
-        "user_id": sender,
+        "user_id": friend_id,
         "is_self_send": bool(self_id and sender == self_id),
         "is_self_receive": bool(self_id and receiver == self_id),
         "display_action": str(event.get("display_action") or ""),
@@ -674,14 +690,31 @@ def _request(event: dict[str, Any]) -> dict[str, Any] | None:
         sub = str(event.get("sub_type") or "")
         seq = event.get("notification_seq")
         if sub == "invite":
+            target = _uin(event.get("target_user_id"))
+            self_id = _uin(event.get("self_id"))
+            if target and target != self_id:
+                # A member invited another user. The sequence comes from the
+                # pending GroupNotification row, correlated by the runtime.
+                if seq in (None, "", 0, "0"):
+                    return None
+                out = _envelope("group_invited_join_request", event)
+                out["data"] = {
+                    "group_id": _uin(event.get("group_id")),
+                    "notification_seq": _uin_or_zero(seq),
+                    "initiator_id": _uin_or_zero(event.get("user_id")),
+                    "target_user_id": target,
+                }
+                return out
             # 「他人邀请自身入群」——Milky 的 group_invitation 用自己的序号，不是群通知序号。
             out = _envelope("group_invitation", event)
+            source_group = _uin_or_zero(event.get("source_group_id"))
             out["data"] = {
                 "group_id": _uin(event.get("group_id")),
                 "invitation_seq": _uin_or_zero(event.get("invitation_seq")),
                 "initiator_id": _uin_or_zero(event.get("user_id")),
-                "source_group_id": _uin_or_zero(event.get("source_group_id")),
             }
+            if source_group:
+                out["data"]["source_group_id"] = source_group
             return out
         out = _envelope("group_join_request", event)
         out["data"] = {

@@ -91,7 +91,6 @@ SUPPORTED: dict[str, str] = {
     "get_group_announcements": "_get_group_notice",
     "send_group_announcement": "_send_group_notice",
     "delete_group_announcement": "_del_group_notice",
-    "get_group_essence_messages": "get_essence_msg_list",
     "quit_group": "set_group_leave",
     "send_group_message_reaction": "set_msg_emoji_like",
     "send_group_nudge": "group_poke",
@@ -106,6 +105,7 @@ SUPPORTED: dict[str, str] = {
     "create_group_folder": "create_group_file_folder",
     "delete_group_folder": "delete_group_folder",
     "rename_group_folder": "rename_group_file_folder",
+    "persist_group_file": "persist_group_file",
 }
 
 #: 内部动作名 -> Milky API。一个内部名可能对应多个 API（`delete_msg` 对应私聊与群聊两条），
@@ -116,6 +116,7 @@ for _api, _name in SUPPORTED.items():
 REVERSE.update({
     "get_group_root_files": "get_group_files",
     "get_group_files_by_folder": "get_group_files",
+    "get_essence_msg_list": "get_group_essence_messages",
     "set_essence_msg": "set_group_essence_message",
     "delete_essence_msg": "set_group_essence_message",
 })
@@ -132,10 +133,16 @@ def _history(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """
     scene = str(params.get("message_scene") or "group")
     peer = params.get("peer_id")
+    try:
+        limit = int(params.get("limit") or 20)
+    except (TypeError, ValueError):
+        raise PartError("get_history_messages: limit must be an integer") from None
+    if not 1 <= limit <= 30:
+        raise PartError("get_history_messages: limit must be between 1 and 30")
     body: dict[str, Any] = {
         # Milky 的 `start_message_seq` 是"从哪条开始"，内部叫 `message_seq`。
         "message_seq": int(params.get("start_message_seq") or 0),
-        "count": int(params.get("limit") or 20),
+        "count": limit,
     }
     if "account" in params:
         body["account"] = params["account"]
@@ -165,16 +172,16 @@ def _mark_read(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 
 def _resource_url(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """`get_resource_temp_url` -> 文件下载链接，按是否有 `group_id` 分左右。"""
-    body = {"file_id": params.get("resource_id") or params.get("file_id")}
+    """`get_resource_temp_url` -> a resource-id based OIDB lookup.
+
+    Milky names only the resource id; the app id inside that FileId selects
+    group/private and image/record/video, so no non-spec `group_id`/`user_id`
+    context is needed here.
+    """
+    body: dict[str, Any] = {"resource_id": params.get("resource_id") or params.get("file_id")}
     if "account" in params:
         body["account"] = params["account"]
-    if params.get("group_id") is not None:
-        body["group_id"] = params["group_id"]
-        return "get_group_file_url", body
-    if params.get("user_id") is not None:
-        body["user_id"] = params["user_id"]
-    return "get_private_file_url", body
+    return "get_resource_temp_url", body
 
 
 def _group_files(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -193,6 +200,20 @@ def _essence(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     body = dict(params)
     is_set = body.pop("is_set", True)
     return ("delete_essence_msg" if is_set is False else "set_essence_msg"), body
+
+
+def _essence_page(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Milky pagination over the internal all-pages essence list.
+
+    The OneBot `get_essence_msg_list` action returns a list and is also used by
+    OneBot clients. The Milky request carries the required page fields, so mark
+    the call and let the internal action return `{messages, is_end}`.
+    """
+    body = dict(params)
+    body.setdefault("page_index", 0)
+    body.setdefault("page_size", 20)
+    body["_milky_page"] = True
+    return "get_essence_msg_list", body
 
 
 def _friend_requests(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -253,6 +274,9 @@ def _group_notifications(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     分页游标 `start_notification_seq` 内核没有对应参数，切片留在回包层做。
     """
     body: dict[str, Any] = {"doubt": bool(params.get("is_filtered", False))}
+    # Milky exposes the whole GroupNotification union; the OneBot action's default
+    # view is only the approvable join requests.
+    body["include_all"] = True
     try:
         limit = int(params.get("limit", 20))
     except (TypeError, ValueError):
@@ -316,6 +340,7 @@ DYNAMIC: dict[str, Callable[[dict[str, Any]], tuple[str, dict[str, Any]]]] = {
     "mark_message_as_read": _mark_read,
     "get_resource_temp_url": _resource_url,
     "get_group_files": _group_files,
+    "get_group_essence_messages": _essence_page,
     "set_group_essence_message": _essence,
     "get_group_notifications": _group_notifications,
     "accept_group_request": _accept_group_request,
@@ -380,9 +405,7 @@ NEEDS_TRANSLATION: dict[str, str] = {}
 # ------------------------------------------------------- 连动作名都没有的
 
 #: 内部连动作名都没有，因为 QQ 侧没有对应接口。
-NO_ACTION: dict[str, str] = {
-    "persist_group_file": "QQ 侧没有转存永久文件的接口",
-}
+NO_ACTION: dict[str, str] = {}
 
 #: 明确**不实现**的一组。
 #:

@@ -110,9 +110,9 @@ def test_mark_read_does_not_relabel_sequence():
     assert body["message_seq"] == 42
 
 
-def test_persist_group_file_remains_rejected():
-    with pytest.raises(UnknownAction):
-        resolve("persist_group_file", {"notification_seq": 42, "initiator_uid": "u_test"})
+def test_persist_group_file_maps_to_the_oidb_action():
+    assert resolve("persist_group_file", {"group_id": 1, "file_id": "f"}) == (
+        "persist_group_file", {"group_id": 1, "file_id": "f"})
 
 
 def test_peer_pin_maps_to_the_real_action():
@@ -153,7 +153,7 @@ def test_group_request_decision_requires_a_sequence():
 
 def test_group_notifications_pin_the_bucket_and_carry_the_limit():
     name, body = resolve("get_group_notifications", {"account": "1", "is_filtered": True, "limit": 5})
-    assert (name, body) == ("get_group_notices", {"doubt": True, "count": 5, "account": "1"})
+    assert (name, body) == ("get_group_notices", {"doubt": True, "include_all": True, "count": 5, "account": "1"})
 
 
 def test_group_notifications_default_to_the_unfiltered_bucket():

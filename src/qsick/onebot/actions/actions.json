@@ -1543,6 +1543,25 @@
       "wire": "pending"
     },
     {
+      "name": "get_resource_temp_url",
+      "module": "system/get_resource_temp_url",
+      "class": "GetResourceTempUrlAction",
+      "category": "system",
+      "summary": "解析 Milky 资源 ID 的临时下载地址",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {
+          "name": "resource_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "资源 ID"
+        }
+      ],
+      "wire": "core"
+    },
+    {
       "name": "get_group_file_url",
       "module": "system/get_group_file_url",
       "class": "GetGroupFileUrlAction",
@@ -1982,9 +2001,30 @@
         {
           "name": "message_id",
           "kind": "int",
-          "required": true,
-          "default": null,
+          "required": false,
+          "default": 0,
           "desc": ""
+        },
+        {
+          "name": "message_seq",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "历史回退时使用的消息序列号"
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "历史回退时的群号"
+        },
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "历史回退时的好友号"
         }
       ],
       "wire": "core"
@@ -2869,6 +2909,34 @@
           "required": false,
           "default": 0,
           "desc": ""
+        },
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "历史回退时补会话"
+        },
+        {
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "历史回退时补会话"
+        },
+        {
+          "name": "message_seq",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "已读序列号"
+        },
+        {
+          "name": "time",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "私聊消息时间戳"
         }
       ],
       "wire": "core"
@@ -4748,6 +4816,32 @@
       "params": [],
       "op": "share_peer",
       "wire": "pending"
+    },
+    {
+      "name": "persist_group_file",
+      "module": "group_file/persist_group_file",
+      "class": "PersistGroupFileAction",
+      "category": "group_file",
+      "summary": "转存群文件为永久文件",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": true,
+          "default": null,
+          "desc": "群号"
+        },
+        {
+          "name": "file_id",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "文件 ID"
+        }
+      ],
+      "wire": "core"
     },
     {
       "name": "trans_group_file",

@@ -2272,6 +2272,49 @@ class Runtime:
         # 把内部消息一起交下去：缓存要的是裁剪之前的元素，不是事件里那份段。
         await self._publish(ob_event, message=message)
 
+    async def _group_request_seq(self, account: str, event: dict[str, Any]) -> Any:
+        """Correlate an OLPush group request with its pending notification row.
+
+        Both Lagrange and acidify do this before exposing a group request: the
+        push frame names the group/applicant, while `notification_seq` exists
+        only in the pending notification list. For an 87 invite the frame also
+        names inviter and target, distinguishing a third-party invitation from
+        an invitation to this account.
+        """
+        invite = str(event.get("sub_type") or "") == "invite"
+        wanted_type = 22 if invite else 7
+        try:
+            reply = await self.invoke("get_group_notices", {
+                "account": account or "",
+                "count": 200,
+                "include_all": True,
+            })
+        except Exception:  # noqa: BLE001 - an unavailable list means "cannot emit safely"
+            return None
+        data = reply.get("data") if isinstance(reply, dict) else None
+        rows = data.get("notifies") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return None
+        group = str(event.get("group_id") or "")
+        inviter = str(event.get("user_id_uid") or "")
+        target = str(event.get("target_user_uid") or "")
+        for row in rows:
+            if not isinstance(row, dict) or int(row.get("type") or 0) != wanted_type:
+                continue
+            if str(row.get("group_id") or "") != group:
+                continue
+            if invite:
+                if str(row.get("inviter_uid") or "") != inviter:
+                    continue
+                if str(row.get("user_id_uid") or "") != target:
+                    continue
+            elif str(row.get("user_id_uid") or "") != inviter:
+                continue
+            seq = row.get("flag") or row.get("seq")
+            if seq not in (None, ""):
+                return seq
+        return None
+
     async def feed_packet(self, data: bytes, *, instance: str = "", account: str = "") -> int:
         """一帧 OLPush -> 事件 -> 三条流水线。返回产出的事件数。
 
@@ -2302,6 +2345,21 @@ class Runtime:
         mapper = PushEventMapper(self._resolve_uid, self_uin=owner, now=self.now, self_joins=joins)
         published = 0
         for event in mapper.map_bytes(data):
+            if (str(event.get("post_type") or "") == "request"
+                    and str(event.get("request_type") or "") == "group"
+                    and str(event.get("sub_type") or "") in ("add", "invite")):
+                # 84/87 carry no notification/invitation sequence; the sequence
+                # lives only in the pending notification list. Do not emit an
+                # unapprovable group request when no matching pending row exists.
+                seq = await self._group_request_seq(owner, event)
+                if seq is None:
+                    continue
+                if (str(event.get("sub_type") or "") == "invite"
+                        and event.get("target_user_id")
+                        and str(event.get("target_user_id")) == str(event.get("self_id"))):
+                    event["invitation_seq"] = seq
+                else:
+                    event["notification_seq"] = seq
             item = await self.plugins.dispatch_event(event)
             if item is None:
                 # A plugin dropped it. Counted the same way灰条 events are, so "插件吃掉了多少"

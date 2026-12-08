@@ -202,7 +202,13 @@ def part_to_segment(part: dict[str, Any]) -> dict[str, Any]:
 
     if kind == KIND_EMOTION:
         emotion = part.get("emotion") or {}
-        return {"type": "face", "face_id": str(emotion.get("id") or "")}
+        return {
+            "type": "face",
+            "face_id": str(emotion.get("id") or ""),
+            # The spec makes `is_large` part of the face segment. OneBot's face
+            # object has no dedicated field for it, so an absent value is false.
+            "is_large": bool(emotion.get("is_large", False)),
+        }
 
     if kind == KIND_REPLY:
         # The spec names `message_seq`. Emit it whenever the source carried one, and fall back to
