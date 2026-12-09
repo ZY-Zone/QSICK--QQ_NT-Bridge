@@ -43,10 +43,13 @@ async def _handle(ctx: Any, **_: Any) -> list[dict[str, Any]]:
     # The group-list event is cache-backed and often only carries the basic
     # fields. Fetch the detail for rows that are still missing the optional
     # GroupEntity facts; do not issue one query per complete row.
+    #
+    # Cap the detail probes: Linux accounts can own dozens of groups, and a
+    # sequential group.info per row would turn a list call into a timeout.
     optional = ("remark", "created_time", "description", "question", "announcement")
-    for row in result:
-        if all(row.get(key) not in (None, "") for key in optional):
-            continue
+    pending = [row for row in result
+               if not all(row.get(key) not in (None, "") for key in optional)]
+    for row in pending[:12]:
         try:
             detail = await call(ctx, "group.info", {
                 "group_id": row["group_id"], "no_cache": False,

@@ -262,18 +262,49 @@ class MilkyProtocol(ChatProtocol):
         }
 
 
+#: Linux QQ is a separate client line and must never report the Windows pin.
+LINUX_FALLBACK_VERSION = "3.2.34-53644"
+
+
+def _linux_client_version() -> str:
+    """Read the prepared Linux client's own package version, if present."""
+    try:
+        from qsick import runtime_fetch
+
+        root = runtime_fetch.linux_client_root()
+        if root is None:
+            return ""
+        for path in (root / "linux-client.json", root / "resources" / "app" / "package.json"):
+            try:
+                import json
+
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            value = str(payload.get("version") or "").strip() if isinstance(payload, dict) else ""
+            if value:
+                return value
+    except Exception:  # noqa: BLE001 - metadata is optional for this informational API
+        return ""
+    return ""
+
+
 def _qq_protocol_version() -> str:
-    """Version of the QQ client QSICK is pinned to.
+    """Version of the QQ client QSICK is running against.
 
     The injected client does not expose its build through a stable public
-    callback, so prefer the version the process was started with and fall back
-    to the launcher's pinned build. This is still the real client version, not
-    a protocol guess.
+    callback, so prefer the version the process was started with, then the
+    prepared Linux client's package metadata, then the platform's own pinned
+    build. Windows and Linux are different QQ builds; using the Windows pin on
+    Linux makes `get_impl_info` report a client that is not running.
     """
     for name in ("QSICK_QQ_VERSION", "QSICK_CLIENT_VERSION"):
         value = os.environ.get(name, "").strip()
         if value:
             return value
+    if sys.platform.startswith("linux"):
+        version = _linux_client_version()
+        return version or LINUX_FALLBACK_VERSION
     try:
         from qsick.launcher import PINNED_VERSION
         return str(PINNED_VERSION or "")

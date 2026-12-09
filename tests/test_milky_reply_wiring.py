@@ -26,6 +26,37 @@ def test_impl_info_uses_spec_fields_without_guessing_qq_version():
     assert data["qq_protocol_version"]
 
 
+def test_linux_impl_info_does_not_report_the_windows_pin(monkeypatch):
+    from unittest.mock import patch
+    from protocols.milky import adapter
+
+    monkeypatch.delenv("QSICK_QQ_VERSION", raising=False)
+    monkeypatch.delenv("QSICK_CLIENT_VERSION", raising=False)
+    with patch.object(adapter.sys, "platform", "linux"):
+        with patch.object(adapter, "_linux_client_version", return_value=""):
+            assert adapter._qq_protocol_version() == adapter.LINUX_FALLBACK_VERSION
+            assert adapter._qq_protocol_type() == "linux"
+
+
+def test_linux_impl_info_reads_prepared_client_version(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import patch
+    from protocols.milky import adapter
+
+    root = tmp_path / "LinuxQQ"
+    app = root / "resources" / "app"
+    app.mkdir(parents=True)
+    (root / "qq").write_text("", encoding="utf-8")
+    (app / "wrapper.node").write_text("", encoding="utf-8")
+    (root / "linux-client.json").write_text(json.dumps({"version": "3.2.34-53644"}),
+                                            encoding="utf-8")
+    monkeypatch.setenv("QSICK_LINUX_QQ_ROOT", str(root))
+    monkeypatch.delenv("QSICK_QQ_VERSION", raising=False)
+    monkeypatch.delenv("QSICK_CLIENT_VERSION", raising=False)
+    with patch.object(adapter.sys, "platform", "linux"):
+        assert adapter._qq_protocol_version() == "3.2.34-53644"
+
+
 def test_send_receipt_decimal_strings_are_losslessly_converted():
     result = reply("send_group_message", {"message_seq": "9007199254740993", "time": "1795584803"})
     assert result["status"] == "ok"
