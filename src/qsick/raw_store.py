@@ -115,7 +115,7 @@ class RawMessageStore:
         connection = getattr(self._store, "_db", None)
         if connection is None:
             return
-        for statement in ("PRAGMA wal_checkpoint(TRUNCATE)", "VACUUM"):
+        for statement in ("VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"):
             try:
                 connection.execute(statement)
                 connection.commit()

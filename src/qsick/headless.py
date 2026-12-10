@@ -2814,7 +2814,11 @@ class HeadlessManager:
         account_key = str(getattr(instance, "qq", "") or "").strip()
         if not (account_key.isdigit() and len(account_key) <= 20):
             account_key = tmp_id
-        user_data = own_data / "userdata" / account_key
+        # Electron's `--user-data-dir` is resolved by the child against its working
+        # directory (the instance root), not against this process's cwd. Resolve it here
+        # as well, otherwise a relative instance path recreates the old nested tree:
+        # Pipe/headlessClient/Pipe/owndata/userdata/<id>.
+        user_data = (own_data / "userdata" / account_key).resolve()
         user_data.mkdir(parents=True, exist_ok=True)
         # 列表形式：路径原样交给 Popen，不需要任何人再加引号。
         #

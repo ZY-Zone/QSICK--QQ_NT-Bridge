@@ -99,6 +99,98 @@ class TestMeasure:
 
 
 class TestClear:
+    async def test_messages_item_clears_the_cache_store_not_the_main_store(self, runtime):
+        """The panel's 消息缓存库 row must clear `cache_store`."""
+        from qsick.storage import Message
+
+        def message(message_id: int, account: str, text: str) -> Message:
+            return Message.from_payload({
+                "message_id": message_id, "seq": message_id, "time": 1795000000 + message_id,
+                "chat": {"type": "group", "id": 1},
+                "sender": {"uin": 100, "nickname": "n"},
+                "elements": [{"type": "text", "data": {"text": text}}],
+                "account": account,
+            })
+
+        runtime.store.put(message(1, "main", "keep me"))
+        runtime.cache_store.put(message(2, "cache", "drop me"))
+        items = caches.collect(runtime)
+        result = caches.clear(items, "messages")
+
+        assert result["ok"] is True
+        assert runtime.cache_store.count() == 0
+        assert runtime.store.count() == 1, "消息缓存库的清理不能误删主实例库"
+
+    async def test_message_cache_expands_and_clears_one_account(self, runtime):
+        from qsick.storage import Message
+
+        def message(message_id: int, account: str) -> Message:
+            return Message.from_payload({
+                "message_id": message_id, "seq": message_id, "time": 1795000000 + message_id,
+                "chat": {"type": "group", "id": 1},
+                "sender": {"uin": 100, "nickname": "n"},
+                "elements": [{"type": "text", "data": {"text": "x" * 40}}],
+                "account": account,
+            })
+
+        runtime.cache_store.put(message(1, "a"))
+        runtime.cache_store.put(message(2, "b"))
+        row = next(row for row in caches.measure(caches.collect(runtime)) if row["id"] == "messages")
+        assert {child["key"] for child in row["children"] if child.get("clearable")} == {"a", "b"}
+        overhead = next((child for child in row["children"] if child["key"] == "__overhead__"), None)
+        assert overhead is not None and overhead["clearable"] is False
+
+        result = caches.clear(caches.collect(runtime), "messages:a")
+        assert result["ok"] is True
+        assert runtime.cache_store.count() == 1
+        remaining = caches.measure(caches.collect(runtime))
+        message_row = next(row for row in remaining if row["id"] == "messages")
+        assert {child["key"] for child in message_row["children"] if child.get("clearable")} == {"b"}
+
+    async def test_instance_cache_expands_and_clears_one_account(self, runtime):
+        from qsick.storage import Message
+
+        runtime.store.put(Message.from_payload({
+            "message_id": 11, "seq": 11, "time": 1795000100,
+            "chat": {"type": "group", "id": 1},
+            "sender": {"uin": 100, "nickname": "n"},
+            "elements": [{"type": "text", "data": {"text": "x"}}],
+            "account": "acct",
+        }))
+        items = caches.collect(runtime)
+        instances_row = next(row for row in caches.measure(items) if row["id"] == "instances")
+        assert instances_row["children"]
+        child = instances_row["children"][0]
+        result = caches.clear(items, child["id"])
+        assert result["ok"] is True
+        assert runtime.store.count() == 0
+
+    async def test_media_cache_reads_downloads_and_expands_one_file(self, tmp_path, runtime, monkeypatch):
+        import qsick.downloads as downloads
+
+        media_root = tmp_path / "downloads"
+        media_root.mkdir()
+
+        def fake_export_dir(_root):
+            return media_root
+
+        monkeypatch.setattr(downloads, "export_dir", fake_export_dir)
+        (media_root / "one.jpg").write_bytes(b"x" * 123)
+        (media_root / "two.amr").write_bytes(b"x" * 7)
+
+        items = caches.collect(runtime)
+        media = next(item for item in items if item.id == "media")
+        assert media.paths == (media_root,)
+        row = caches.measure(items)
+        media_row = next(entry for entry in row if entry["id"] == "media")
+        assert media_row["bytes"] == 130
+        assert {child["key"] for child in media_row["children"]} == {"one.jpg", "two.amr"}
+
+        result = caches.clear(items, "media:one.jpg")
+        assert result["ok"] is True
+        assert not (media_root / "one.jpg").exists()
+        assert (media_root / "two.amr").exists()
+
     def test_clearing_one_item_removes_only_that_item(self, tmp_path):
         first = tmp_path / "one.bin"
         second = tmp_path / "two.bin"

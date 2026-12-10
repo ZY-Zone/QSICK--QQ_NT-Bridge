@@ -99,6 +99,37 @@ def test_owndata_lives_beside_the_instance(manager, monkeypatch):
     assert (own / "userdata").is_dir()
 
 
+def test_relative_manager_root_uses_absolute_user_data(manager, monkeypatch):
+    """真实配置的 headless_root 是相对路径，不能把相对路径原样交给 QQ。
+
+    QQ 以实例目录为 cwd；``--user-data-dir`` 若仍是相对的，会重新生成
+    ``Pipe/headlessClient/Pipe/owndata`` 嵌套树。
+    """
+    calls = _spy(monkeypatch)
+    base = manager.root.parent
+    monkeypatch.chdir(base)
+    manager.root = Path("headlessClient")
+
+    item = manager.create(name="相对", kind="pipe")
+    manager.start(item["id"])
+
+    _exe, line = calls[0]
+    value = line.split("--user-data-dir=", 1)[1].strip().strip('"')
+    normalized = value.replace("\\", "/")
+    expected_prefix = (base / "headlessClient" / "Pipe" / "owndata" / "userdata").resolve().as_posix()
+    assert Path(value).is_absolute(), value
+    assert normalized.startswith(expected_prefix), value
+    assert "/headlessClient/Pipe/headlessClient/" not in normalized, value
+
+    launch = (base / "headlessClient" / "Pipe" / "launch.bat").read_text(encoding="utf-8")
+    launch_data = (base / "headlessClient" / "Pipe" / "data" / "qq").resolve()
+    assert f'--user-data-dir="{launch_data}"' in launch
+
+    command = instance_template.launch_command(Path("headlessClient/Pipe"))
+    assert Path(command[0]).is_absolute(), command
+    assert Path(command[1].split("=", 1)[1]).is_absolute(), command
+
+
 def test_qq_is_launched_with_isolated_userdata_and_without_no_sandbox(manager, monkeypatch):
     """不带 --no-sandbox，且 userData 指到实例内。
 

@@ -364,6 +364,15 @@ class MemoryStore:
         self._messages.clear()
         return removed
 
+    def clear_account(self, account: str) -> int:
+        """Drop one account's messages from this cache."""
+        wanted = str(account or "")
+        doomed = [key for key, message in self._messages.items()
+                  if str(getattr(message, "account", "") or "") == wanted]
+        for key in doomed:
+            self._messages.pop(key, None)
+        return len(doomed)
+
     def count(self) -> int:
         return len(self._messages)
 
@@ -1001,15 +1010,60 @@ class SqliteStore:
         """
         with self._lock:
             cursor = self._db.execute("DELETE FROM messages")
+            # `forward_contexts` is a separate table, not covered by the message
+            # delete triggers. Leaving it behind keeps the database large and makes
+            # "clear" look like it freed almost nothing.
+            self._db.execute("DELETE FROM forward_contexts")
+            self._db.execute("DELETE FROM message_refs")
             self._db.commit()
             removed = cursor.rowcount
-            try:
-                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                self._db.execute("VACUUM")
-                self._db.commit()
-            except Exception:  # noqa: BLE001
-                pass
+            self._rebuild_fts_locked()
+            self._vacuum_locked()
             return removed
+
+    def clear_account(self, account: str) -> int:
+        """Drop one account's messages and give the pages back."""
+        wanted = str(account or "")
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM messages WHERE account = ?", (wanted,))
+            self._db.execute("DELETE FROM forward_contexts WHERE account = ?", (wanted,))
+            self._db.execute("DELETE FROM message_refs WHERE account = ?", (wanted,))
+            self._db.commit()
+            removed = cursor.rowcount
+            self._rebuild_fts_locked()
+            self._vacuum_locked()
+            return removed
+
+    def _rebuild_fts_locked(self) -> None:
+        """Rebuild the FTS index after a bulk delete.
+
+        Per-row delete triggers only mark FTS rows deleted; the old segment
+        blobs stay in the shadow tables. Without a rebuild they keep hundreds
+        of MB on disk even when the messages table is empty.
+        """
+        if not self._fts:
+            return
+        try:
+            self._db.execute(
+                "INSERT INTO messages_elements_fts(messages_elements_fts) VALUES('rebuild')")
+            self._db.commit()
+        except sqlite3.Error:
+            pass
+
+    def _vacuum_locked(self) -> None:
+        """Reclaim pages and truncate the WAL after deleting rows.
+
+        The checkpoint has to happen *after* VACUUM: VACUUM writes the compacted
+        database through the WAL, so a checkpoint before it leaves the old WAL
+        (and its size) in place -- the panel then shows a cache that grew after
+        clearing.
+        """
+        for statement in ("VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"):
+            try:
+                self._db.execute(statement)
+                self._db.commit()
+            except sqlite3.Error:
+                continue
 
     def close(self) -> None:
         with self._lock:

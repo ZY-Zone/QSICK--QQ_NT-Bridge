@@ -1091,19 +1091,74 @@
     return Math.round(value) + " B";
   }
 
+  function cacheRowElement(item, colorIndex, isChild) {
+    var row = document.createElement("div");
+    row.className = "cache-row" + (isChild ? " cache-child" : "");
+    row.dataset.id = item.id;
+    if (!Number(item.bytes || 0)) row.classList.add("is-empty");
+
+    var dot = document.createElement("span");
+    dot.className = "cache-dot";
+    dot.style.background = "var(" + cacheColor(colorIndex) + ")";
+    row.appendChild(dot);
+
+    var name = document.createElement("span");
+    name.className = "cache-name";
+    var strong = document.createElement("strong");
+    strong.textContent = item.label || item.id;
+    var detail = document.createElement("span");
+    detail.className = "cache-detail";
+    detail.textContent = item.detail || "";
+    name.appendChild(strong);
+    name.appendChild(detail);
+    row.appendChild(name);
+
+    var size = document.createElement("span");
+    size.className = "cache-size";
+    size.textContent = item.human || humanBytes(item.bytes);
+    row.appendChild(size);
+
+    var actions = document.createElement("span");
+    actions.className = "cache-actions";
+    if (!isChild && item.children && item.children.length) {
+      var toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "ghost sm cache-toggle";
+      toggle.textContent = "展开";
+      actions.appendChild(toggle);
+    }
+    if (item.clearable !== false) {
+      var clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "ghost sm cache-clear";
+      clear.dataset.id = item.id;
+      clear.textContent = "清理";
+      actions.appendChild(clear);
+    }
+    row.appendChild(actions);
+    return row;
+  }
+
   function renderCachePanel(items) {
     drawCachePie(items);
-    // 表格里的尺寸也要跟着刷新，否则清完还显示旧数字。
+    // 表格里的尺寸和展开内容也要跟着刷新，否则清完还显示旧数字。
     var list = $("#cache-list");
     if (!list) return;
-    items.forEach(function (item) {
-      var row = list.querySelector('.cache-row[data-id="' + item.id + '"]');
-      if (!row) return;
-      var size = row.querySelector("[data-size]");
-      if (size) size.textContent = item.human;
-      row.classList.toggle("is-empty", !Number(item.bytes));
-      var dot = row.querySelector(".cache-dot");
-      if (dot) dot.style.background = "var(" + cacheColor(items.indexOf(item)) + ")";
+    list.innerHTML = "";
+    items.forEach(function (item, index) {
+      var wrapper = document.createElement("div");
+      wrapper.className = "cache-item";
+      wrapper.appendChild(cacheRowElement(item, index, false));
+      if (item.children && item.children.length) {
+        var children = document.createElement("div");
+        children.className = "cache-children";
+        children.hidden = true;
+        item.children.forEach(function (child) {
+          children.appendChild(cacheRowElement(child, index, true));
+        });
+        wrapper.appendChild(children);
+      }
+      list.appendChild(wrapper);
     });
   }
 
@@ -1144,13 +1199,29 @@
       }
     }
 
-    document.querySelectorAll(".cache-clear").forEach(function (button) {
-      button.addEventListener("click", function () {
-        var row = button.closest(".cache-row");
-        var name = row ? row.querySelector("strong").textContent : button.dataset.id;
-        clear(button.dataset.id, name);
+    var cacheList = $("#cache-list");
+    if (cacheList) {
+      cacheList.addEventListener("click", function (event) {
+        var target = event.target;
+        if (!target || !target.closest) return;
+
+        var clearButton = target.closest(".cache-clear");
+        if (clearButton) {
+          var row = clearButton.closest(".cache-row");
+          var name = row ? row.querySelector("strong").textContent : clearButton.dataset.id;
+          clear(clearButton.dataset.id, name);
+          return;
+        }
+
+        var toggle = target.closest(".cache-toggle");
+        if (!toggle) return;
+        var item = toggle.closest(".cache-item");
+        var children = item ? item.querySelector(".cache-children") : null;
+        if (!children) return;
+        children.hidden = !children.hidden;
+        toggle.textContent = children.hidden ? "展开" : "收起";
       });
-    });
+    }
 
     var all = document.getElementById("cache-clear-all");
     if (all) {

@@ -16,14 +16,24 @@
 .cache-chart-card .pie-wrap { padding-top: 4px; }
 
 .cache-list { display: flex; flex-direction: column; }
+.cache-item { border-bottom: 1px solid var(--line); }
+.cache-item:last-child { border-bottom: none; }
 .cache-row {
   display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto;
   align-items: center; gap: 11px;
   padding: 11px 2px; border-bottom: 1px solid var(--line);
 }
+.cache-item > .cache-row { border-bottom: none; }
 .cache-row:last-child { border-bottom: none; }
 /* 空的缓存项整体变灰：它们是"本来就没事"的，不该和占地方的那几项抢注意力。 */
 .cache-row.is-empty { opacity: .55; }
+.cache-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.cache-children { border-top: 1px solid var(--line); }
+.cache-child { padding-left: 32px; opacity: .92; }
+.cache-child .cache-dot { width: 6px; height: 6px; }
+.cache-child .cache-name strong { font-size: 12px; font-weight: 500; }
+.cache-child .cache-size { font-size: 11.5px; }
+.cache-children[hidden] { display: none; }
 
 .cache-dot {
   width: 9px; height: 9px; border-radius: 50%; flex: none;

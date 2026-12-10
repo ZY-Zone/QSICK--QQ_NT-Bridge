@@ -375,9 +375,9 @@ def _write_launch(destination: Path, name: str) -> None:
     ``%APPDATA%\\Tencent\\QQ``，后启动的那个要么抢到前一个的登录态，要么直接
     抱怨"已在运行"。
     """
-    data_dir = destination / "data" / "qq"
+    data_dir = (destination / "data" / "qq").resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
-    exe = destination / "QQ.exe"
+    exe = (destination / "QQ.exe").resolve()
     # 用 newline="\r\n" 写，而不是把 \r\n 混进字符串：文本模式会把 \n 再翻成
     # \r\n，结果是每行之间多一个空行（.bat 里空行本身无害，但读起来像坏了）。
     lines = [
@@ -420,7 +420,7 @@ def launch_command(instance_dir: Path) -> list[str]:
     ``%APPDATA%\\Tencent\\QQ``，后启动的那个要么抢到前一个的登录态，要么直接
     抱怨"已在运行"。
     """
-    exe = instance_dir / "QQ.exe"
-    data_dir = instance_dir / "data" / "qq"
+    exe = (instance_dir / "QQ.exe").resolve()
+    data_dir = (instance_dir / "data" / "qq").resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     return [str(exe), f"--user-data-dir={data_dir}"]

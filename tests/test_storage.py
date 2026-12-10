@@ -195,6 +195,41 @@ def test_start_trims_the_cache_and_not_on_insert(tmp_path):
     asyncio.run(run())
 
 
+def test_clear_drops_forward_contexts_too(tmp_path):
+    """清空消息缓存时，独立的转发上下文表也必须清掉，否则库仍然很大。"""
+    from qsick.storage import SqliteStore
+
+    store = SqliteStore(tmp_path / "messages.db")
+    store._db.execute(
+        "INSERT INTO forward_contexts "
+        "(forward_id, chat_type, chat_id, message_id, account, seen_at) "
+        "VALUES ('f1', 'group', 1, '1', 'acct', 0)")
+    store._db.commit()
+    store.clear()
+    remaining = store._db.execute("SELECT COUNT(*) FROM forward_contexts").fetchone()[0]
+    assert remaining == 0
+
+
+def test_clear_rebuilds_the_media_fts_index(tmp_path):
+    """FTS 的旧 segment 会留在 shadow 表里；清空后必须重建，否则文件仍然很大。"""
+    from qsick.storage import SqliteStore
+
+    path = tmp_path / "messages.db"
+    store = SqliteStore(path)
+    for index in range(300):
+        store.put(Message.from_payload({
+            "message_id": index, "seq": index, "time": 1795000000 + index,
+            "chat": {"type": "group", "id": 1},
+            "sender": {"uin": 100, "nickname": "n"},
+            "elements": [{"type": "text", "data": {"text": "x" * 100}}],
+            "account": "acct",
+        }))
+    before = path.stat().st_size
+    store.clear()
+    assert store._db.execute("SELECT COUNT(*) FROM messages_elements_fts").fetchone()[0] == 0
+    assert path.stat().st_size < before
+
+
 def test_recent_can_be_scoped_to_one_account(tmp_path):
     """按账号取窗口：否则忙的号会把"最近 N 条"占满，安静的号几乎查不到东西。
 
