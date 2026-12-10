@@ -17,17 +17,21 @@
 ## 一、发送群消息表情回应 —— 可用
 
 ```
-Msg.setMsgEmojiLikes(peer, msgSeq, msgId, emojiId, setFlag)
+Msg.setMsgEmojiLikes(peer, msgSeq, emojiId, emojiType, setFlag)
 ```
 
 - `peer` = `{chatType: 2, peerUid: "群号", guildId: ""}`
 - `msgSeq` = 消息的 `message_seq`（数字，必须 > 0）
-- `msgId` = 消息 id（字符串）
 - `emojiId` = 表情 id 字符串，如 `"128077"`
+- `emojiType` = id 长度大于 3 时为 `"2"`，否则为 `"1"`
 - `setFlag` = `true` 设置；数字 `1` 是**取消**
 
-实测：对测试群里一条真实消息调用返回 `{result: 0}`，**客户端界面上确实出现了表情回应**。
-用 `"128077"` 时显示为空白占位——该表情 id 在当前客户端已不存在，不是调用失败。
+注意：这个方法**没有 `msgId` 参数**。把 message_id 放到 emojiId 的位置会让客户端
+生成一个“表情 id 等于消息 id”的回应；355 这类短表情走 `emojiType="1"`。
+
+早期按“第三个参数是 msgId”的签名调用过一次，返回 `{result: 0}`，但客户端事件里的
+`emoji_id` 变成了 message id——这正是把 message_id 当成 emojiId 的证据。修正后 355
+这类短表情走 `emojiType="1"`，`128077` 这类长 id 走 `"2"`。
 
 读回用 `Msg.getMsgEmojiLikesList(peer, msgSeq, emojiId, emojiType, cookie, isFirst, count)`
 （7 个参数，原生断言）。注意 `emojiType`：长度大于 3 的 id 是 `"2"`，否则 `"1"`。

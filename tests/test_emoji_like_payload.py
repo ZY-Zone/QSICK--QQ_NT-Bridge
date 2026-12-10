@@ -1,9 +1,10 @@
 """`message.emoji_like`: set or remove one reaction on a message.
 
-Signature measured by calling `Msg.setMsgEmojiLikes` directly:
-`(peer, msgSeq, msgId, emojiId, setFlag)` — and confirmed by the reaction appearing in the client.
-The one trap: `setFlag` is a boolean, while the number `1` *removes* the reaction, so an early probe
-that passed `1` twice looked like it had failed when it had actually toggled.
+Signature verified against NapCat's declaration and the client's reaction event:
+`(peer, msgSeq, emojiId, emojiType, setFlag)`. There is no message-id argument.
+The one trap: `setFlag` is a boolean, while the number `1` *removes* the reaction,
+so an early probe that passed `1` twice looked like it had failed when it had
+actually toggled.
 """
 from __future__ import annotations
 
@@ -39,8 +40,8 @@ PRELUDE = """
 const { createActionDispatcher } = require(MODULE);
 const calls = [];
 const msgService = {
-  setMsgEmojiLikes: function (peer, seq, msgId, emojiId, setFlag) {
-    calls.push({peer, seq, msgId, emojiId, setFlag});
+  setMsgEmojiLikes: function (peer, seq, emojiId, emojiType, setFlag) {
+    calls.push({peer, seq, emojiId, emojiType, setFlag});
     return {result: 0, errMsg: ''};
   },
 };
@@ -77,8 +78,8 @@ def test_it_calls_setMsgEmojiLikes_with_the_measured_signature():
     # Exactly the five positional arguments the kernel asserts.
     assert call["peer"] == {"chatType": 2, "peerUid": ACCOUNTS.group_text, "guildId": ""}
     assert call["seq"] == "1464"
-    assert call["msgId"] == "1"
     assert call["emojiId"] == "128512"
+    assert call["emojiType"] == "2"
     assert call["setFlag"] is True
 
 

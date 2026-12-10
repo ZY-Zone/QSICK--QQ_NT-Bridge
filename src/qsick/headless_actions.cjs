@@ -479,8 +479,8 @@ const REQUIREMENTS = Object.freeze({
   'online_file.refuse': ['Msg', 'refuseGetRichMediaElement'],
   'online_file.cancel': ['Msg', 'cancelSendMsg'],  // Setting a reaction, as opposed to listing the ones on a message.
   //
-  // Signature measured against a live session by calling the method directly:
-  //   setMsgEmojiLikes(peer, msgSeq, msgId, emojiId, setFlag)
+  // Signature verified against NapCat's declaration and the client reaction event:
+  //   setMsgEmojiLikes(peer, msgSeq, emojiId, emojiType, setFlag)
   // and confirmed by the reaction appearing in the client. `setFlag` is a boolean -- passing the
   // number 1 instead *removes* the reaction, which is why an early probe looked like it had failed.
   'message.emoji_like': ['Msg', 'setMsgEmojiLikes'],
@@ -2667,8 +2667,13 @@ function createActionDispatcher(options = {}) {
       if (chatType !== 1 && chatType !== 2) fail('UNSUPPORTED', 'Reactions support only C2C and group messages');
       const peer = { chatType, peerUid: String(peerUid), guildId: '' };
       const msg = service(s, 'Msg', REQUIREMENTS[op].slice(1));
-      const response = await msg.setMsgEmojiLikes(peer, String(msgSeq), String(p.message_id),
-        emojiId, setFlag);
+      // NapCat's verified declaration is
+      //   setMsgEmojiLikes(peer, msgSeq, emojiId, emojiType, setFlag)
+      // There is no message-id argument. Passing message_id here makes QQ
+      // create a reaction whose emoji id is the message id.
+      const emojiType = emojiId.length > 3 ? '2' : '1';
+      const response = await msg.setMsgEmojiLikes(peer, String(msgSeq), emojiId,
+        emojiType, setFlag);
       if (session() !== s) fail('NOT_READY', 'QQNT session changed during reaction');
       const result = object(response) ? response : {};
       if (Number(result.result) !== 0) {

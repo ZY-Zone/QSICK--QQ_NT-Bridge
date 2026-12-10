@@ -257,3 +257,7 @@ tests/testaccount.json
 
 # Native offset table is a runtime asset shipped with the DLLs.
 !native/qsick-payload/offsets.json
+
+# Locally developed “赞我” plugin and its test; not part of the published tree.
+/plugins/like_me/
+/tests/test_like_me_plugin.py
