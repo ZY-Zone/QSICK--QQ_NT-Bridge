@@ -31,7 +31,7 @@ async def _handle(
     **_: Any,
 ) -> dict[str, Any]:
     # `reverse_order` was declared by the OneBot contract but never forwarded, so both orderings returned the
-    # same list -- measured: [1308, 1309, 1310] either way. NapCat accepts both spellings
+    # same list -- measured: [1308, 1309, 1310] either way. the reference implementation accepts both spellings
     # (`reverse_order` and the older `reverseOrder`), so both are passed through.
     data = await call(
         ctx,

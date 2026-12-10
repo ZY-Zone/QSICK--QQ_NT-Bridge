@@ -1,6 +1,6 @@
 """`get_record` 要给得出字节：本地路径 + base64。
 
-背景：MaiBot 的 snowluma-adapter 拿到 ``record`` 段后调 ``get_record``，只认两样东西——
+背景：MaiBot 的 下游适配器 拿到 ``record`` 段后调 ``get_record``，只认两样东西——
 响应里的 ``base64``，或者 ``file`` 指向一个可读的本地文件。QSICK 过去两条都拿不到
 （`file` 是 fileUuid、没有 `base64`），于是整条语音被降级成 ``[voice]`` 占位文本。
 """

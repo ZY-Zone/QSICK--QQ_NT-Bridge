@@ -1,4 +1,4 @@
-"""NapCat-compatible ``send_group_ark_share`` (query only)."""
+"""the reference implementation-compatible ``send_group_ark_share`` (query only)."""
 from __future__ import annotations
 
 from typing import Any

@@ -1,9 +1,9 @@
 """OIDB 信封里 `isReserved` 的两种编码差异。
 
 背景：0x8FC_2（设置群头衔）在实机上一直"被接受但无效果"。两轮排查后确定的第一个真实缺陷是
-`reserved` 参数根本没到线路上；第二个是即便到了，写 0 的方式也和 NapCat 不同。
+`reserved` 参数根本没到线路上；第二个是即便到了，写 0 的方式也和参考实现不同。
 
-NapCat 的信封是真 protobuf（protobuf-ts）。`isReserved: ProtoField(12, UINT32)` 不是 optional，
+参考实现的信封是真 protobuf（protobuf-ts）。`isReserved: ProtoField(12, UINT32)` 不是 optional，
 所以值为 0 时 **整个字段被省略**，而不是写成 `60 00`。我们原来显式写零，字节上和对方不一样。
 """
 

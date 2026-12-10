@@ -5,7 +5,7 @@ Measured: approving a pending join request failed with
 defaulted `postscript` to an empty string and then required it to be non-empty, so **every approval
 without a reason failed before reaching the client**.
 
-Same rule NapCat uses (`apis/group.ts:551`): `postscript: reason ?? ' '`.
+Same rule the reference implementation uses (`apis/group.ts:551`): `postscript: reason ?? ' '`.
 """
 
 from __future__ import annotations

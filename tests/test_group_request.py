@@ -76,6 +76,16 @@ async def test_the_notice_list_never_invents_a_user_id():
     assert result["notifies"][0].get("user_id") is None
 
 
+async def test_group_id_filters_the_notice_list():
+    ctx = Ctx({"notifies": [
+        {"flag": "1", "type": 7, "group_id": 11},
+        {"flag": "2", "type": 7, "group_id": 22},
+    ]})
+    result = await GetGroupNoticesAction().run(ctx, group_id=22)
+    assert [row["flag"] for row in result["notifies"]] == ["2"]
+    assert result["count"] == 1
+
+
 async def test_it_calls_the_new_op():
     ctx = Ctx({"notifies": []})
     await GetGroupNoticesAction().run(ctx)
@@ -209,7 +219,7 @@ def test_doubt_is_captured_from_the_callback_and_not_referenced_out_of_scope():
 def test_both_doubt_buckets_are_queried():
     """A join request can live in the `doubt: true` bucket.
 
-    NapCat's `findNotify` asks `false` then `true`; its `get_group_add_request` asks `true` only.
+    the reference implementation's `findNotify` asks `false` then `true`; its `get_group_add_request` asks `true` only.
     Querying just `false` is what made a genuinely pending request report `count: 0` -- and an empty
     list then read as "nothing pending" instead of "wrong bucket".
     """

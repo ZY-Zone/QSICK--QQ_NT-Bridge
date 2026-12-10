@@ -3,7 +3,7 @@
 Every action here is a thin adapter: resolve the feed identity the caller gave, hand it to
 :class:`qsick.protocol.qzone.QzoneClient`, and map the client's failures onto OneBot retcodes.
 
-Three shapes are accepted for identifying a feed, because NapCat accepts them and callers already pass them:
+Three shapes are accepted for identifying a feed, because the reference implementation accepts them and callers already pass them:
 
   * ``tid``            the feed id itself (hex string)
   * ``feed_ref``       an object returned by a previous listing (``{tid, uin, appid}``)

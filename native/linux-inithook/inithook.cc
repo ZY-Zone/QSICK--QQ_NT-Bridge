@@ -1,7 +1,7 @@
 /*
  * QSICK Linux inithook: the Linux counterpart of qsick-pipe's inithook.node.
  *
- * The Windows addon was reverse-engineered rather than reusing NapCat's binary.
+ * The Windows addon was reverse-engineered rather than reusing the reference implementation's binary.
  * This file keeps the same contract: initHook(send_rva_hex, recv_rva_hex)
  * patches wrapper.node's NAPI argument converter and async completion callback,
  * so a Buffer passed to sendSsoCmdReqByContend survives as raw bytes and a

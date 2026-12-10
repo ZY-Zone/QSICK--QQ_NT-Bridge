@@ -1,6 +1,6 @@
 """获取语音 (OneBot v11).
 
-标准的 ``get_record`` 返回的是"能拿到语音内容的东西"：NapCat 的实现把元素下载到本地，
+标准的 ``get_record`` 返回的是"能拿到语音内容的东西"：参考实现的实现把元素下载到本地，
 给出 ``file``（本地路径）、``url`` 与可选的 ``base64``；调用方指定 ``out_format`` 时再用
 ffmpeg 转码。
 
@@ -9,7 +9,7 @@ QSICK 的对应实现分两条路，都尽力给出**本地路径 + base64**：
 * 带 ``message_id``+``element_id``+``chat`` 时走 ``media.download``，宿主确认下载完成；
 * 只给 ``file``/``file_id`` 时走 ``media.url`` 问到地址，再自己取回本地。
 
-下游（例如 MaiBot 的 snowluma-adapter）只认 ``base64`` 和本地路径，拿不到字节就把整条语音
+下游（例如 MaiBot 的 下游适配器）只认 ``base64`` 和本地路径，拿不到字节就把整条语音
 降级成 ``[voice]`` 占位文本，所以这两个字段是必需的。
 
 ``out_format`` 会真的转码：QQ 的语音是 SILK_V3（文件名却叫 .amr），FFmpeg 解不了它，
@@ -34,7 +34,7 @@ from qsick.onebot.media_fetch import (MediaFetchError, download_target,
 WHERE = "get record"
 KIND = "record"
 
-#: 与 NapCat 的 ``out_format_list`` 对齐。
+#: 与参考实现的 ``out_format_list`` 对齐。
 SUPPORTED_OUT_FORMATS = audio.SUPPORTED_FORMATS
 
 #: 下载与转码产物都放这里，便于按类别整体清理。
@@ -141,7 +141,7 @@ async def _handle(
         result: dict[str, Any] = {
             "file": path,
             "file_path": path,
-            # NapCat 在拿不到远端 URL 时把本地路径同时填进 `url`。
+            # 参考实现在拿不到远端 URL 时把本地路径同时填进 `url`。
             "url": path,
             "file_size": data.get("file_size", 0),
         }
@@ -167,7 +167,7 @@ async def _handle(
 
     # 语音地址**每次都要重新问**：地址里带 rkey，有有效期，事件里那份可能早就过期了。
     # 但问地址必须先知道消息在哪个会话（NTV2 富媒体按群/私聊寻址），所以从消息缓存里反查
-    # 一次归属——调用方（例如 snowluma-adapter）只传 file/file_id，不会带会话。
+    # 一次归属——调用方（例如 下游适配器）只传 file/file_id，不会带会话。
     owner = await _owner_of(ctx, identifier)
     scope = str(owner["chat_type"]) if owner else ""
     peer = owner["chat_id"] if owner else None

@@ -54,7 +54,7 @@ test('an empty hash still encodes the field so the server sees a complete body',
 });
 
 test('a NapCat-shaped url is rebuilt as http://host:port + path', () => {
-  // NapCat: `http://${server}:${port}${url.slice(8)}&isthumb=0`
+  // The reference implementation: `http://${server}:${port}${url.slice(8)}&isthumb=0`
   const built = buildPrivateFileUrl({ server: '1.2.3.4', port: 8080, rawUrl: 'https:///ftn_handler/abc?x=1' });
   assert.equal(built.url, 'http://1.2.3.4:8080/ftn_handler/abc?x=1&isthumb=0');
   assert.equal(built.via, 'napcat-expression');
@@ -82,7 +82,7 @@ test('an unverified peer uid is refused before anything is sent', async () => {
 });
 
 test('a full reply is parsed into a downloadable url', async () => {
-  // 造一份与 NapCat proto 完全同形的响应体（信封已由 OIDB 层解开）：
+  // 造一份与参考实现 proto 完全同形的响应体（信封已由 OIDB 层解开）：
   //   body { 14: 业务主体 }；业务 { 20: state, 30: result }；result { 20: server, 40: port, 50: url }
   const varint = (v) => {
     const bytes = [];
@@ -126,7 +126,7 @@ test('a full reply is parsed into a downloadable url', async () => {
   assert.equal(reply.port, 80);
   assert.equal(reply.state, 'ok');
   assert.equal(reply.url, 'http://gzc-download.ftn.qq.com:80/ftn_handler/abc?fname=a.png&isthumb=0');
-  // 派发的是 0xE37_1200，且 isReserved = 0（NapCat 的 isUid=false）
+  // 派发的是 0xE37_1200，且 isReserved = 0（参考实现的 isUid=false）
   assert.equal(sent[0].cmd, 0xe37);
   assert.equal(sent[0].subCmd, 1200);
   assert.equal(sent[0].reserved, 0);

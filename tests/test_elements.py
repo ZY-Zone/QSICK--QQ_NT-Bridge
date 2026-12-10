@@ -34,7 +34,7 @@ def test_flash_file_keeps_identity_fields():
         {"type": "flash_file", "data": {"title": "打包", "file_set_id": "FS1", "scene_type": 2, "thumb": "u"}}
     )
     segment = E.to_onebot(element)
-    # Emitted under NapCat's name, not QSICK's old one.
+    # Emitted under the reference implementation's name, not QSICK's old one.
     #
     # `flashtransfer` is what `OB11MessageDataType.flashtransfer` declares, and a consumer switches on the
     # segment type string -- `flash_file` reached it as an unrecognised segment and was dropped silently.
@@ -66,7 +66,7 @@ def test_cq_string_escapes_brackets():
 def test_cq_string_keeps_forward_and_markdown_content():
     """A merged forward used to render as `[QSICK:forward]` -- an ID-less placeholder.
 
-    Both shapes now use the CQ form NapCat emits, and the attribute escaping matches its
+    Both shapes now use the CQ form the reference implementation emits, and the attribute escaping matches its
     rules, so the same text parses back unchanged.
     """
     forward, markdown = E.to_cq_string([
@@ -174,9 +174,9 @@ MFACE = E.normalize({
 
 
 def test_a_market_face_is_published_as_an_image_segment():
-    """NapCat 的转换器不输出 `mface`：它把表情包变成一张有公网地址的 GIF，type 写 image。
+    """参考实现的转换器不输出 `mface`：它把表情包变成一张有公网地址的 GIF，type 写 image。
 
-    照抄这个形状是因为下游必须认得出来：实测 snowluma-adapter 的分派里没有 `mface`
+    照抄这个形状是因为下游必须认得出来：实测 下游适配器 的分派里没有 `mface`
     分支也没有兜底，纯元数据的 mface 段会被整段丢掉，连占位文本都没有。
     """
     segment = E.to_onebot(MFACE)
@@ -271,7 +271,7 @@ def test_a_json_card_renders_napcats_json_cq_form():
 
     `to_onebot` 一直把它们作为 `{"type":"json","data":{"data":…}}` 发出去；但 `raw_message`
     走的是 `to_cq_string`，此前那里没有 json 分支，落到 `[QSICK:json]` —— 一句没有内容的占位符。
-    NapCat 发的是 `[CQ:json,data=…]`，这里钉住同一形态。
+    参考实现发的是 `[CQ:json,data=…]`，这里钉住同一形态。
     """
     import json as _json
 
@@ -290,7 +290,7 @@ def test_a_json_card_renders_napcats_json_cq_form():
     # 属性里的逗号必须转义，否则按 `,` 扫描的解析器会把一个属性切成两个。
     assert "&#44;" in text
 
-    # 反向：OneBot 段形态与 NapCat 一致
+    # 反向：OneBot 段形态与参考实现一致
     assert E.to_onebot(element) == {"type": "json", "data": {"data": _json.dumps(card, ensure_ascii=False)}}
 
 
@@ -300,10 +300,10 @@ def test_xml_cards_use_the_same_cq_shape():
 
 
 def test_online_file_and_flash_use_napcat_segment_names():
-    """NapCat 的段名就是 CQ 标签（`encodeCQCode` 走 `segment.type`）。
+    """参考实现的段名就是 CQ 标签（`encodeCQCode` 走 `segment.type`）。
 
     此前发的是 `[QSICK:onlinefile,…]` / `[QSICK:flashtransfer,…]`：只有 QSICK 自己认得，
-    按 NapCat 段名写的调用方看到的是无法识别的标签。
+    按参考实现段名写的调用方看到的是无法识别的标签。
     """
     online = E.Element("onlinefile", {"msg_id": "m1", "element_id": "e1", "file_name": "a.zip",
                                       "file_size": "12", "is_dir": False, "url": ""})

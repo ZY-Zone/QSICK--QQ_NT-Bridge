@@ -1,6 +1,6 @@
-"""NapCat 兼容的按域取 cookie，`get_cookies` / `get_credentials` 共用。
+"""参考实现兼容的按域取 cookie，`get_cookies` / `get_credentials` 共用。
 
-NapCat 的 `UserApi.getCookies(domain)` 不是内核调用，而是一次带登录态的 HTTPS 请求：
+参考实现的 `UserApi.getCookies(domain)` 不是内核调用，而是一次带登录态的 HTTPS 请求：
 
     forceFetchClientKey() → clientKey
     → ssl.ptlogin2.qq.com/jump?...&u1=https://<domain>/<uin>/infocenter&keyindex=19
@@ -25,7 +25,7 @@ DEFAULT_DOMAIN = "user.qzone.qq.com"
 
 
 async def domain_cookies(ctx: Any, domain: str) -> dict[str, str]:
-    """按 NapCat 的语义取某个域名的 cookie。
+    """按参考实现的语义取某个域名的 cookie。
 
     空域名按 QZone 处理：QZone 是本仓库唯一有真实取票链路的域，静默给别的域编造 cookie
     会让调用方以为拿到了能用的东西。
@@ -46,19 +46,19 @@ async def domain_cookies(ctx: Any, domain: str) -> dict[str, str]:
             f"cookies: the ptlogin2 jump for {requested} returned no cookies "
             "(clientKey may have expired; log in again)", models.UPSTREAM)
     if not jar.get("p_skey") and "qzone.qq.com" in requested:
-        # NapCat 的兜底：跳转链偶尔不发 p_skey，用 TipOff.getPskey 的那份补上。只对 qzone 域补，
+        # 参考实现的兜底：跳转链偶尔不发 p_skey，用 TipOff.getPskey 的那份补上。只对 qzone 域补，
         # 因为 `qzone.credentials` 的票就是 qzone.qq.com 的；把它塞进 qun.qq.com 是另一个域的票。
         jar["p_skey"] = pskey
     return jar
 
 
 def cookie_string(jar: dict[str, str]) -> str:
-    """`k=v; k=v`，与 NapCat 的 `Object.entries(...).join("; ")` 一致。"""
+    """`k=v; k=v`，与参考实现的 `Object.entries(...).join("; ")` 一致。"""
     return "; ".join(f"{key}={value}" for key, value in jar.items())
 
 
 def bkn(jar: dict[str, str], domain: str) -> int:
-    """NapCat 的 bkn：qzone 域优先从 p_skey 派生，其它域从 skey 派生。"""
+    """参考实现的 bkn：qzone 域优先从 p_skey 派生，其它域从 skey 派生。"""
     if "qzone.qq.com" in str(domain or DEFAULT_DOMAIN) and jar.get("p_skey"):
         return hash33(str(jar["p_skey"]))
     skey = str(jar.get("skey") or "")
@@ -66,6 +66,6 @@ def bkn(jar: dict[str, str], domain: str) -> int:
 
 
 def skey_token(jar: dict[str, str]) -> int:
-    """`get_credentials` 的 token，NapCat 固定从 skey 派生；没有 skey 时是 0。"""
+    """`get_credentials` 的 token，参考实现固定从 skey 派生；没有 skey 时是 0。"""
     skey = str(jar.get("skey") or "")
     return hash33(skey) if skey else 0

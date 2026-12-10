@@ -46,7 +46,7 @@ def test_poke_is_exempt_from_the_group_id_requirement():
 def test_special_title_uses_reserved_zero_and_poke_uses_one():
     """这是两者唯一的、也是全部的信封差异。
 
-    NapCat：`build(0x8FC, 2, body, false, false)` -> isReserved=0；
+    the reference implementation：`build(0x8FC, 2, body, false, false)` -> isReserved=0；
             `build(0xED3, 1, data)`             -> isReserved=1（默认）。
     值现在作为 `sendOidbThrough` 的最后一个实参传递。
     """
@@ -129,7 +129,7 @@ def test_both_ops_send_through_the_hook_backed_path():
 
 
 def test_poke_tries_the_napcat_ext_variant_after_a_parse_failure():
-    """NapCat passes ext: 0; QQ rejects the ext-less packet with 145."""
+    """the reference implementation passes ext: 0; QQ rejects the ext-less packet with 145."""
     source = ACTIONS.read_text(encoding="utf-8")
     start = source.index("if (op === 'poke.send')")
     body = source[start:start + 5200]
@@ -161,7 +161,7 @@ def test_onebot_exposes_the_standard_names():
     names = {item["name"] for item in catalog["actions"]}
     assert "set_group_special_title" in names
     assert "group_poke" in names and "friend_poke" in names and "send_poke" in names
-    # NapCat 的拼写以别名存在，两种写法都要能调用。
+    # 参考实现的拼写以别名存在，两种写法都要能调用。
     assert catalog["aliases"].get("send_group_poke") == "group_poke"
     assert catalog["aliases"].get("send_friend_poke") == "friend_poke"
 

@@ -1,4 +1,4 @@
-"""Tests for NapCat / SnowLuma request-body compatibility.
+"""Tests for the two reference implementations request-body compatibility.
 
 The three rules the operator set, and what each needs to prove:
 
@@ -6,7 +6,7 @@ The three rules the operator set, and what each needs to prove:
      Tested implicitly: an action with no alias table must come back byte-identical, otherwise the
      normaliser is silently rewriting requests that were already correct.
 
-  2. different formats -> accept both; if both are present, NapCat's wins and the other is dropped
+  2. different formats -> accept both; if both are present, the reference implementation's wins and the other is dropped
      The tie-break is the interesting part. It is checked directly, because a normaliser that merged
      the two or preferred the wrong one would still "work" on single-format requests.
 
@@ -107,7 +107,7 @@ class TestMoveGroupFile:
             "parent_directory": "/sl", "target_directory": "/sl_to",
         }, "onebotv11")
         assert "parent_directory" not in out
-        # target_parent_directory was absent, so the SnowLuma spelling supplies it.
+        # target_parent_directory was absent, so the the other reference implementation spelling supplies it.
         assert out["target_folder_id"] == "/sl_to"
 
     def test_null_alternative_is_ignored(self) -> None:

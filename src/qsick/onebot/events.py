@@ -159,9 +159,9 @@ class EventMapper:
             "real_id": str(message.message_id),
             # `message_seq` 是本仓库的**真实序列号**，不是 message_id：内部的 `set_msg_emoji_like`、
             # `get_msg`、缓存重建都按它定位消息（见 runtime.py 里 `Message.from_payload({"seq":
-            # event["message_seq"]})`）。NapCat 把 `message_seq` 直接写成 message_id，
+            # event["message_seq"]})`）。参考实现把 `message_seq` 直接写成 message_id，
             # 而真实序列号放在 `real_seq`——两边对同一个字段的用法不同，所以这里补上 `real_seq`
-            # 让按 NapCat schema 读的客户端也能拿到序列号，同时不动 `message_seq` 的语义。
+            # 让按参考实现 schema 读的客户端也能拿到序列号，同时不动 `message_seq` 的语义。
             "message_seq": message.seq,
             "real_seq": str(message.seq) if message.seq else "",
             "user_id": message.sender_uin,
@@ -169,12 +169,11 @@ class EventMapper:
             "self_id": self.self_id,
             "message": [E.to_onebot(element) for element in message.elements],
             "raw_message": E.to_cq_string(message.elements),
-            # `message_format` is required in practice, and NapCat's own schema declares it
-            # (`packages/napcat-onebot/types/message.ts`: `message_format: 'array' | 'string'`). It tells the
+            # `message_format` is required in practice: clients expect `'array' | 'string'`. It tells the
             # consumer whether `message` is a list of segments or a CQ string. Omitting it left clients to
             # guess; this payload always carries segments.
             "message_format": "array",
-            # NapCat reports 14 (see its `initializeMessage`). QQ NT has no font concept, so the value only
+            # The reference implementation reports 14 (see its `initializeMessage`). QQ NT has no font concept, so the value only
             # matters to consumers that echo it back -- matching keeps their logs free of a spurious
             # difference.
             "font": 14,
@@ -187,7 +186,7 @@ class EventMapper:
         }
         if message.is_group:
             out["group_id"] = message.chat_id
-            # NapCat 从 `msg.peerName` 填它；载荷现在也把同一个名字带进来了（`chat.name`），
+            # 参考实现从 `msg.peerName` 填它；载荷现在也把同一个名字带进来了（`chat.name`），
             # 以前不带，客户端只能再查一次。取不到就不写——不编一个群名出来。
             if message.chat_name:
                 out["group_name"] = message.chat_name
@@ -212,7 +211,7 @@ class EventMapper:
 
     #: notice_type that exist only as this program's internal vocabulary.
     #:
-    #: OneBot v11 has no notice for a whole-group mute or for a disband: NapCat reports a disband as
+    #: OneBot v11 has no notice for a whole-group mute or for a disband: the reference implementation reports a disband as
     #: `group_decrease` with `sub_type=disband`, and says nothing at all about a whole-group mute. The
     #: internal event bus still carries both under these names because **Milky does** have
     #: `group_whole_mute` and `group_disband` events, and dropping them here would lose information
@@ -242,8 +241,8 @@ class EventMapper:
         """Resolve the message id a reaction/essence tip only carries by seq.
 
         QQ's group reaction and essence gray tips name the target message by
-        ``msgSeq``; NapCat enriches them from its message cache, and the
-        SnowLuma adapter expects ``message_id`` (and, for essence,
+        ``msgSeq``; the reference implementation enriches them from its message cache, and the
+        the other reference implementation adapter expects ``message_id`` (and, for essence,
         ``sender_id``). QSICK has the same cache, so resolve it here instead
         of emitting the otherwise-unavoidable sentinel 0.
         """

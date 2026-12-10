@@ -1,8 +1,8 @@
-"""说说列表（`get_qzone_msg_list`）。`msglist` 这个键名与 NapCat 一致。
+"""说说列表（`get_qzone_msg_list`）。`msglist` 这个键名与参考实现一致。
 
-这里**没有** `snowluma` 变体：SnowLuma 的 `get_qzone_msg_list` 只接受 `target_uin` / `pos` / `num`，
+这里**没有** `兼容实现` 变体：另一参考实现的 `get_qzone_msg_list` 只接受 `target_uin` / `pos` / `num`，
 没有 `format`。此前这个动作在 `format != native` 时抛"not implemented yet"，读起来像是一个待补的
-功能，实际上是对一个不存在的形状许了愿。现在改成明确指路：好友动态的 snowluma 路线属于
+功能，实际上是对一个不存在的形状许了愿。现在改成明确指路：好友动态的 兼容实现 路线属于
 `get_qzone_feeds`。
 """
 from __future__ import annotations
@@ -19,8 +19,8 @@ class GetQzoneMsgListAction(QzoneAction):
                      num: Any = 10, cursor: str = "", **_ignored: Any) -> Any:
         if str(format or "native").strip().lower() != "native":
             raise ActionError(
-                "qzone: get_qzone_msg_list has no snowluma variant — it reads one account's own "
-                "posts. The friend-feed snowluma route is get_qzone_feeds with format=snowluma.",
+                "qzone: get_qzone_msg_list only supports format=native — it reads one account's own "
+                "posts. For friend feeds use get_qzone_feeds with format=h5.",
                 models.BAD_REQUEST)
         return await client(ctx).shuoshuo_list(uin=str(target_uin or ""), count=int(num or 10) or 10,
                                                pos=int(pos or 0), cursor=str(cursor or ""))

@@ -317,7 +317,7 @@ def _group_decision(params: dict[str, Any], *, approve: bool) -> tuple[str, dict
     if params.get("is_filtered") is not None:
         body["doubt"] = bool(params.get("is_filtered"))
     elif kind == "invited_join_request":
-        # NapCat synthesizes an invitation notification with type=1 and
+        # The reference implementation synthesizes an invitation notification with type=1 and
         # doubt=false from the qun.invite ark card; that is the shape
         # operateSysNotify accepts on QQNT.
         body["doubt"] = False

@@ -443,7 +443,7 @@ async function initSession(uin, uid) {
   const cfg = {
     selfUin: uin,
     selfUid: uid,
-    // NapCat keeps account data next to the global store (dataPath), with the
+    // The reference implementation keeps account data next to the global store (dataPath), with the
     // global directory at <dataPath>/nt_qq/global. Splitting them made QQ look
     // for a ticket in one tree while writing it into another.
     desktopPathConfig: { account_path: path.join(dataDir, "qq") },
@@ -560,7 +560,7 @@ function tryQuickLogin() {
  * "<data path>/nt_qq/global" — not the data root itself. Pointing commonPath and
  * desktopGlobalPath at the root (as QSICK used to do) leaves the ticket nowhere
  * to live, so every restart reports "登录态已失效" and demands a fresh QR scan.
- * Reference: NapCat packages/napcat-shell/data-path.ts getDataPaths().
+ * The reference implementation's getDataPaths() follows the same layout.
  */
 function resolveQQRoot(wrapper) {
   // QQ's own helper points at the REAL client data directory (for example

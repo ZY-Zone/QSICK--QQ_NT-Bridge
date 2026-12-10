@@ -452,7 +452,7 @@ def _member_increase(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def _member_decrease(event: dict[str, Any]) -> dict[str, Any]:
-    # OneBot 把"整群解散"归在 `group_decrease` 的 `sub_type=disband` 里（NapCat 的
+    # OneBot 把"整群解散"归在 `group_decrease` 的 `sub_type=disband` 里（参考实现的
     # `OB11GroupDecreaseEvent` 用 129 映射到它）。Milky 则把它单独算一个事件，所以这里分流。
     if str(event.get("sub_type") or "") == "disband":
         out = _envelope("group_disband", event)
@@ -525,7 +525,7 @@ def _whole_mute(event: dict[str, Any]) -> dict[str, Any]:
 def _name_change(event: dict[str, Any]) -> dict[str, Any]:
     """OneBot 的 `notice.notify`(group_name) -> Milky `group_name_change`。
 
-    OneBot 的字段叫 `name_new`（NapCat 的 `OB11GroupNameEvent` 就是这么发的），Milky 叫
+    OneBot 的字段叫 `name_new`（参考实现的 `OB11GroupNameEvent` 就是这么发的），Milky 叫
     `new_group_name`。两者都只在这里出现一次，映射关系写在一处。
     """
     out = _envelope("group_name_change", event)
@@ -558,7 +558,7 @@ def _file_upload(event: dict[str, Any]) -> dict[str, Any]:
 def _title_change(event: dict[str, Any]) -> dict[str, Any] | None:
     """群成员专属头衔变更 —— Milky **没有**这个事件。
 
-    规范 `04-数据结构.md` 列出的 21 个 `event_type` 判别值里没有头衔变更，NapCat 的
+    规范 `04-数据结构.md` 列出的 21 个 `event_type` 判别值里没有头衔变更，参考实现的
     `OB11GroupTitleEvent` 也只是 OneBot 侧的形态。以前这里自己编了一个
     `group_member_special_title_change`，客户端拿到不认识的 event_type 只能丢弃或报错——
     那比不发更糟，因为它看起来像发了。

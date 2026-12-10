@@ -16,9 +16,9 @@ async def _handle(ctx: Any, user_id: int, file_id: str = "",
 
     1. the URL a received message element already carried (free and exact, but never observed
        populated on this build);
-    2. OIDB 0xE37_**1200** -- NapCat's `DownloadPrivateFile`. The layout is known: NapCat's own
+    2. OIDB 0xE37_**1200** -- the reference implementation's `DownloadPrivateFile`. The layout is known: the reference implementation's own
        proto file spells out every field number, and the request needs the element's
-       `file10MMd5` as `fileHash` (`napcat-onebot/api/msg.ts:184`). The old code asked
+       `file10MMd5` as `fileHash` (`the reference implementation`). The old code asked
        0xE37_800, which never answers a download address, which is why this looked unmappable.
 
     `file_hash` therefore is `file10MMd5`, not `fileMd5`. Callers reading a cached segment should

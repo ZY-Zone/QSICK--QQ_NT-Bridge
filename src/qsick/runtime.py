@@ -40,10 +40,11 @@ _PIPE_PACKET_CMD = "trpc.msg.olpush.OlPushService.MsgPush"
 _PIPE_PACKET_MAX_BYTES = 1024 * 1024
 
 
-def _inspect_packet(body_hex: str, length: int) -> tuple[bytes, str]:
+def _inspect_packet(body_hex: str, length: int) -> tuple[bytes, str, str, str]:
     """Decode and validate one OLPush frame; runs in a worker thread, never on the loop.
 
-    Returns `(bytes, toUin)`. Raises `ValueError` for a frame the mapper cannot read.
+    Returns `(bytes, toUin, fromUin, fromUid)`. Raises `ValueError` for a frame the mapper
+    cannot read.
 
     `decode_push` is pure-Python protobuf parsing over up to 1 MiB and `frame_identity` walks the
     same bytes again. Inline, that stalls every coroutine for the duration -- which a consumer sees
@@ -61,7 +62,13 @@ def _inspect_packet(body_hex: str, length: int) -> tuple[bytes, str]:
         decode_push(data)
     except DecodeError as exc:
         raise ValueError(f"invalid packet protobuf: {exc}") from exc
-    return data, str(frame_identity(data).get("self_uin") or "")
+    identity = frame_identity(data)
+    return (
+        data,
+        str(identity.get("self_uin") or ""),
+        str(identity.get("from_uin") or ""),
+        str(identity.get("from_uid") or ""),
+    )
 
 
 SEND_ACTIONS = {
@@ -1226,7 +1233,7 @@ class Runtime:
         """记下消息里带来的群名片；有变化时返回**旧名片**，否则返回 None。
 
         群名片变更没有独立通知：QQ 不会为"某人改了名片"发事件，只能从**消息自带的当前名片**与
-        已知旧值比较出来（NapCat 的 `parseCardChangedEvent` 就是这么做）。所以：
+        已知旧值比较出来（参考实现的 `parseCardChangedEvent` 就是这么做）。所以：
 
         * 只有这个成员被查过成员列表/成员详情、缓存里有旧名片时，才判得出变更——尽力而为，
           查不到就当没变化，**不猜**；
@@ -1953,9 +1960,14 @@ class Runtime:
         # Decode and validate off the loop. `decode_push` is pure-Python protobuf parsing over up to
         # 1 MiB, and `frame_identity` walks the same bytes again: together they are the heaviest
         # thing on this path, and doing it inline stalls every other coroutine for its duration.
-        data, recipient = await asyncio.to_thread(_inspect_packet, body_hex, length)
+        data, recipient, sender, sender_uid = await asyncio.to_thread(
+            _inspect_packet, body_hex, length)
         if recipient and recipient != uin:
-            raise ValueError("packet ResponseHead toUin does not match uin")
+            # 收件帧：字段 5/6 是本号，字段 1/2 是来源。本号自发帧（例如本号发出的图片/文件
+            # 系统推送）反过来：字段 1/2 是本号、5/6 是对方。本号出现在来源侧同样说明这一帧
+            # 属于它，不能按“toUin 不一致”丢掉并刷 WARN；只有两侧都不是本号才是别的账号的帧。
+            if sender != uin or not sender_uid:
+                raise ValueError("packet ResponseHead toUin does not match uin")
         await self.feed_packet(data, instance=uin, account=uin)
 
     async def _poll_pipe_events(self, initial_offset: int = 0) -> None:
@@ -2331,10 +2343,11 @@ class Runtime:
         if not owner and instance:
             state = self._logins.get(str(instance))
             owner = str(getattr(state, "uin", "") or "")
-        # 每帧的 ResponseHead 都带着本号与来源身份（字段 5/6 = 本号 uin/uid，1/2 = 来源）。
-        # 先用它把 uid->uin 表补热：33/85 这类"主体是本号"的事件在 fresh login 时若解析不出 uin
-        # 会被整条丢弃，紧随其后的 87 余波还会被误报成一条待审批的入群邀请。群事件里字段 1/2
-        # 是群号，`frame_identity` 已按 `u_` 前缀把非用户 uid 挡掉。
+        # ResponseHead 两侧都带身份：收件帧里字段 5/6 = 本号、1/2 = 来源；自发帧反过来
+        # （1/2 = 本号、5/6 = 对方）。两对都补进 uid->uin 表，谁在本号一侧、谁在对方一侧
+        # 由方向决定，映射本身都是对的。33/85 这类"主体是本号"的事件在 fresh login 时若解析
+        # 不出 uin 会被整条丢弃，紧随其后的 87 余波还会被误报成一条待审批的入群邀请。群事件
+        # 里字段 1/2 是群号，`frame_identity` 已按 `u_` 前缀把非用户 uid 挡掉。
         identity = frame_identity(data)
         if identity.get("self_uid") and identity.get("self_uin"):
             self.note_uid(identity["self_uid"], identity["self_uin"])
@@ -2497,7 +2510,7 @@ class Runtime:
 
         Some notice paths (notably the olpush channel) produce an OneBot event
         directly, bypassing EventMapper.  The message cache still has the
-        target by sequence, so fill the NapCat/SnowLuma fields here as well.
+        target by sequence, so fill the two reference implementations' fields here as well.
         """
         if str(event.get("post_type") or "") != "notice":
             return

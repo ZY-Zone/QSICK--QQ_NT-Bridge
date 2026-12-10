@@ -46,7 +46,7 @@ async def test_group_history_forwards_reverse_order():
 
 @pytest.mark.asyncio
 async def test_group_history_accepts_the_older_spelling():
-    # NapCat takes both `reverse_order` and `reverseOrder`; a client may send either.
+    # The reference implementation takes both `reverse_order` and `reverseOrder`; a client may send either.
     ctx = Recorder()
     await get_group_msg_history._handle(ctx, group_id=ACCOUNTS.group, count=3, reverseOrder=True)
     assert ctx.calls[0][1]["reverse_order"] is True

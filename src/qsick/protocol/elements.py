@@ -58,9 +58,9 @@ MEDIA_TYPES = {"image", "record", "video", "file", "mface", "flashtransfer", "fl
 
 #: Spellings that mean the same segment but that this project used to emit under its own name.
 #:
-#: `flash_file` was QSICK's own word for QQ's flash transfer. NapCat calls the segment `flashtransfer`
-#: (`OB11MessageDataType.flashtransfer`), and a consumer written against NapCat switches on that string --
-#: so emitting `flash_file` reached it as an unrecognised segment. Old payloads are still accepted.
+#: `flash_file` was QSICK's own word for QQ's flash transfer. The reference implementation calls the segment `flashtransfer`
+#: (`OB11MessageDataType.flashtransfer`), and consumers written against that shape switch on it --
+#: so emitting `flash_file` reached them as an unrecognised segment. Old payloads are still accepted.
 _ELEMENT_ALIASES = {"flash_file": "flashtransfer"}
 
 #: Element fields that address a media item for a later download.
@@ -130,8 +130,8 @@ async def resolve_media(elements: list[Element], resolver: UrlResolver | None) -
         # 绝对地址"，实际上已经不能用了 —— `_fetchable_url` 只检查"有没有 rkey"，会把这种死链
         # 判成可用并跳过重建，于是图片整条不可用。
         #
-        # NapCat 从不在收到时用那枚 rkey：它解析出 appid/fileid 再拿新 rkey 重铸（见
-        # `napcat-core/apis/file.ts:getImageUrl`）。这里照做。
+        # 参考实现从不在收到时用那枚 rkey：它解析出 appid/fileid 再拿新 rkey 重铸（见
+        # `参考实现`）。这里照做。
         if _image_needs_fresh_rkey(element, stored):
             rebuilt = None
             if resolver is not None:
@@ -188,7 +188,7 @@ def image_identity(url: str) -> tuple[str, str] | None:
 
     Both parameters are read back out of the stored URL rather than guessed from the chat scope:
     QQ issues the picture under a specific appid, and re-signing against the other one yields a URL
-    the host refuses. NapCat parses the same two parameters for the same reason.
+    the host refuses. the reference implementation parses the same two parameters for the same reason.
     """
     if not url.startswith(("http://", "https://")):
         return None
@@ -213,7 +213,7 @@ def _image_needs_fresh_rkey(element: Element, url: str) -> bool:
 #: Host for the host-relative image paths QQ reports.
 IMAGE_HOST = "https://gchat.qpic.cn"
 
-#: 商城表情（mface）的 GIF 来源。`<前两位>/<emojiId>/raw300.gif` 是 NapCat 用的同一路径，
+#: 商城表情（mface）的 GIF 来源。`<前两位>/<emojiId>/raw300.gif` 是参考实现用的同一路径，
 #: 实测公开可下载（200 / image/gif / `GIF89a`），不需要 rkey。
 _MFACE_CDN = "https://gxh.vip.qq.com/club/item/parcel/item"
 
@@ -246,7 +246,7 @@ def to_onebot(element: Element) -> dict[str, Any]:
     Shape follows OneBot v11 where the standard defines one; QSICK extensions
     (``onlinefile``, ``inline_keyboard``) keep explicit, namespaced keys instead of pretending to be ``json``.
 
-    ``flashtransfer`` uses NapCat's name rather than a QSICK invention, because a consumer switches on the
+    ``flashtransfer`` uses the reference implementation's name rather than a QSICK invention, because a consumer switches on the
     segment type string and anything unrecognised is dropped silently.
     """
     t = _ELEMENT_ALIASES.get(element.type, element.type)
@@ -285,7 +285,7 @@ def to_onebot(element: Element) -> dict[str, Any]:
         return {"type": "record", "data": _record_data(d)}
     if t == "video":
         data = _media_data(d, extra=("duration", "thumb"))
-        # NapCat falls back to `element.filePath` when the rich-media URL cannot be obtained.
+        # The reference implementation falls back to `element.filePath` when the rich-media URL cannot be obtained.
         # Keep that compatibility: the local path at least gives a consumer something it can
         # resolve on the same machine, and `resolve_media` replaces it with a real URL first when
         # `media.url`/getVideoPlayUrlV2 answers.
@@ -317,21 +317,21 @@ def to_onebot(element: Element) -> dict[str, Any]:
             },
         }
     if t == "mface":
-        # 商城表情按 NapCat 的形状发成 `image` 段。
+        # 商城表情按参考实现的形状发成 `image` 段。
         #
-        # NapCat 的转换器（`api/msg.ts:marketFaceElement`）根本不输出 `mface`：它把表情包变成
+        # 参考实现的转换器（`api/msg.ts:marketFaceElement`）根本不输出 `mface`：它把表情包变成
         # 一张有公网地址的 GIF，`type` 写 `image`，同时保留 key / emoji_id / emoji_package_id。
-        # 只写纯元数据的 `mface` 段会整段被下游丢掉——实测 snowluma-adapter 的分派里没有
+        # 只写纯元数据的 `mface` 段会整段被下游丢掉——实测 下游适配器 的分派里没有
         # `mface` 分支，也没有兜底，连占位文本都不会出现。
         #
         # 身份靠 `summary` 保留：适配器只要看到非空且不等于 `[图片]` 的 summary 就判成表情
-        # （`codecs/inbound/message_codec.py`），NapCat 的 `faceName`（如 `[委屈]`）正好是它。
+        # （`codecs/inbound/message_codec.py`），参考实现的 `faceName`（如 `[委屈]`）正好是它。
         emoji_id = str(d.get("emoji_id", "")).strip()
-        # 字段顺序与 NapCat 一致（summary, file, url, key, emoji_id, emoji_package_id），
+        # 字段顺序与参考实现一致（summary, file, url, key, emoji_id, emoji_package_id），
         # 这样按段序比较 CQ 串/JSON 的调用方看到的是同一个形状。
         data: dict[str, Any] = {"summary": str(d.get("summary", ""))}
         if emoji_id:
-            # 与 NapCat 相同的路径与文件名。
+            # 与参考实现相同的路径与文件名。
             data["file"] = f"{emoji_id[:2]}-{emoji_id}.gif"
             data["url"] = mface_url(emoji_id)
         data["key"] = str(d.get("key", ""))
@@ -421,7 +421,7 @@ def _as_number(value: Any) -> Any:
     """把载荷里以字符串给出的整数值转成整数。
 
     原生层把 `fileSize` 当字符串传上来（实测 `"2336"`、`"111133"`、`"2522483"`），而 OneBot 的
-    `file_size` 是数字——NapCat 直接透传 `element.fileSize`，是数字。差一个类型不会报错，但会让
+    `file_size` 是数字——参考实现直接透传 `element.fileSize`，是数字。差一个类型不会报错，但会让
     消费者的 `size > limit` 变成字符串比较、JSON Schema 校验直接判失败。
 
     只有"确实是整数的字符串"才转；别的一律原样返回，编一个数字出来比留着字符串更糟。
@@ -438,23 +438,23 @@ def _as_number(value: Any) -> Any:
 
 
 def _record_data(d: dict[str, Any]) -> dict[str, Any]:
-    """语音段，字段与 NapCat 的 `pttElement` 一致。
+    """语音段，字段与参考实现的 `pttElement` 一致。
 
-    NapCat 的实际输出是（实测一条真实消息）：
+    参考实现的实际输出是（实测一条真实消息）：
 
         [CQ:record,file=a97889b7...amr,path=D:\\...\\a97889b7...amr,url=https://multimedia...&amp;...,file_size=2686]
 
     也就是说：
 
     * **`file` 是文件名**（`xxx.amr`）。它调的是
-      `FileNapCatOneBotUUID.encode(peer, msgId, elementId, '', element.fileName)`，而那个
+      `文件标识编码器.encode(peer, msgId, elementId, '', element.fileName)`，而那个
       `encode(data, endString = '', customUUID?)` 会把第五个参数**原样当返回值**——
       所以传进去的 `element.fileName` 就是 `file`，只有文件名为空时才回落到随机 UUID。
-    * `path` 是本地路径，`url` 是可下载地址；取不到地址时 NapCat 把 `path` 放进 `url`。
+    * `path` 是本地路径，`url` 是可下载地址；取不到地址时参考实现把 `path` 放进 `url`。
     * `file_size` 是数字。
     * 顺序是 `file`、`path`、`url`、`file_size`。
 
-    这里按同样的顺序重建，再补上 QSICK 自己的扩展字段。`fileUuid` 不能丢：NapCat 只把它放在
+    这里按同样的顺序重建，再补上 QSICK 自己的扩展字段。`fileUuid` 不能丢：参考实现只把它放在
     内存缓存里（24 小时），而 QSICK 的消息缓存要跨重启可用——重发和再查都靠它，所以它作为
     `file_id` 这个扩展键跟着走。
     """
@@ -468,7 +468,7 @@ def _record_data(d: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"file": name or uuid}
     if path:
         out["path"] = path
-    # NapCat 在同位置回落到 `element.filePath`：取不到地址时它不是留空，而是给本地路径。
+    # 参考实现在同位置回落到 `element.filePath`：取不到地址时它不是留空，而是给本地路径。
     resolved = url if url.startswith(("http://", "https://")) else path
     if resolved:
         out["url"] = resolved
@@ -513,7 +513,7 @@ def _media_data(d: dict[str, Any], *, summary_key: str | None = None, extra: tup
             out[key] = str(value)
     # Width/height are what the client needs to reserve layout space before the media
     # loads, and they are already in the element from the native picture/video fields.
-    # They are kept as an extension (NapCat's schema omits them) so nothing that reads
+    # They are kept as an extension (the reference implementation's schema omits them) so nothing that reads
     # the standard fields changes; the Milky encoder picks them up from here.
     for key in ("width", "height"):
         if d.get(key) is not None:
@@ -553,7 +553,7 @@ def from_onebot(segment: dict[str, Any]) -> Element:
         return Element("reply", {"message_id": data.get("id")})
     if etype == "image":
         # 商城表情在接收侧被表达成 image 段（`key` + `emoji_id` + `emoji_package_id`），
-        # 因为 NapCat 的转换器就是这么做的、下游也认这个形状。要把收到的表情原样发回去，
+        # 因为参考实现的转换器就是这么做的、下游也认这个形状。要把收到的表情原样发回去，
         # 只有这一组字段能证明它本来是表情，所以这里认出来就还原成 mface。
         if data.get("key") and data.get("emoji_id"):
             return Element("mface", {k: data[k] for k in
@@ -692,7 +692,7 @@ def to_cq_string(elements: Iterable[Element]) -> str:
             # 商城表情的**结构化**形态是 `image` 段（见 `to_onebot`），这里只负责可读文本。
             #
             # `raw_message` / WebUI 预览都走这条路径，写成 `[CQ:image,file=68-68e6...gif,
-            # url=https://gxh.vip.qq.com/...]` 会变成一长串没人读的地址；而 NapCat 那个
+            # url=https://gxh.vip.qq.com/...]` 会变成一长串没人读的地址；而参考实现那个
             # `faceName`（`[委屈]`）恰好就是表情的名字，正好用来标出"这是一张动画表情"。
             # 客户端要的是 `message` 数组里的字段，不受这里影响。
             face_name = str(element.data.get("summary") or "").strip()
@@ -704,7 +704,7 @@ def to_cq_string(elements: Iterable[Element]) -> str:
         elif element.type in ("image", "record", "video", "file"):
             # Render the segment, not the raw element.
             #
-            # NapCat builds `raw_message` from the very segments it publishes
+            # The reference implementation builds `raw_message` from the very segments it publishes
             # (`validSegments.map(encodeCQCode)`), so `file` there is the identity and the address
             # arrives as its own `url` attribute. Reading `element.data` here instead put the URL
             # into `file` and dropped every other field -- and once `file` went back to being the
@@ -716,7 +716,7 @@ def to_cq_string(elements: Iterable[Element]) -> str:
             # into an opaque `[QSICK:forward]` with no ID.
             parts.append(f"[CQ:forward,id={_cq_param(element.data.get('res_id', ''))}]")
         elif element.type == "markdown":
-            # Same shape NapCat emits (`markdown` -> `{type:'markdown',data:{content}}`), so a
+            # Same shape the reference implementation emits (`markdown` -> `{type:'markdown',data:{content}}`), so a
             # consumer that shows the card can read the text instead of an empty placeholder.
             parts.append(f"[CQ:markdown,content={_cq_param(element.data.get('content', ''))}]")
         elif element.type == "reply":
@@ -732,19 +732,19 @@ def to_cq_string(elements: Iterable[Element]) -> str:
         elif element.type == "music":
             parts.append(f"[CQ:music,type={element.data.get('platform', 'custom')},id={element.data.get('id', '')}]")
         elif element.type in ("json", "xml"):
-            # 卡片类元素（群在线文档、小程序、分享卡片）走 NapCat 的 `[CQ:json,data=…]` /
+            # 卡片类元素（群在线文档、小程序、分享卡片）走参考实现的 `[CQ:json,data=…]` /
             # `[CQ:xml,data=…]` 形态。此前它们落到 else 变成 `[QSICK:json]`——`to_onebot` 一直是
             # 对的，但 `raw_message` 与只读 CQ 串的调用方拿到的是一句没有内容的占位符。
             #
             # 文档卡片的层级是 `data` → JSON 字符串 → `meta.news.{title,desc,jumpUrl}`；
-            # CQ 形态只负责把它原样带出来（与 NapCat 一致），解析留给调用方。
+            # CQ 形态只负责把它原样带出来（与参考实现一致），解析留给调用方。
             parts.append(_cq_segment(to_onebot(element)))
         elif element.type == "miniapp":
             parts.append("[CQ:miniapp]")
         elif element.type in ("flashtransfer", "flash_file", "onlinefile"):
-            # 与 NapCat 的 `encodeCQCode` 对齐：段名就是 CQ 标签，data 的每个字段一个属性。
+            # 与参考实现的 `encodeCQCode` 对齐：段名就是 CQ 标签，data 的每个字段一个属性。
             # 此前发的是 `[QSICK:flashtransfer,…]` / `[QSICK:onlinefile,…]`——只有 QSICK 自己认得，
-            # 按 NapCat 段名写的调用方在 `raw_message` 里会看到一条无法识别的标签。
+            # 按参考实现段名写的调用方在 `raw_message` 里会看到一条无法识别的标签。
             parts.append(_cq_segment(to_onebot(element)))
         elif element.type == "unknown":
             parts.append(f"[QSICK:unknown,type={element.data.get('original_type', '?')}]")
@@ -756,7 +756,7 @@ def to_cq_string(elements: Iterable[Element]) -> str:
 def _cq_segment(segment: dict[str, Any]) -> str:
     """One OneBot segment -> a CQ code, with all of its ``data`` fields in order.
 
-    Mirrors NapCat's ``encodeCQCode``: it walks every key the segment carries, so ``file`` keeps
+    Mirrors the reference implementation's ``encodeCQCode``: it walks every key the segment carries, so ``file`` keeps
     its identity while ``url`` / ``file_size`` / ``duration`` arrive as attributes instead of being
     folded into one value.
     """
@@ -776,7 +776,7 @@ def _cq_param(value: Any) -> str:
 
     A CQ attribute ends at `,` or `]`, so both need escaping inside a value; `_escape` only
     handles brackets and the ampersand because it renders plain text, not attributes.
-    Comma escaping matches NapCat's `CQCodeEscape`, so the same content parses back the same way.
+    Comma escaping matches the reference implementation's `CQCodeEscape`, so the same content parses back the same way.
     """
     return _escape(str(value if value is not None else "")).replace(",", "&#44;")
 

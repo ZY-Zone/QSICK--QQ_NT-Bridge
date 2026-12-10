@@ -64,3 +64,15 @@ def test_set_peer_pin_passes_the_scene_and_state():
     assert published[0]["message_scene"] == "group"
     assert published[0]["peer_id"] == 3
     assert published[0]["is_pinned"] is False
+
+
+def test_set_peer_pin_accepts_ob11_user_id_and_pinned():
+    calls: list[tuple[str, dict]] = []
+    published: list[dict] = []
+    asyncio.run(SetPeerPinAction().run(_ctx(calls, published), user_id=2, pinned=False))
+    assert calls == [("peer.pin", {
+        "message_scene": "friend", "peer_id": 2, "is_pinned": False, "account": "1",
+    })]
+    assert published[0]["message_scene"] == "friend"
+    assert published[0]["peer_id"] == 2
+    assert published[0]["is_pinned"] is False

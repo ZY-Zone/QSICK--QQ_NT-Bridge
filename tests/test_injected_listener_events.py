@@ -35,9 +35,9 @@ def _event(type_: str, cmd: str, payload: dict) -> PacketEvent:
 
 
 async def test_a_kicked_notice_becomes_bot_offline():
-    """被踢下线：形状与 NapCat 的 BotOfflineEvent 对齐。
+    """被踢下线：形状与参考实现的 BotOfflineEvent 对齐。
 
-    NapCat 是 `new BotOfflineEvent(core, kick.tipsTitle, kick.tipsDesc)`，而那个类的构造参数
+    参考实现是 `new BotOfflineEvent(core, kick.tipsTitle, kick.tipsDesc)`，而那个类的构造参数
     就叫 tag / message —— 所以报文里 `tag` 是**标题**、`message` 是**描述**，不是 "kicked"。
     """
     payload = {"user_id": SELF, "tag": "你已被移出登录", "message": "其他设备登录"}

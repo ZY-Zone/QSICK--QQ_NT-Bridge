@@ -578,18 +578,25 @@
       "read_only": false,
       "params": [
         {
-          "name": "message_scene",
-          "kind": "str",
-          "required": true,
+          "name": "user_id",
+          "kind": "int",
+          "required": false,
           "default": null,
-          "desc": "friend 或 group"
+          "desc": "好友 QQ 号；与 group_id 二选一"
         },
         {
-          "name": "peer_id",
+          "name": "group_id",
           "kind": "int",
-          "required": true,
+          "required": false,
           "default": null,
-          "desc": "好友或群号"
+          "desc": "群号；与 user_id 二选一"
+        },
+        {
+          "name": "pinned",
+          "kind": "bool",
+          "required": false,
+          "default": true,
+          "desc": "是否置顶（is_pinned 的兼容别名）"
         },
         {
           "name": "is_pinned",
@@ -597,6 +604,20 @@
           "required": false,
           "default": true,
           "desc": "是否置顶"
+        },
+        {
+          "name": "message_scene",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "旧参数：friend 或 group；使用 user_id/group_id 时省略"
+        },
+        {
+          "name": "peer_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "旧参数：好友或群号；使用 user_id/group_id 时省略"
         }
       ],
       "wire": "core"
@@ -1552,11 +1573,18 @@
       "read_only": true,
       "params": [
         {
+          "name": "file_id",
+          "kind": "str",
+          "required": false,
+          "default": null,
+          "desc": "OB11 风格的资源/文件 ID；与 resource_id 二选一"
+        },
+        {
           "name": "resource_id",
           "kind": "str",
-          "required": true,
+          "required": false,
           "default": null,
-          "desc": "资源 ID"
+          "desc": "资源 ID（兼容参数）"
         }
       ],
       "wire": "core"
@@ -2312,7 +2340,7 @@
           "kind": "str",
           "required": false,
           "default": "native",
-          "desc": "native 已实现；snowluma（feeds3_html_more + HTML 解析）尚未实现"
+          "desc": "native 或 h5；h5 走 feeds3_html_more，需要 cookie jar"
         },
         {
           "name": "count",
@@ -2385,7 +2413,7 @@
           "kind": "str",
           "required": false,
           "default": "native",
-          "desc": "native 已实现；snowluma（feeds3_html_more + HTML 解析）尚未实现"
+          "desc": "当前仅支持 native"
         },
         {
           "name": "tid",
@@ -2439,7 +2467,7 @@
           "kind": "str",
           "required": false,
           "default": "native",
-          "desc": "native 已实现；snowluma（feeds3_html_more + HTML 解析）尚未实现"
+          "desc": "当前仅支持 native"
         },
         {
           "name": "target_uin",
@@ -5233,6 +5261,13 @@
       "status": "implemented",
       "read_only": true,
       "params": [
+        {
+          "name": "group_id",
+          "kind": "int",
+          "required": false,
+          "default": null,
+          "desc": "只返回该群的通知；省略则返回所有群"
+        },
         {
           "name": "count",
           "kind": "int",

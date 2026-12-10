@@ -20,7 +20,7 @@ def _image(**data):
 
 
 def test_cq_renders_every_segment_field():
-    """NapCat 的 `encodeCQCode` 渲染段的全部 data 字段，`file` 不再是地址的容器。"""
+    """参考实现的 `encodeCQCode` 渲染段的全部 data 字段，`file` 不再是地址的容器。"""
     item = _image(file="ABC.jpg", url="https://gchat.qpic.cn/x?rkey=1")
     assert el.to_cq_string([item]) == \
         "[CQ:image,file=ABC.jpg,url=https://gchat.qpic.cn/x?rkey=1]"

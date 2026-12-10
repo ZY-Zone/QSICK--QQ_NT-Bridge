@@ -1,7 +1,6 @@
 """群精华消息列表（Go-CQHTTP `get_essence_msg_list`）。
 
-QQNT 的 ``fetchGroupEssenceListV2`` 在本账号上稳定返回 errCode 5；NapCat 和
-SnowLuma 都改走 qun.qq.com 的 group_digest/digest_list，这里采用同一接口。
+QQNT 的 ``fetchGroupEssenceListV2`` 在本账号上稳定返回 errCode 5；两类参考实现都改走 qun.qq.com 的 group_digest/digest_list，这里采用同一接口。
 """
 
 from __future__ import annotations

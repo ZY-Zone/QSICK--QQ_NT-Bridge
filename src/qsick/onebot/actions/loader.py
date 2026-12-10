@@ -32,7 +32,7 @@ def build_registry(catalog: dict[str, Any] | None = None) -> ActionRegistry:
     data = catalog or load_catalog()
     registry = ActionRegistry()
 
-    # SnowLuma compiles its registry once and refuses ambiguous names. Do the
+    # The other reference implementation compiles its registry once and refuses ambiguous names. Do the
     # same here: a duplicate executable name is a catalog bug, not a runtime one.
     claimed: dict[str, str] = {}
     for item in data.get("actions", []):

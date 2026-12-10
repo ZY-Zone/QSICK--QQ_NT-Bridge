@@ -1,10 +1,10 @@
 """某个表情的回应者（`fetch_emoji_like`）。
 
-NapCat 的语义是"按表情查回应列表"：`getMsgEmojiLikesList(peer, msgSeq, emojiId, emojiType,
+参考实现的语义是"按表情查回应列表"：`getMsgEmojiLikesList(peer, msgSeq, emojiId, emojiType,
 cookie, count)`。本仓库的 `message.reactions` 就是同一个内核方法，所以这里不再送
 `message.emoji_like.fetch`（该 op 不存在，实机一律 `Unsupported operation`），而是直接复用。
 
-返回形状按 NapCat 的 `FetchEmojiLike`：`emojiLikesList[{tinyId,nickName,headUrl}]` + 分页字段。
+返回形状按参考实现的 `FetchEmojiLike`：`emojiLikesList[{tinyId,nickName,headUrl}]` + 分页字段。
 `emoji_likes` 保留旧字段，避免已有的 QSICK 调用方断掉。
 """
 
@@ -53,7 +53,7 @@ async def _handle(ctx: Any, message_id: Any = None, emojiId: Any = "", emojiType
         "cookie": str(data.get("cookie") or "") if isinstance(data, dict) else "",
         "isLastPage": bool(data.get("is_last_page")) if isinstance(data, dict) else False,
         "isFirstPage": bool(data.get("is_first_page")) if isinstance(data, dict) else False,
-        # NapCat 的 result 是内核状态码；走到这里说明调用本身成功，失败会抛 ActionError。
+        # 参考实现的 result 是内核状态码；走到这里说明调用本身成功，失败会抛 ActionError。
         "result": 0,
         "errMsg": "",
         # 旧字段：此前这里返回 {emoji_likes: [...]}，保留它以免调用方断掉。

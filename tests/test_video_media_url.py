@@ -3,7 +3,7 @@
 A received video element normally has no address of its own: QQNT stores a
 file UUID plus a local ``path``.  The event path therefore has to ask
 ``RichMediaService.getVideoPlayUrlV2(peer, msgId, elementId, ...)``; only when
-that fails may ``to_onebot`` fall back to the local path, like NapCat does.
+that fails may ``to_onebot`` fall back to the local path, like the reference implementation does.
 """
 
 from __future__ import annotations

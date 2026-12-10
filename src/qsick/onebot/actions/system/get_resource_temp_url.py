@@ -87,10 +87,14 @@ async def _cached_url(ctx: Any, resource: str) -> str:
 
 
 class GetResourceTempUrlAction(Action):
-    async def run(self, ctx: Any, resource_id: Any = None, **_: Any) -> Any:
-        resource = str(resource_id or "").strip()
+    async def run(self, ctx: Any, resource_id: Any = None, file_id: Any = None,
+                  **_: Any) -> Any:
+        # OB11 callers name the same value file_id; keep resource_id as the
+        # compatibility spelling used by the Milky adapter.
+        resource = str(resource_id or file_id or "").strip()
         if not resource:
-            raise ActionError("get_resource_temp_url: resource_id is required", models.BAD_REQUEST)
+            raise ActionError("get_resource_temp_url: resource_id or file_id is required",
+                              models.BAD_REQUEST)
         if resource.startswith(("http://", "https://")):
             return {"url": resource}
 

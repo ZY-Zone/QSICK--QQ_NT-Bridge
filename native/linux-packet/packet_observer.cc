@@ -1,7 +1,7 @@
 // Linux recv-only OLPush observer.
 //
 // The Linux wrapper exposes one receive function whose object layout was
-// measured from MoeHoo/NapCat and verified against the 3.2.34 wrapper:
+// measured from MoeHoo/the reference implementation and verified against the 3.2.34 wrapper:
 //
 //   packet + 0x00  std::string  command  (inline: tag>>1 at +1, heap: ptr at +0x10)
 //   packet + 0x18  uint64       sequence

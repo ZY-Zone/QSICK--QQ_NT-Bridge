@@ -515,7 +515,7 @@ def _media_segment(kind: str, part: dict[str, Any]) -> dict[str, Any]:
             segment["resource_id"] = value
             break
     # `temp_url` 按规范是"临时 URL"。内部为了让 OB11 侧能播放，取不到地址时会把本地路径放进
-    # `url`（NapCat 的行为）；那是文件系统路径，不是 URL，放进 `temp_url` 只会让 Milky 客户端
+    # `url`（参考实现的行为）；那是文件系统路径，不是 URL，放进 `temp_url` 只会让 Milky 客户端
     # 拿着一张废票去请求。没有真地址就不带这个字段。
     url = str(part.get("url") or "")
     if url.startswith(("http://", "https://")):

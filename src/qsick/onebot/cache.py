@@ -1,6 +1,6 @@
 """Small TTL cache for read-only payload queries.
 
-NapCat keeps group/friend caches so a status bot polling `get_group_list` does not
+the reference implementation keeps group/friend caches so a status bot polling `get_group_list` does not
 hit QQ every time. This is the same idea, deliberately narrow: only queries that
 are expensive and tolerant of a few seconds of staleness opt in.
 """

@@ -1,7 +1,7 @@
 """精华消息两个动作共用的参数补齐。
 
 内核的 `addGroupEssence` / `removeGroupEssence` 入参是 `{groupCode, msgSeq, msgRandom}`——
-**里面没有 msgId**。服务端按这三者定位一条消息，NapCat 的做法是先按 message_id 把它们查出来
+**里面没有 msgId**。服务端按这三者定位一条消息，参考实现的做法是先按 message_id 把它们查出来
 （`apis/group.ts:396-409`，用 `getMsgsIncludeSelf`）。
 
 分工：

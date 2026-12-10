@@ -219,7 +219,7 @@ def test_resource_temp_url_decodes_the_file_id_and_download_response():
                 "error_code": 0, "body_hex": response.hex(),
             }, message="")
 
-    result = asyncio.run(GetResourceTempUrlAction().run(Ctx(), resource_id=resource))
+    result = asyncio.run(GetResourceTempUrlAction().run(Ctx(), file_id=resource))
     assert result["url"] == "https://multimedia.example/download?rkey=abc"
 
 

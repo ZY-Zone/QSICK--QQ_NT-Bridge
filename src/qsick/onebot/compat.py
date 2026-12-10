@@ -1,4 +1,4 @@
-"""Field-name compatibility between NapCat and SnowLuma request bodies.
+"""Field-name compatibility between the two reference implementations' request bodies.
 
 The two implementations agree on OneBot v11's envelope and on most field names. Where they differ, a
 request written for one is rejected by the other -- the reference document lists these as "必填冲突
@@ -8,12 +8,12 @@ different names, so neither implementation's request works against the other at 
 The rule this module implements, per the operator's direction:
 
   1. where the two formats agree, use that one shape
-  2. where they differ, accept both; if a request carries both spellings, the NapCat one wins and the
-     other is ignored silently
+  2. where they differ, accept both; if a request carries both spellings, the primary reference
+     implementation's spelling wins and the other is ignored silently
   3. be permissive about types and extra fields: accept as much as possible, ignore what is not needed
 
-Point 2's tie-break is not arbitrary -- NapCat is this project's primary target, so when a caller sends
-both, the value they most likely mean is NapCat's.
+Point 2's tie-break is not arbitrary -- one reference implementation is this project's primary
+target, so when a caller sends both, the value they most likely mean is that implementation's.
 
 Point 3 has a practical consequence worth stating: nothing here rejects an unknown field. A request
 carrying fields this project has never heard of is passed through untouched, because rejecting on
@@ -32,19 +32,19 @@ from typing import Any
 #: cases is what once made a listed protocol fail to match anyway, and that failure is silent.
 ONEBOT_PROTOCOLS = frozenset({"onebotv11"})
 
-#: Per-action alias tables: canonical (NapCat) name -> other spellings SnowLuma accepts.
+#: Per-action alias tables: canonical name -> other spellings the other reference implementation accepts.
 #:
-#: Sourced from `napcat-sl_请求体.md`, which was generated from NapCat's TypeBox schemas and
-#: SnowLuma's catalog.json rather than transcribed by hand. Only actions whose request bodies actually
+#: Sourced from `兼容表`, which was generated from 参考实现的 TypeBox schemas and
+#: the other reference implementation's catalog.json rather than transcribed by hand. Only actions whose request bodies actually
 #: differ appear here; an action absent from this table needs no translation.
 ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
-    # move_group_file is the one action the reference calls "双向都不兼容": NapCat requires
-    # current_parent_directory / target_parent_directory, SnowLuma requires parent_directory /
+    # move_group_file is the one action the reference calls "双向都不兼容": 参考实现 requires
+    # current_parent_directory / target_parent_directory, the other reference implementation requires parent_directory /
     # target_directory, and neither accepts the other's spelling.
     #
     # The canonical names here are the ones the payload op already reads (folder_id /
     # target_folder_id), so both external spellings fold onto what the implementation expects. Mapping
-    # onto NapCat's names instead would mean changing the op as well, for no gain: the wire contract
+    # onto the reference implementation's names instead would mean changing the op as well, for no gain: the wire contract
     # callers care about is that both spellings are accepted.
     "move_group_file": {
         "folder_id": ("current_parent_directory", "parent_directory", "from_folder"),
@@ -68,7 +68,7 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "name": ("file_name", "fileName"),
         "folder_id": ("folder", "parent_folder_id"),
     },
-    # NapCat accepts folder_name or name and both are optional; SnowLuma requires name and adds
+    # The reference implementation accepts folder_name or name and both are optional; the other reference implementation requires name and adds
     # parent_id. The registered Python action requires name; it translates to folder_name at the host boundary.
     "create_group_file_folder": {
         "name": ("folder_name",),
@@ -87,8 +87,8 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     "get_group_root_files": {
         "file_count": ("count", "limit"),
     },
-    # delete_group_file_folder / rename_group_file_folder: the reference notes NapCat's folder target
-    # is optional and SnowLuma's is required, so accept every spelling either side uses.
+    # delete_group_file_folder / rename_group_file_folder: the reference notes the reference implementation's folder target
+    # is optional and the other reference implementation's is required, so accept every spelling either side uses.
     "delete_group_file_folder": {
         "folder_id": ("folder", "folder_name", "id"),
     },
@@ -96,7 +96,7 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "folder_id": ("folder", "id"),
         "new_name": ("name", "folder_name"),
     },
-    # Essence: NapCat can address a message by msg_seq + msg_random + group_id instead of message_id.
+    # Essence: the reference implementation can address a message by msg_seq + msg_random + group_id instead of message_id.
     # Both spellings are accepted; the canonical stays message_id because that is the OneBot field.
     "delete_essence_msg": {
         "message_id": ("msg_id",),
@@ -106,20 +106,20 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     "set_essence_msg": {
         "message_id": ("msg_id",),
     },
-    # Mark-as-read family: NapCat makes every field optional, SnowLuma requires message_id.
+    # Mark-as-read family: the reference implementation makes every field optional, the other reference implementation requires message_id.
     "mark_private_msg_as_read": {"message_id": ("msg_id",)},
     "mark_group_msg_as_read": {"message_id": ("msg_id",)},
     "mark_msg_as_read": {"message_id": ("msg_id",)},
-    # Todo family: a message_seq alone is a legitimate NapCat address.
+    # Todo family: a message_seq alone is a legitimate the reference implementation address.
     "set_group_todo": {"message_id": ("msg_id",), "message_seq": ("msg_seq",)},
     "complete_group_todo": {"message_id": ("msg_id",), "message_seq": ("msg_seq",)},
     "cancel_group_todo": {"message_id": ("msg_id",), "message_seq": ("msg_seq",)},
-    # Custom face deletion: NapCat takes res_id / id / ids / md5, all optional; SnowLuma requires
+    # Custom face deletion: the reference implementation takes res_id / id / ids / md5, all optional; the other reference implementation requires
     # emoji_id. Mapping them all onto emoji_id makes either caller's shape work.
     "delete_custom_face": {
         "emoji_id": ("res_id", "id", "ids", "md5"),
     },
-    # Emoji-like: NapCat requires emojiType, SnowLuma has no such field and uses emoji_id.
+    # Emoji-like: the reference implementation requires emojiType, the other reference implementation has no such field and uses emoji_id.
     "fetch_emoji_like": {
         "emoji_id": ("emojiId", "emoji"),
         "emoji_type": ("emojiType",),
@@ -281,7 +281,7 @@ def _fold(params: dict[str, Any], canonical: str, alternatives: tuple[str, ...])
     * none present      -> nothing happens
 
     The removal of the losing spellings matters. An earlier version only replaced the winner and left
-    the others in place, so a request carrying both NapCat's and SnowLuma's names ended up with
+    the others in place, so a request carrying both the reference implementation's and the other reference implementation's names ended up with
     `folder_id` set *and* a stray `parent_directory` still in the dict -- which any op reading the old
     name directly would have silently preferred.
     """

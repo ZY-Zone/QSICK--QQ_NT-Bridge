@@ -16,7 +16,7 @@ class Message:
     chat_type: str  # group | private
     chat_id: int
     sender_uin: int
-    #: 群名（私聊为空）。事件里的 `group_name` 从这里来，与 NapCat 的 `peerName` 同源。
+    #: 群名（私聊为空）。事件里的 `group_name` 从这里来，与参考实现的 `peerName` 同源。
     #: 放在这里而不是 chat_id 后面：带默认值的字段不能排在无默认值字段之前。
     chat_name: str = ""
     sender_name: str = ""

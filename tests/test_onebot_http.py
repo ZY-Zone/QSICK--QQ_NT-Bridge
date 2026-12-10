@@ -136,7 +136,7 @@ def test_websocket_action_roundtrip(config: RuntimeConfig):
 
 
 def test_websocket_root_alias(config: RuntimeConfig):
-    """The SnowLuma adapter connects to the bare origin; the configured path still works."""
+    """The the other reference implementation adapter connects to the bare origin; the configured path still works."""
     rt = Runtime(config)
     app = create_app(rt)
     with TestClient(app) as client:

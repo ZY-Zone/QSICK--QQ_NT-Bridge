@@ -147,8 +147,8 @@ function resolvedUin(uid, context) {
 // base64 JSON carrying the face name ("左哼哼"). Returning null means the text
 // holds no such markup and should stay a single text segment.
 // --- protobuf writers for the two face common-elements ---------------------
-// Field numbers come from NapCat's QBigFaceExtra / QSmallFaceExtra and
-// SnowLuma's QFaceExtra. Written by hand so the send path needs no proto
+// Field numbers come from the reference implementation's QBigFaceExtra / QSmallFaceExtra and
+// The other reference implementation's QFaceExtra. Written by hand so the send path needs no proto
 // runtime; both messages are tiny and flat.
 
 function pushVarint(out, value) {
@@ -269,8 +269,8 @@ function mediaData(body, raw, kind) {
   if (hash) data.md5 = text(hash);
   // `file10MMd5` 是私聊文件下载要的那个哈希，**不等于** `fileMd5`/`md5HexStr`。
   //
-  // NapCat 的私聊取地址调用是 `getFileUrl(chatType, peerUid, fileUuid, element.file10MMd5)`
-  // （`napcat-onebot/api/msg.ts:184`），而它下面走的是 `GetPrivateFileUrl(peer, fileUUID,
+  // 参考实现的私聊取地址调用是 `getFileUrl(chatType, peerUid, fileUuid, element.file10MMd5)`，
+  // 它下面走的是 `GetPrivateFileUrl(peer, fileUUID,
   // file10MMd5)` → OIDB 0xE37_1200 的 `body.fileHash`。以前这里只认 md5HexStr/videoMd5/
   // fileMd5，于是每个收到的私聊文件都不带 hash，请求发出去也没法成立——实测缓存里 6 条私聊
   // 文件元素无一例外都没有任何 hash 字段。单独成键，不和 `md5` 混用：两者是不同来源，
@@ -505,7 +505,7 @@ function normalizeMessage(raw, account, suppliedContext) {
     message_id: messageId,
     seq: native.msgSeq,
     time: native.msgTime,
-    // `name` is the group's own display name. NapCat reports it as `group_name` on the event and
+    // `name` is the group's own display name. the reference implementation reports it as `group_name` on the event and
     // reads it from the same peer name this payload had all along; leaving it out made every
     // consumer look the name up a second time (or show nothing).
     chat: { type: chatType === '2' ? 'group' : 'private', id: peerId, name: text(raw.peerName) },
@@ -559,13 +559,13 @@ function prepareSend(element, index, context) {
     }
     result.elementType = 6;
     // This goes through QQNT's native sendMsg, whose element table has no
-    // commonElem entry (NapCat's ElementType jumps 6=FACE then 7=REPLY; the
+    // commonElem entry (the reference implementation's ElementType jumps 6=FACE then 7=REPLY; the
     // commonElem form belongs to its proto transport). So the face must stay a
     // faceElement, and the animated case is carried by faceType.
     //
-    // NapCat's FaceType enum: OldFace=1, Normal=2, AniSticke=3, Lottie=4, Poke=5.
+    // The reference implementation's FaceType enum: OldFace=1, Normal=2, AniSticke=3, Lottie=4, Poke=5.
     // Animated ("超级") faces need AniSticke, otherwise QQ treats them as an
-    // ordinary face and silently remaps the id (SnowLuma documents 424 -> 168).
+    // ordinary face and silently remaps the id (另一参考实现 documents 424 -> 168).
     //
     // The EXTemotion protocol states this explicitly in `format`, so the encoding
     // follows the declaration rather than guessing from the sticker triple.
@@ -651,7 +651,7 @@ function prepareSend(element, index, context) {
     };
   } else if (kind === 'mface') {
     // 商城表情是独立的元素类型（11 / marketFaceElement），不是带贴纸三元组的 face——
-    // 之前按 face 发，QQ 直接回 1502（发送失败）。字段与 NapCat 的 mface 分支一致：
+    // 之前按 face 发，QQ 直接回 1502（发送失败）。字段与参考实现的 mface 分支一致：
     // emoji_package_id / emoji_id / key / summary（faceName）。
     //
     // `key` 是表情包下发的凭证，没有它的 emoji_id 只是一个数字，QQ 会拒绝；这里不编造，
@@ -734,7 +734,7 @@ function prepareSend(element, index, context) {
     // A reply carrying only `id` is the ordinary OneBot shape, and it must not fail the whole send.
     //
     // The client's own element takes `+(... ?? 0)` for both the sequence and the sender and never rejects a bare
-    // id (NapCat `PacketMsgReplyElement`); requiring them here turned "quote an old message" into a hard error
+    // id (the reference implementation `PacketMsgReplyElement`); requiring them here turned "quote an old message" into a hard error
     // once the reference was not in the local cache -- which is exactly what happens for a message received
     // before this process started, or one belonging to another account.
     result.replyElement = {

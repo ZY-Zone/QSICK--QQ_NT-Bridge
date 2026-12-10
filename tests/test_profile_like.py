@@ -1,9 +1,9 @@
 """资料点赞：528/39 的 ProfileLikeTip 解码与事件映射。
 
-为什么放在 OLPush 这条通道、而不是监听：NapCat 的 `parseLikeEvent` 就是从
+为什么放在 OLPush 这条通道、而不是监听：参考实现的 `parseLikeEvent` 就是从
 `SysMessage.body.msgContent` 解得，`ProfileLikeService` 的 listener 只有声明、全仓没有调用。
 
-字段号（NapCat `helper/adaptDecoder.ts`）：
+字段号（参考实现 `helper/adaptDecoder.ts`）：
 
     ProfileLikeTip    { 1 msgType, 2 subType, 203 content }
     ProfileLikeSubTip { 14 msg }
@@ -117,7 +117,7 @@ def test_a_like_becomes_a_profile_like_notice():
 
 
 def test_a_wrong_tip_type_is_not_reported_as_a_like():
-    """同一 subType 下别的"题型"不是点赞：NapCat 也是先判 (0, 203)。"""
+    """同一 subType 下别的"题型"不是点赞：参考实现也是先判 (0, 203)。"""
     assert _mapper().map_bytes(frame_bytes(body=like_tip(msg_type=1))) == []
     assert _mapper().map_bytes(frame_bytes(body=like_tip(sub_type=204))) == []
 

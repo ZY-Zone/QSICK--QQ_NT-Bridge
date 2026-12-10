@@ -1,4 +1,4 @@
-"""NapCat-compatible ``ArkShareGroup`` (deprecated group share query)."""
+"""the reference implementation-compatible ``ArkShareGroup`` (deprecated group share query)."""
 from __future__ import annotations
 
 from typing import Any

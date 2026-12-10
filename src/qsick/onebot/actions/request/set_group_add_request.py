@@ -87,7 +87,7 @@ async def _handle(ctx: Any, flag: str = "", sub_type: str = "", approve: Any = T
     # `type` doubles as the OneBot sub-type string and the kernel's numeric notify type. A numeric
     # value is passed through; a string is not, because it means add/invite rather than a notify type.
     if invite:
-        # NapCat synthesizes the qun.invite card as GroupNotify type=1 with
+        # The reference implementation synthesizes the qun.invite card as GroupNotify type=1 with
         # doubt=false; that is the shape operateSysNotify accepts.
         payload["type"] = 1
         payload["doubt"] = False

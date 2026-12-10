@@ -1,6 +1,6 @@
 """生成空间分享卡片（`get_qzone_share_ark`）。
 
-NapCat 4.18.42 没有这个动作，所以这里没有可对齐的形状；返回结构按 SnowLuma 的
+参考实现 4.18.42 没有这个动作，所以这里没有可对齐的形状；返回结构按另一参考实现的
 `get_qzone_share_ark` 定：`{ark, ark_json, info}`。
 
 卡片不是本地拼的——`trpc.qq.share.Service/CreateShare` 会把 Ark JSON 放在 `template_data`

@@ -1,4 +1,4 @@
-"""SnowLuma 形状的两个表情回应动作：只做字段名映射，不是新能力。
+"""另一参考实现形状的两个表情回应动作：只做字段名映射，不是新能力。
 
 底层能力载荷早就有（`message.emoji_like` → `setMsgEmojiLikes`、`message.reactions` →
 `getMsgEmojiLikesList`）。这两个动作以前各自声明了一个不存在的 op 名
@@ -84,7 +84,7 @@ def test_get_msg_emoji_likes_reads_the_real_op_and_names_the_tiny_id_honestly():
     assert params["message_id"] == "9001"
     assert result["likes"] == [{"user_id": "t_1", "tiny_id": "t_1", "nick_name": "甲",
                                 "head_url": "https://a"}]
-    # 两份是同一批行：SnowLuma 读 likes，本仓库其它地方读 users
+    # 两份是同一批行：另一参考实现读 likes，本仓库其它地方读 users
     assert result["users"] == result["likes"]
     assert result["is_last_page"] is True
 

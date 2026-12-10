@@ -1,8 +1,7 @@
 """群荣誉信息（Go-CQHTTP `get_group_honor_info`）。
 
 荣誉列表在 qun.qq.com 的 honorlist 页面里，没有内核接口；解析
-``window.__INITIAL_STATE__`` 的方式与 NapCat `WebApi.getGroupHonorInfo` 和
-SnowLuma `group-honor.ts` 一致。
+``window.__INITIAL_STATE__`` 的方式与参考实现 `WebApi.getGroupHonorInfo` 和另一参考实现 `group-honor.ts` 一致。
 """
 
 from __future__ import annotations

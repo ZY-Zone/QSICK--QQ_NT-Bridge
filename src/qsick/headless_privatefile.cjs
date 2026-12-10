@@ -3,7 +3,7 @@
 // ## 结论（2026-11-30）：正确的命令是 0xE37_**1200**，不是 0xE37_800
 //
 // 这个模块长时间只有一个探针，理由是"0xE37_800 的请求布局未知"。探针本身没错，错的是子命令：
-// NapCat 的私聊取地址走另一个子命令，布局在它的 proto 里是写全的。
+// 参考实现的私聊取地址走另一个子命令，布局在它的 proto 里是写全的。
 //
 //   请求  OidbSvcTrpcTcp.0xE37_1200（trpc 风格），信封 field12 = 0（isUid=false）
 //     主体 { 1: subCommand=1200, 2: 1, 14: body, 101: 3, 102: 103, 200: 1,
@@ -13,22 +13,22 @@
 //                      50 }
 //       result { 20: server, 40: port, 50: url, 60: additionalServer, 80: ssoPort, 90: ssoUrl }
 //
-// 依据：`napcat-core/packet/transformer/highway/DownloadPrivateFile.ts`（build）、
+// 依据：`参考实现`（build）、
 // `packet/transformer/proto/oidb/Oidb.0xE37_1200.ts`（字段号）、
 // `packet/context/operationContext.ts:272`（URL 拼法：
 // `http://${server}:${port}${url.slice(8)}&isthumb=0`）。`fileHash` 取元素的 `file10MMd5`
-// （`napcat-onebot/api/msg.ts:184`），不是 `fileMd5`/`md5HexStr`。
+// （`参考实现`），不是 `fileMd5`/`md5HexStr`。
 //
-// ## `receiverUid` 是自己，不是对方（实测，与 NapCat 的调用处不同）
+// ## `receiverUid` 是自己，不是对方（实测，与参考实现的调用处不同）
 //
-// NapCat 调用处传的是 `msg.peerUid`，但那三处命名都指向"自己"：proto 字段 `receiverUid`、
+// 参考实现调用处传的是 `msg.peerUid`，但那三处命名都指向"自己"：proto 字段 `receiverUid`、
 // build 参数 `selfUid`、operation 参数 `self_id`。实测（2026-11-30，QQ 9.9.33-52230）：
 //
 //   对方 uid  -> result=24 请求超时（5 s 以上仍不回），两条文件都一样
 //   自己 uid  -> 390–440 ms 回 state=ok，server/port/url 齐全
 //               拼出的地址 HTTP 200、1324800 字节，与元素的 file_size 完全一致
 //
-// 所以这里是"自己"。照 NapCat 的调用处改成对方会重新变成一个永远超时的问题。
+// 所以这里是"自己"。照参考实现的调用处改成对方会重新变成一个永远超时的问题。
 //
 // ## 0xE37_800 的历史记录（保留，它解释了为什么以前一直不通）
 //
@@ -53,10 +53,10 @@ const BUS_ID = 102;
 const CMD_NUMBER = 0xe37;
 //: 旧探针用的子命令；保留以便对照，不再是取地址的路径。
 const SUB_COMMAND = 800;
-//: 私聊文件下载地址真正的子命令（NapCat `DownloadPrivateFile`）。
+//: 私聊文件下载地址真正的子命令（参考实现 `DownloadPrivateFile`）。
 const DOWNLOAD_SUB_COMMAND = 1200;
 
-//: 请求主体末尾那 4 个字节。NapCat 原样带着它们（`field99999`），去掉服务端会拒包。
+//: 请求主体末尾那 4 个字节。参考实现原样带着它们（`field99999`），去掉服务端会拒包。
 const TRAILER = Buffer.from([0xc0, 0x85, 0x2c, 0x01]);
 
 // Minimal protobuf writer: only the two wire types this request needs.
@@ -213,7 +213,7 @@ function encodeDownloadRequest({ receiverUid, fileUuid, fileHash }) {
   const inner = new Writer()
     .bytes(10, String(receiverUid || ''))
     .bytes(20, String(fileUuid || ''))
-    .varint(30, 2)                       // type: 2 —— NapCat 固定传 2
+    .varint(30, 2)                       // type: 2 —— 参考实现固定传 2
     .bytes(60, String(fileHash || ''))   // fileHash = 元素的 file10MMd5
     .varint(601, 0);                     // t2: 0
   return new Writer()
@@ -274,10 +274,10 @@ const textOf = (value) => (Buffer.isBuffer(value) ? value.toString('utf8') : '')
 /**
  * 把 server/port/url 拼成可以下载的地址。
  *
- * NapCat 的写法是 `http://${server}:${port}${url.slice(8)}&isthumb=0`——硬砍 8 个字符，前提是
+ * 参考实现的写法是 `http://${server}:${port}${url.slice(8)}&isthumb=0`——硬砍 8 个字符，前提是
  * 服务端给的 `url` 以 scheme 开头（`https://` 正好 8 个字符）且剩下部分以 `/` 起头。这个前提
  * 没写在任何文档里，所以这里先看返回值是否本来就是完整地址：是就用它（只补 `&isthumb=0`），
- * 不是再按 NapCat 的写法拼。两条路都留痕（`via`），免得下次又靠猜。
+ * 不是再按参考实现的写法拼。两条路都留痕（`via`），免得下次又靠猜。
  */
 function buildPrivateFileUrl({ server, port, rawUrl }) {
   const raw = String(rawUrl || '');

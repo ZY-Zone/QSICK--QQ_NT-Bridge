@@ -1,6 +1,6 @@
 """删除自己空间里的一条评论（`delete_qzone_comment`）。
 
-NapCat 4.18.42 没有这个动作——它的 `delete_qzone_msg` 删的是**说说**，所以此前没有任何办法
+参考实现 4.18.42 没有这个动作——它的 `delete_qzone_msg` 删的是**说说**，所以此前没有任何办法
 删掉自己空间的一条评论，只能整条说说一起删。这里补上，走
 `InteractionWriter/DeleteComment`（0x9989）。
 

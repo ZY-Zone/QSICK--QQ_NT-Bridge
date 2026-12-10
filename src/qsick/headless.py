@@ -43,7 +43,7 @@ def _ignore_sigpipe() -> None:
 def _linux_packet_rva(app_dir: Path, version: str) -> str:
     """Return the observer RVA for one prepared Linux client.
 
-    NapCat's packet table stores these values doubled; MoeHoo halves them
+    the reference implementation's packet table stores these values doubled; MoeHoo halves them
     before resolving them against wrapper.node, and our observer does the same
     in reverse here so the native side receives the real RVA.
     """
@@ -2560,7 +2560,7 @@ class HeadlessManager:
 
         ## 为什么不改 ``main``（实测结论）
 
-        曾经按 NapCat 的思路把 ``resources/app/package.json`` 的 ``main`` 换成自己的
+        曾经按参考实现的思路把 ``resources/app/package.json`` 的 ``main`` 换成自己的
         loader。实测在这个版本上必然失败，且失败得很彻底：
 
         ===================  ===============  =============
@@ -2576,14 +2576,14 @@ class HeadlessManager:
         ``major.node``），不是解析后比对字段。改一个字节就等于改文件，没有"保留
         原意"的余地。所以这条路上不存在"小心地改"的写法。
 
-        ## 那 NapCat 靠什么
+        ## 那参考实现靠什么
 
-        它**不动磁盘上的文件**：改过的 ``package.json`` 放在 NapCat 自己的目录
-        （``qqnt.json``），再由 ``NapCatWinBootHook.dll`` 在进程内拦截文件读取，
+        它**不动磁盘上的文件**：改过的 ``package.json`` 放在参考实现自己的目录
+        （``qqnt.json``），再由 ``客户端钩子 DLL`` 在进程内拦截文件读取，
         让 QQ 读到那份副本。磁盘上那份签名依旧有效，校验自然通过。
 
         这个做法需要我们自己写一个 hook ``CreateFileW`` / ``GetFileInformationByHandleEx``
-        的 DLL。我拿 NapCat 的原版二进制在本客户端上试过（``NapCatWinBootMain.exe``
+        的 DLL。我拿参考实现的原版二进制在本客户端上试过（``客户端启动器``
         + 它的 hook DLL + 我们的 loader），进程起来后立刻退出、loader 没被执行——
         说明那套 hook 与本版本客户端不匹配，直接照搬并不成立。
 
@@ -2614,7 +2614,7 @@ class HeadlessManager:
                 "  删掉重建即可（会重新铺模板）。")
 
         # pipe 实例有两种历史形态：
-        #   * 早期改 package.json 的 main（NapCat 式），已废弃——它靠改客户端文件
+        #   * 早期改 package.json 的 main（参考实现式），已废弃——它靠改客户端文件
         #     实现，而要求明确禁止改动客户端任何文件；
         #   * 现在：启动原版 QQ.exe，在它跑起来之前注入 build/qsick_pipe.dll。
         # 老实例可能还带着 loader，先撤掉（幂等，且不碰没改过的实例）。

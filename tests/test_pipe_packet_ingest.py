@@ -61,6 +61,19 @@ def _packet(data: bytes | None = None, *, uin: str = "111", **overrides) -> dict
     }
 
 
+def _self_sent_frame(uin: str = "111", peer: str = "222") -> bytes:
+    """本号发出的系统推送（166/11 图片/文件）：字段 1/2 是本号，5/6 是对方。"""
+    response = (
+        _field(1, int(uin))
+        + _field(2, f"u_self_{uin}".encode())
+        + _field(5, int(peer))
+        + _field(6, f"u_peer_{peer}".encode())
+    )
+    content = _field(1, 166) + _field(3, 11)
+    body = _field(1, response) + _field(2, content) + _field(3, _field(10, b"image"))
+    return _field(1, body)
+
+
 def _append(runtime, *items: dict, session: str = "session-a", stream: str = "packet-events.jsonl") -> Path:
     root = Path(runtime_module._pipe_event_root(runtime.config))
     path = root / "Pipe" / "dll" / session / stream
@@ -186,6 +199,43 @@ async def test_missing_response_recipient_and_uppercase_hex_are_accepted(runtime
     _append(runtime, item)
     assert await wait_for(lambda: feed.await_count == 1)
     feed.assert_awaited_once_with(frame, instance="111", account="111")
+
+
+async def test_self_sent_system_packet_is_accepted_without_noise(runtime, monkeypatch):
+    """本号发出的 166/11 图片系统帧：字段 5 是对方，不能按“串号”丢掉并刷 WARN。"""
+    publish = AsyncMock()
+    warnings = []
+    monkeypatch.setattr(runtime, "_publish", publish)
+    logger = Mock(wraps=runtime_module.log)
+    logger.warn.side_effect = lambda message, **fields: warnings.append((message, fields))
+    monkeypatch.setattr(runtime_module, "log", logger)
+
+    frame = _self_sent_frame()
+    _append(runtime, _packet(frame))
+
+    # feed_packet warms both sides of the identity table; the peer mapping proves it ran.
+    assert await wait_for(lambda: runtime._resolve_uid("u_peer_222") == "222")
+    assert runtime._resolve_uid("u_self_111") == "111"
+    assert warnings == []
+    assert publish.await_count == 0  # 166 has no OneBot mapping; accepting it publishes nothing.
+
+
+async def test_packet_from_another_account_is_still_rejected(runtime, monkeypatch):
+    feed = AsyncMock(return_value=0)
+    warnings = []
+    monkeypatch.setattr(runtime, "feed_packet", feed)
+    logger = Mock(wraps=runtime_module.log)
+    logger.warn.side_effect = lambda message, **fields: warnings.append((message, fields))
+    monkeypatch.setattr(runtime_module, "log", logger)
+
+    # 本号 111，但帧的来源和接收方都是别号：两侧都不匹配，仍必须拒绝。
+    _append(runtime, _packet(_self_sent_frame("222", "333")), _packet())
+
+    assert await wait_for(lambda: feed.await_count == 1)
+    feed.assert_awaited_once_with(_join_frame("111"), instance="111", account="111")
+    assert len(warnings) == 1
+    assert warnings[0][0] == "pipe packet rejected"
+    assert "toUin does not match uin" in warnings[0][1]["error"]
 
 
 async def test_one_mib_is_delivered_intact_and_larger_frames_warn_and_are_refused(runtime, monkeypatch):

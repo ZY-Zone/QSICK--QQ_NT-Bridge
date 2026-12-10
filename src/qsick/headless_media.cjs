@@ -5,8 +5,8 @@
  * QQ does not expose a separate upload RPC for chat media: the native layer
  * uploads when `sendMsg` runs. All we must do is hand QQ a well-formed element
  * whose sourcePath points at a readable local file inside its rich-media tree.
- * Contract reference: napcat-onebot/api/file.ts createValidSendPicElement /
- * createValidSendFileElement, and napcat-core/apis/file.ts uploadFile.
+ * Contract reference: the reference implementation createValidSendPicElement /
+ * createValidSendFileElement, and the reference implementation uploadFile.
  *
  * This module performs real file I/O and native calls; callers must not pass
  * paths they cannot read.
@@ -26,7 +26,7 @@ const DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
 const HEAD_BYTES = 512 * 1024;
 
 //: 语音转码用的 ffmpeg。默认取 PATH 上的 ffmpeg；`QSICK_FFMPEG` 可以指向自带 ntsilk 的构建
-//: （NapCat 发行版里就带一份，路径直接指过去即可）。
+//: （参考实现发行版里就带一份，路径直接指过去即可）。
 const FFMPEG = process.env.QSICK_FFMPEG || 'ffmpeg';
 const FFPROBE = process.env.QSICK_FFPROBE || 'ffprobe';
 //: 抽帧失败时的封面兜底：1x1 透明 PNG。没有封面 QQ 会拒发整条视频，宁可给张空白图。
@@ -144,7 +144,7 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
       fail('INVALID_PARAMS', 'media element requires path, file_id, file or base64', { index });
     }
     // An inline `base64://` payload arrives in `file`, not in `base64` -- that is the form OneBot clients
-    // send (Yunzai's image segments, for one) and NapCat accepts it. It is data, not a path, so it has to be
+    // send (Yunzai's image segments, for one) and the reference implementation accepts it. It is data, not a path, so it has to be
     // decoded before anything stats it. Previously this fell through and produced
     // "Media file is not readable: <cwd>\base64:\9j\4AAQSkZJRg..." -- the decoder was never reached because
     // the string was non-empty and looked like a relative path.
@@ -272,10 +272,10 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
    * 发送时由 QQ 自己上传。区别在于**格式必须是 silk**，所以要先把输入转一遍：
    *
    *   1. 已经是 silk（`#!SILK_V3`）→ 原样使用（MaiBot 的 TTS 就属于这种，零转码）；
-   *   2. ffmpeg 带 `ntsilk_s16le` 编码器 → 直接转（NapCat 用的就是这条路，得是它那版 ffmpeg）；
+   *   2. ffmpeg 带 `ntsilk_s16le` 编码器 → 直接转（参考实现用的就是这条路，得是它那版 ffmpeg）；
    *   3. 都不满足 → 明确报错，而不是发出一条客户端放不出来的语音。
    *
-   * 转码参数与 NapCat 的 `convertToNTSilkTct` 对齐：单声道、24kHz。
+   * 转码参数与参考实现的 `convertToNTSilkTct` 对齐：单声道、24kHz。
    */
   async function toSilk(source) {
     const head = await readHead(source);
@@ -325,7 +325,7 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
         voiceType: 1,
         voiceChangeType: 0,
         canConvert2Text: true,
-        // 波形只是客户端画进度用，NapCat 也写死一组固定值。
+        // 波形只是客户端画进度用，参考实现也写死一组固定值。
         waveAmplitudes: [0, 18, 9, 23, 16, 17, 16, 15, 44, 17, 24, 20, 14, 15, 17],
         fileSubId: '',
         playState: 1,
@@ -342,7 +342,7 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
    * 额外两件事：
    *   - 元数据（时长/宽高）用 ffprobe 读；读不到就填 0，客户端仍能播放；
    *   - 必须带一张封面：QQ 侧的 `thumbPath` 是 `Ori` 目录旁边的 `Thumb` 目录，
-   *     NapCat 也是用 `path.replace('\Ori\', '\Thumb\')` 得到的。抽帧失败时写一张
+   *     参考实现也是用 `path.replace('\Ori\', '\Thumb\')` 得到的。抽帧失败时写一张
    *     透明 1x1 PNG 兜底，避免因为封面问题整条视频发不出去。
    */
   async function prepareVideo(data, context = {}, index = 0) {
@@ -377,7 +377,7 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
         videoMd5: md5,
         thumbMd5: await md5Of(thumbPath),
         fileTime: Math.max(0, Math.round(info.duration)),
-        // 2 = mp4，NapCat 的 NTVideoType.VIDEO_FORMAT_MP4。发送端只认这一种容器。
+        // 2 = mp4，参考实现的 NTVideoType.VIDEO_FORMAT_MP4。发送端只认这一种容器。
         fileFormat: 2,
         fileSize: String(size),
         fileWidth: info.width,
@@ -413,7 +413,7 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
    * 音乐卡片（music 段）。
    *
    * 这里没有"自己拼 JSON"这条路：QQ 要求卡片带签名，签名算法由第三方服务提供，
-   * NapCat 也是把数据 POST 给签名服务再拿回 ark 串（它内置了两个第三方地址）。
+   * 参考实现也是把数据 POST 给签名服务再拿回 ark 串（它内置了两个第三方地址）。
    * 我们不内置任何第三方端点——那等于把用户的消息内容发给一个陌生服务器，
    * 所以改成读 `QSICK_MUSIC_SIGN_URL`，没配置就明确报不支持。
    */
@@ -452,7 +452,7 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
    * 要么不发。两个 native 方法分别对应好友与群：
    *   User.getBuddyRecommendContactArkJson(uid, '') -> { arkMsg }
    *   Group.getGroupRecommendContactArkJson(groupId) -> { arkJson }
-   * 拿到的串直接当成 ark 元素（elementType 10）发出去，和 NapCat 的做法一致。
+   * 拿到的串直接当成 ark 元素（elementType 10）发出去，和参考实现的做法一致。
    */
   async function prepareContact(data) {
     // `from_onebot` 把段的 `type` 改名成了 `contact_type`（type 已经被段类型占了），两个都认。
@@ -500,7 +500,7 @@ function createMediaPreparer({ getSession, maxBytes = DEFAULT_MAX_BYTES } = {}) 
    * Download a received picture/file into QQ's own media tree so the WebUI can
    * serve it from disk. QQ does not cache received media in headless mode, so
    * without this every image element is only a file id and a dead URL.
-   * Contract: napcat-core/apis/file.ts downloadMedia -> downloadRichMedia +
+   * Contract: the reference implementation downloadMedia -> downloadRichMedia +
    * onRichMediaDownloadComplete correlated on msgId + elementId.
    */
   async function downloadReceived(native, element) {

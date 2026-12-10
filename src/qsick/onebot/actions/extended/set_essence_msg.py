@@ -1,6 +1,6 @@
 """OneBot adapter for `set_essence_msg`.
 
-NapCat 的 `set_essence_msg` 只有 `message_id` 一个参数，内核要三个（群号、序号、随机数）。
+参考实现的 `set_essence_msg` 只有 `message_id` 一个参数，内核要三个（群号、序号、随机数）。
 缺的部分由 `. _essence_params` 从消息缓存补齐；补不出来就明确失败，不猜。
 """
 

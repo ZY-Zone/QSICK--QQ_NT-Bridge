@@ -1,7 +1,7 @@
 """Bounded duplicate suppression for inbound events.
 
 QQ re-delivers messages after reconnects and may echo a message once as a receive
-event and once as a sent event. NapCat guards its recall reports with a bounded
+event and once as a sent event. the reference implementation guards its recall reports with a bounded
 "already reported" cache; this is the same idea for the whole event stream.
 """
 

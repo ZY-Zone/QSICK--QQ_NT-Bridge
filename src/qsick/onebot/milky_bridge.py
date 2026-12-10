@@ -24,7 +24,7 @@ _sent_seqs: "OrderedDict[tuple[str, str, str, int], int]" = OrderedDict()
 
 #: `message_id -> (account, chat, peer, seq)`，方向与上面相反。
 #:
-#: NapCat 维护一张双向索引（`message-unique`），所以它的 `set_essence_msg` 只收一个
+#: 参考实现维护一张双向索引（`message-unique`），所以它的 `set_essence_msg` 只收一个
 #: `message_id` 就能反查出会话。这里缺的正是这个反向：内核对精华操作的入参里没有 msgId，只有
 #: `{groupCode, msgSeq, msgRandom}`，而 `getMsgsIncludeSelf` 又要先知道群号才能查——对本进程
 #: 自己发出的消息（不进消息缓存），这张表是唯一能补上群号的地方。

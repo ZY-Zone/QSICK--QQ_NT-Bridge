@@ -1,7 +1,7 @@
 """OLPush 包推送：解码与事件映射。
 
 这一层此前完全不存在，所以测试同时承担两个作用：证明解码正确，以及**记录依据**——每个字段号
-都来自两份独立实现的交叉验证（NapCat 的 `packet/transformer/proto/message/*.ts` 与 Lagrange 的
+都来自两份独立实现的交叉验证（参考实现的 `packet/transformer/proto/message/*.ts` 与 Lagrange 的
 `Internal/Packets/Notify/*.cs`），以及 2026-11-24 在 9.9.33-52230 上的一次实抓（39 帧）。
 测试里的合成帧按这些字段号编出来，所以一条断言失败通常意味着"字段号被改错了"，而那正是最难
 靠肉眼发现的一类错误。
@@ -235,7 +235,7 @@ class TestCapturedShapes:
         assert events[0]["operator_id"] == 200
 
     def test_disband_matches_the_graytip_channel(self):
-        """129 来自参考实现（NapCat / SnowLuma），应是**非群主成员**收到的解散值；群主自己
+        """129 来自参考实现（两类参考实现），应是**非群主成员**收到的解散值；群主自己
         解散时实抓到的值是 1（见上一个用例）。两者都发 `group_decrease` + `sub_type=disband`，
         与灰条通道一致。"""
         change = _field(1, 7) + _field(3, b"u_me") + _field(4, 129) + _field(5, _field(1, _field(1, b"u_admin")))

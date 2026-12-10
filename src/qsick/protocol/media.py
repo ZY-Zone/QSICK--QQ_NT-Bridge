@@ -21,7 +21,7 @@ from .rkey import RKeyManager
 log = get_logger("Protocol.Media")
 
 IMAGE_HOST = "https://gchat.qpic.cn"
-#: 事件路径上取文件地址的预算（秒）。与 NapCat 的 `getFileUrl(..., 1500)` 同量级：
+#: 事件路径上取文件地址的预算（秒）。与参考实现的 `getFileUrl(..., 1500)` 同量级：
 #: 这是一条消息的派发路径，不能为了一张文件的链接把后面所有消息堵住。
 FILE_URL_EVENT_BUDGET = 1.5
 
@@ -123,7 +123,7 @@ class MediaResolver:
                 # `&spec=0` 不是可选项。实测同一枚 NTV2 fileid、同一枚新取的 group rkey：
                 #   不带 spec  -> HTTP 400
                 #   带  spec=0 -> HTTP 200，字节数与元素 file_size 完全一致
-                # NapCat 拼的也是这个形状（`apis/file.ts:getImageUrlFromParsedUrl`）。
+                # 参考实现拼的也是这个形状（`apis/file.ts:getImageUrlFromParsedUrl`）。
                 # 少了它，所有重铸出来的图片地址都会 400——看起来像"图片过期"，
                 # 其实是地址不完整。
                 return f"{IMAGE_HOST}/download?appid={appid}&fileid={file_id}&rkey={rkey}&spec=0"
@@ -165,12 +165,12 @@ class MediaResolver:
                         account: str = "") -> str | None:
         """文件的下载地址。
 
-        NapCat 在事件路径上就地取它（`api/msg.ts:fileElement` → `FileApi.getFileUrl` →
+        参考实现在事件路径上就地取它（`api/msg.ts:fileElement` → `FileApi.getFileUrl` →
         OIDB 的 `GetGroupFileUrl` / `GetPrivateFileUrl`），失败就少一个 `url` 字段。照做，
-        因为下游确实是拿事件里的 `url` 渲染链接的（snowluma-adapter 的
+        因为下游确实是拿事件里的 `url` 渲染链接的（下游适配器 的
         `_build_file_text_segment` 只拼文本，从不下载字节；没有 url 就没有"链接:"那一段）。
 
-        **群走 OIDB 0x6D6_2，私聊走 OIDB 0xE37_1200**。两条都在事件路径上就地取，与 NapCat
+        **群走 OIDB 0x6D6_2，私聊走 OIDB 0xE37_1200**。两条都在事件路径上就地取，与参考实现
         `api/msg.ts:fileElement` 一致（它在事件里 await `FileApi.getFileUrl`，取不到就少一个
         url 字段）。私聊那条要的是元素的 `file10MMd5` 作为 `fileHash`——不是 `fileMd5`。
 
@@ -197,7 +197,7 @@ class MediaResolver:
                 params["file_name"] = file_name
         elif scope == "private":
             op = "private.file.download_url"
-            # `fileHash` 要的是 `file10MMd5`，不是 `fileMd5`/`md5HexStr`。NapCat 传给
+            # `fileHash` 要的是 `file10MMd5`，不是 `fileMd5`/`md5HexStr`。参考实现传给
             # `GetPrivateFileUrl` 的就是元素上的 `file10MMd5`（`api/msg.ts:184`），少了它服务端
             # 无法完成请求。元素没带时才退回 `md5`，聊胜于无。
             file_hash = str(element.data.get("file_10m_md5")
@@ -211,7 +211,7 @@ class MediaResolver:
             params["account"] = str(account).strip()
         try:
             # 事件路径只给这么点预算：这是一条消息的派发路径，卡住的查询会把后面所有消息一起
-            # 堵住。NapCat 对同一个调用给的也是 1500 ms（`getFileUrl(..., 1500)`），取不到就
+            # 堵住。参考实现对同一个调用给的也是 1500 ms（`getFileUrl(..., 1500)`），取不到就
             # 少一个 url 字段——与它一致。真正想等的时候走动作 `get_private_file_url`，那条
             # 路径的预算由动作自己决定。
             result = await asyncio.wait_for(self._transport.send(op, params),

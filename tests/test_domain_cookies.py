@@ -1,4 +1,4 @@
-"""按域取 cookie（`get_cookies` / `get_credentials`）的 NapCat 兼容性。
+"""按域取 cookie（`get_cookies` / `get_credentials`）的参考实现兼容性。
 
 核心点不是 cookie 值，而是 **domain 真的生效**：此前这两个动作把参数丢进 `**_`，请求
 `user.qzone.qq.com` 和 `qun.qq.com` 拿到的是同一份东西。这里用假的跳转函数把 domain 钉住，

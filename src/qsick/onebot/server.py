@@ -470,8 +470,8 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
             ws_log.info("onebot websocket disconnected", clients=len(hub._websockets))
 
     # Keep the configured path and also accept the two conventional OneBot
-    # paths. Consumers such as SnowLuma's adapter connect to the bare origin
-    # (``ws://host:port``), while NapCat deployments commonly mount ``/ws``.
+    # paths. Consumers such as the other reference implementation's adapter connect to the bare origin
+    # (``ws://host:port``), while the reference implementation deployments commonly mount ``/ws``.
     if config.enable_ws and ws_protocol != "milky":
         configured_ws = route_path(config.ws_path)
         for alias in ("/", "/ws"):
@@ -555,7 +555,7 @@ def create_app(runtime: "Runtime", listener: Any = None) -> FastAPI:
                     if not isinstance(body, dict):
                         return JSONResponse(models.fail("body must be an object"), status_code=400)
 
-                # query 覆盖 body，与 NapCat 的 `{...req.body, ...req.query}` 一致：同一个键两处都出现时，
+                # query 覆盖 body，与参考实现的 `{...req.body, ...req.query}` 一致：同一个键两处都出现时，
                 # 调用方通常是为了在不改 body 的情况下临时改写某个参数。`echo` 单独取，query 优先。
                 query_echo = request.query_params.get("echo")
                 query = {key: value for key, value in request.query_params.items()

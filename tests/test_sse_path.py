@@ -1,7 +1,7 @@
 """SSE belongs on the HTTP path, and the checkbox has to mean something.
 
 OneBot v11 puts the action endpoint and the event stream on one URL, separated by method: POST runs
-an action, GET streams events. go-cqhttp and NapCat both do this. This project instead invented
+an action, GET streams events. go-cqhttp and the reference implementation both do this. This project instead invented
 `{path}/sse`, and on top of that the "提供 SSE 事件流" checkbox was stored and then never read --
 `enable_sse = bool(http)` -- so SSE was on for every http profile no matter what the box said.
 

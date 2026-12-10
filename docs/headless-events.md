@@ -133,7 +133,11 @@ QQ 接收回调 → 只选完整 MsgPush → 有界内存队列
 - 原生线程只复制，不调用 N-API、不等待 Python；文件写入交给独立工作线程。
 - 包事件使用独立文件，避免与 JS 消息监听器的 `events.jsonl` 并发写入交错。
 - 包携带 `uin`、`sessionid`、`cmd`、`seq`、`body_hex`、`byte_length`、`truncated:false`。
-  Python 校验接收账号与帧头 `toUin`（若存在）一致，然后才允许身份学习和事件分发。
+  Python 校验包账号与帧头身份一致：收件帧看 `toUin`（若存在），本号自发帧看 `fromUin`/`fromUid`
+  （此时 `toUin` 是对方），两者都不匹配才拒绝；通过后才允许身份学习和事件分发。
+- 本号自发帧（如 166/11 图片/文件系统消息）的 `toUin` 是对方而非本号；
+  `_feed_pipe_packet` 在 `fromUin`/`fromUid` 匹配本号时按自发帧放行，避免这类正常帧被误报为
+  `pipe packet rejected`。
 - 最大完整包为 1 MiB；超限、队列溢出或读取失败丢弃整包并记录诊断，绝不以截断数据冒充完整帧。
 - 仅对核对过的 Windows x64 QQ 构建启用；文件哈希或函数签名不匹配则拒绝装钩。
   `QSICK_PACKET_HOOK=0` 可在启动 session 前关闭该观察器；已运行的 session 需重启才能换 DLL。

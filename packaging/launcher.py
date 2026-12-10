@@ -94,7 +94,7 @@ def qsick_is_running(host: str, port: int) -> bool:
     """Whether a QSICK WebUI already answers on this port.
 
     `start.bat` used the same probe: a plain TCP connect is not enough, because the port may belong
-    to something else (the script's message names SnowLuma), so the reply has to say QSICK.
+    to something else (the script's message names the other reference implementation), so the reply has to say QSICK.
     """
     import urllib.error
     import urllib.request

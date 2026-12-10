@@ -6,12 +6,12 @@
   （自造的 ``QQNT.dll`` 垫片补上它需要的 napi/uv 符号），只做协议收发。适合批量
   挂号，但 QQ 的某些能力在没有 Electron 主进程时拿不到。
 * **pipe** —— 启动真的 ``QQ.exe``，但把它的 ``resources/app/package.json`` 的
-  ``main`` 换成我们的 loader（参照 NapCat 的做法）。于是进程仍在 Electron 里、
+  ``main`` 换成我们的 loader（参照参考实现的做法）。于是进程仍在 Electron 里、
   原生环境是原版那份，却不会创建窗口——因为原版入口（建窗口的那个）没有被执行。
   代价是每个实例要一份完整客户端（约 1.1 GB）。
 
-  QSICK 与 NapCat 的一处差别：NapCat 用共享的客户端目录，只能靠
-  ``NapCatWinBootHook.dll`` 在运行期篡改；pipe 实例有自己独立的副本，所以
+  QSICK 与参考实现的一处差别：参考实现用共享的客户端目录，只能靠
+  ``客户端钩子 DLL`` 在运行期篡改；pipe 实例有自己独立的副本，所以
   **创建时直接改** ``package.json`` 就够了，不需要 hook DLL。
 
 ## 为什么需要"模板"
@@ -279,7 +279,7 @@ def remove_loader(destination: Path, app: Path) -> bool:
 
     ## 为什么是"撤"而不是"装"
 
-    曾经按 NapCat 的思路把 ``resources/app/package.json`` 的 ``main`` 换成自己的
+    曾经按参考实现的思路把 ``resources/app/package.json`` 的 ``main`` 换成自己的
     loader。在本版本客户端上实测，这条路走不通，而且没有任何"温柔一点"的余地：
 
     ================  ===================  ==========
@@ -293,8 +293,8 @@ def remove_loader(destination: Path, app: Path) -> bool:
     只改缩进也失败，说明 QQ 对 ``package.json`` 做的是**内容哈希**，不是解析后
     比对字段。改一个字节就等于改文件。
 
-    NapCat 能绕开是因为它**不动磁盘上的文件**：改好的副本放自己目录，靠
-    ``NapCatWinBootHook.dll`` 在进程内拦截文件读取把路径重定向过去。我拿它的
+    参考实现能绕开是因为它**不动磁盘上的文件**：改好的副本放自己目录，靠
+    ``客户端钩子 DLL`` 在进程内拦截文件读取把路径重定向过去。我拿它的
     原版二进制在本客户端上试过，hook 不匹配、进程直接退出，照搬不成立。
 
     所以这里只负责把历史实例改回原样，让校验重新通过。

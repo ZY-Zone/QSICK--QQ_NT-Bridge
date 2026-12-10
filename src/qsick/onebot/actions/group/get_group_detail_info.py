@@ -1,6 +1,6 @@
-"""获取群详细信息（NapCat 兼容动作）。
+"""获取群详细信息（参考实现兼容动作）。
 
-OneBot 的 ``get_group_info`` 只要求基础字段；NapCat/SnowLuma 的
+OneBot 的 ``get_group_info`` 只要求基础字段；两类参考实现的
 ``get_group_detail_info`` 还会返回备注、群介绍、群主等字段。QSICK 的
 ``group.info`` 载荷已经做过这些字段的归一化，因此这里直接复用同一份
 数据，不再复制一套原生实现。

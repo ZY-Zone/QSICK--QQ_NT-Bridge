@@ -9,7 +9,7 @@ whether the call succeeded. A success would prove the op tolerated whatever it w
 proving is that it was given the canonical names in the first place.
 
 `move_group_file` is the case worth exercising because it is the one action the reference document says
-is incompatible in both directions -- NapCat and SnowLuma each require a field name the other rejects.
+is incompatible in both directions -- the two reference implementations each require a field name the other rejects.
 """
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def test_move_prefers_napcat_when_both_supplied() -> None:
     assert received["folder_id"] == "/napcat"
     assert received["target_folder_id"] == "/napcat_to"
     # The losing spellings must be gone, not merely shadowed: an op that reads the old name directly
-    # would otherwise see the SnowLuma value.
+    # would otherwise see the the other reference implementation value.
     assert "parent_directory" not in received
     assert "target_directory" not in received
 

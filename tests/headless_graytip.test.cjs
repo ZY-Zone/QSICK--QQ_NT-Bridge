@@ -3,7 +3,7 @@
 // 未知灰条的上报（notice/notify + sub_type=gray_tip）。
 //
 // 为什么需要它：已知灰条类型都在 headless_notices 里翻译成具体事件，剩下的要么被丢掉，要么
-// 变成噪声。而"某个普通用户发了一条系统提示"恰恰值得下游看见——那是伪造灰条。NapCat 的
+// 变成噪声。而"某个普通用户发了一条系统提示"恰恰值得下游看见——那是伪造灰条。参考实现的
 // OB11GroupGrayTipEvent 就是为这个目的存在的（其注释写明"便于下游检测和处理伪造灰条攻击"），
 // 字段形状也照它来：group_id / user_id（真实发送者）/ message_id / busi_id / content / raw_info。
 //

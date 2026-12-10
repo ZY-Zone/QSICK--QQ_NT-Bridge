@@ -1,6 +1,6 @@
 """待处理的好友申请（`get_friend_requests`）。
 
-这不是 OneBot v11 公开 API，NapCat 也没有；Milky 的 `get_friend_requests` 与 SnowLuma 的调用方
+这不是 OneBot v11 公开 API，参考实现也没有；Milky 的 `get_friend_requests` 与另一参考实现的调用方
 都需要它，而 OneBot 侧只能靠 `request/friend` 事件拿 `flag`——那条 OLPush 帧不带 `reqTime`，
 所以同意申请时需要一份能查到 `reqTime` 的列表。
 

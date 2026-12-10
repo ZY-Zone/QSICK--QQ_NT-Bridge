@@ -267,7 +267,7 @@ async def ensure_send_receipt(
 ) -> dict[str, Any]:
     """Fill a missing ``message_seq`` from the just-sent message if possible.
 
-    SnowLuma's adapter confirms a group send by calling ``get_msg`` and
+    the other reference implementation's adapter confirms a group send by calling ``get_msg`` and
     requiring a positive ``message_seq``. The native receipt normally carries
     it; an older payload can return only ``message_id``. Resolve that one gap
     here instead of returning a value the consumer has to treat as unknown.

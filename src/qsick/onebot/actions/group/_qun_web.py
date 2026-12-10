@@ -1,6 +1,6 @@
 """qun.qq.com 的只读 Web 接口。
 
-群公告、群荣誉和群精华在 QQNT 里没有可用的内核读取方法；NapCat 和 SnowLuma 都走
+群公告、群荣誉和群精华在 QQNT 里没有可用的内核读取方法；两类参考实现都走
 qun.qq.com 的登录态 HTTP 接口。这里复用 QSICK 已有的 cookie 链：
 
     qzone.credentials -> clientKey/keyIndex -> ptlogin2 -> qun.qq.com cookie
@@ -46,7 +46,7 @@ _HONOR_TYPES = {
 
 
 def _bkn(key: str) -> int:
-    """qun.qq.com 的 bkn：hash33(skey)，与 NapCat/SnowLuma 一致。"""
+    """qun.qq.com 的 bkn：hash33(skey)，与 两类参考实现一致。"""
     value = 5381
     for char in str(key or ""):
         value += (value << 5) + ord(char)
@@ -319,7 +319,7 @@ def _honor_state(html: str, type_number: int) -> list[dict[str, Any]]:
 
 
 async def get_group_honor_info(ctx: Any, group_id: int, type: str = "all") -> dict[str, Any]:
-    """群荣誉信息；返回 Go-CQHTTP/NapCat 的字段形状。"""
+    """群荣誉信息；返回 Go-CQHTTP/参考实现的字段形状。"""
     requested = str(type or "all").strip().lower()
     if requested != "all" and requested not in _HONOR_TYPES:
         allowed = ", ".join(["all", *_HONOR_TYPES])

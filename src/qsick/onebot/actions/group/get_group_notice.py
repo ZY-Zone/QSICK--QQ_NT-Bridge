@@ -1,7 +1,7 @@
 """群公告列表（Go-CQHTTP `_get_group_notice`）。
 
 QQNT 没有群公告列表的内核读取方法；这里复用 qun.qq.com 的登录态 Web 接口，
-与 NapCat 的 `WebApi.getGroupNotice` / SnowLuma 的 `getGroupNoticeWebAPI` 对齐。
+与参考实现的 `WebApi.getGroupNotice` / 另一参考实现的 `getGroupNoticeWebAPI` 对齐。
 """
 
 from __future__ import annotations

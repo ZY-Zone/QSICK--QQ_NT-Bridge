@@ -243,7 +243,7 @@ test('media fallback identifiers remain strings and non-text-only messages survi
 });
 
 test('a private file keeps its 10MB md5, which is not fileMd5', () => {
-  // 私聊取下载地址要的就是这个字段：NapCat `getFileUrl(chatType, peerUid, fileUuid,
+  // 私聊取下载地址要的就是这个字段：参考实现 `getFileUrl(chatType, peerUid, fileUuid,
   // element.file10MMd5)` → OIDB 0xE37_1200 的 body.fileHash。以前只认 md5HexStr/videoMd5/
   // fileMd5，于是每个收到的私聊文件都不带 hash，取地址无从谈起。
   const value = normalizeElement({
@@ -438,7 +438,7 @@ test('conversion does not mutate raw or outgoing elements and retains ordering',
 test('faces stay faceElement, with AniSticke for animated ones', async () => {
   // This goes through QQNT's native sendMsg, whose element table has no
   // commonElem entry. An earlier attempt used the commonElem form from
-  // NapCat's proto transport and QQ rejected every face with result 5.
+  // The reference implementation's proto transport and QQ rejected every face with result 5.
   const [classic] = await buildSendElements([outgoing('face', { id: '14', text: '微笑' })]);
   assert.equal(classic.elementType, 6);
   assert.equal(classic.faceElement.faceIndex, 14);
@@ -449,7 +449,7 @@ test('faces stay faceElement, with AniSticke for animated ones', async () => {
   assert.equal(modern.faceElement.faceIndex, 478);
   assert.equal(modern.faceElement.faceType, 1);
 
-  // NapCat's FaceType: OldFace=1, Normal=2, AniSticke=3. Animated faces must
+  // The reference implementation's FaceType: OldFace=1, Normal=2, AniSticke=3. Animated faces must
   // carry AniSticke plus the pack/sticker triple, or QQ remaps the id.
   const [animated] = await buildSendElements([outgoing('face', {
     id: '424', text: '续标识', sticker_type: 1, sticker_id: '52', pack_id: '1',

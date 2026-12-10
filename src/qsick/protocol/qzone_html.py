@@ -4,7 +4,7 @@
 `.f-single-content`, and the same fragment also contains the comment list, which is *not* part of the
 post. So a caller cannot just strip tags -- it has to know which subtrees to skip.
 
-The selector rules mirror what SnowLuma does with `htmlparser2`, which is itself the shape Qzone's own
+The selector rules mirror what 另一参考实现 does with `htmlparser2`, which is itself the shape Qzone's own
 pages rely on: skip `.mod-comments`, `.comments-list`, `.f-item-passive`, `.f-ct-video`, and any node
 carrying `data-cmd="qz_toggle"` (the "展开全文" button) or `load_img` (its placeholder).
 
@@ -147,7 +147,7 @@ def parse_feed_html(html: str) -> dict[str, Any]:
     """`{tid, content, images, content_complete}` for one feed fragment.
 
     `content_complete` is False when the fragment carries the "展开全文" control, i.e. the visible
-    text is a truncation -- the same signal SnowLuma exposes, and the reason a caller may want to
+    text is a truncation -- the same signal 另一参考实现 exposes, and the reason a caller may want to
     re-read the feed in detail before trusting the body.
     """
     tree = _Tree()

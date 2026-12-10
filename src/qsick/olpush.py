@@ -10,7 +10,7 @@ QQ 的**另一条**推送路径。灰条走的是"收到一条消息"，包推�
 
 不是猜的。三份独立实现互相印证到字段号：
 
-* NapCat `packages/napcat-core/packet/transformer/proto/message/message.ts`——`PushMsgBody`、
+* 参考实现的 `PushMsgBody`、
   `ContentHead`、`GroupChange`、`GroupChangeInfo`、`GroupAdmin`、`GroupInvite` 的字段号与类型；
 * Lagrange `Internal/Packets/Notify/*.cs`——同一批结构的 `[ProtoMember(n)]` 标号，以及
   `FriendRequest` / `GroupJoin` / `Event0x20D` / `GroupReaction` 的定义；
@@ -47,7 +47,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-#: `contentHead.type`。名字与取值来自 Lagrange 的 `MsgType`，与 NapCat 的分派一致。
+#: `contentHead.type`。名字与取值来自 Lagrange 的 `MsgType`，与参考实现的分派一致。
 TYPE_GROUP_MEMBER_INCREASE = 33
 TYPE_GROUP_MEMBER_DECREASE = 34
 TYPE_GROUP_ADMIN = 44
@@ -66,8 +66,8 @@ TYPE_EVENT_0X2DC = 732
 #:                                  3 = 本号被踢, 129 = 群解散（参考实现）, 130 = 他人退群,
 #:                                  131 = 他人被踢
 #:
-#: 3/130/131 三份参考实现一致（Lagrange 的 `DecreaseType`、NapCat 的
-#: `groupChangDecreseType2String`、SnowLuma 的 leave decoder），129 来自 NapCat 与 SnowLuma。
+#: 3/130/131 三份参考实现一致（Lagrange 的 `DecreaseType`、参考实现的
+#: `groupChangDecreseType2String`、另一参考实现的 leave decoder），129 来自两类参考实现。
 #: 1 是 2026-11-24 在 9.9.33-52230 上实抓到的：本号作为群主解散群时 memberUid 与 operatorInfo
 #: 里都是本号（member == operator == self），参考实现都没有这个值，会落进默认分支当成 kick。
 #: 2 来自 2026-11-22 上一轮抓包（本号自己退群时 operatorInfo 是空的 `{2: {1: 0}}`），但那份抓包
@@ -87,9 +87,9 @@ SELF_JOIN_INVITE_WINDOW = 30.0
 #: `Event0x210` 的 `subType`。
 SUB_FRIEND_RECALL = 138
 SUB_FRIEND_REQUEST = 35
-#: 资料点赞。NapCat 的 `parseSysMessage` 判 `type=528 && subType=39`，再从正文解 `ProfileLikeTip`
-#: （`napcat-onebot/api/user.ts:parseLikeEvent`）；它的 `ProfileLikeEvent` 就在这条分支上产生。
-#: 点赞**不走** `ProfileLikeService` 的 listener —— 那个服务只有接口声明，NapCat 全仓没有调用。
+#: 资料点赞。参考实现的 `parseSysMessage` 判 `type=528 && subType=39`，再从正文解 `ProfileLikeTip`
+#: （`参考实现`）；它的 `ProfileLikeEvent` 就在这条分支上产生。
+#: 点赞**不走** `ProfileLikeService` 的 listener —— 那个服务只有接口声明，参考实现全仓没有调用。
 SUB_PROFILE_LIKE = 39
 
 #: `Event0x2DC` 的 `subType`。
@@ -190,7 +190,7 @@ def _text(fields: dict[int, list[Any]], number: int) -> str:
 
 @dataclass(slots=True)
 class ContentHead:
-    """`ContentHead`（NapCat `message.ts` / Lagrange `ContentHead`）。"""
+    """`ContentHead`（the reference implementation `message.ts` / Lagrange `ContentHead`）。"""
 
     type: int = 0
     sub_type: int = 0
@@ -253,16 +253,16 @@ class FriendRequest:
 class ProfileLike:
     """`ProfileLikeTip`：`Event0x210` subType 39 的内层（别人给我的资料点赞）。
 
-    字段号来自 NapCat `helper/adaptDecoder.ts` 与 `api/user.ts:parseLikeEvent`：
+    字段号来自参考实现 `helper/adaptDecoder.ts` 与 `api/user.ts:parseLikeEvent`：
 
         ProfileLikeTip    { 1 msgType(int32), 2 subType(int32), 203 content }
         ProfileLikeSubTip { 14 msg }
         LikeMsg           { 1 times(int32), 2 time(int32), 3 detail }
         LikeDetail        { 1 txt(string), 3 uin(int64), 5 nickname(string) }
 
-    `msgType`/`subType` 是这道题的"题型"：只有 `0`/`203` 才是点赞，别的组合不是（NapCat 同样
+    `msgType`/`subType` 是这道题的"题型"：只有 `0`/`203` 才是点赞，别的组合不是（参考实现同样
     先校验这两个数）。`times` 在报文里其实只在 `detail.txt` 的文案里出现（"赞了我 3 次"），
-    该字段本身另有一个 `LikeMsg.times`；两者不一致时以文案里的数字为准（NapCat 就是这么做的）。
+    该字段本身另有一个 `LikeMsg.times`；两者不一致时以文案里的数字为准（参考实现就是这么做的）。
     """
 
     msg_type: int = 0
@@ -302,7 +302,7 @@ class NotifyMessageBody:
     """732 的内层。字段号来自 Lagrange 的 `NotifyMessageBody`。
 
     732 的 `msgContent` **不是**直接一个 protobuf：它是「4 字节群号（大端）+ 1 字节未知 +
-    2 字节大端长度 + 长度那么多字节的 protobuf」。NapCat 的做法是 `msgContent.slice(7)` 直接解
+    2 字节大端长度 + 长度那么多字节的 protobuf」。参考实现的做法是 `msgContent.slice(7)` 直接解
     剩下的部分，Lagrange 是 skip(5) 再读 Int16 长度——两者对"正文从第 7 字节开始"这一点一致。
     这里用后者：带长度校验，截断的帧会明确失败而不是解出半个事件。
     """
@@ -417,7 +417,7 @@ def decode_group_admin(data: bytes) -> GroupAdmin:
 
 
 def decode_group_invite(data: bytes) -> GroupInvite:
-    """84/87 共用：NapCat 的 `GroupInvite` 是扁平的，Lagrange 的包了一层 `body`。
+    """84/87 共用：参考实现的 `GroupInvite` 是扁平的，Lagrange 的包了一层 `body`。
 
     两种形状都认：先按扁平读，读不到 group_uin 再按包一层读。规范没统一，实现之间也不一致，
     两种都试比选一个更安全。
@@ -468,7 +468,7 @@ def decode_friend_request(data: bytes) -> FriendRequest:
 def decode_profile_like_tip(data: bytes) -> ProfileLike:
     """解 `ProfileLikeTip`。形状不对时各字段保持默认值（调用方据此判 `msg_type/sub_type`）。
 
-    实抓（2026-12-03，本客户端 9.9.33-52230）里正文比 NapCat 的字段表**多包了一层**：
+    实抓（2026-12-03，本客户端 9.9.33-52230）里正文比参考实现的字段表**多包了一层**：
     `frame.body` 的 field 1 才是 `ProfileLikeTip`，然后才是 `{1 msgType, 2 subType, 203 content}`。
     两种形状都认：顶层已经有 203 就按顶层解，否则下钻一层 field 1。
 
@@ -514,7 +514,7 @@ def decode_group_nudge(data: bytes) -> GroupNudge:
 def decode_group_reaction(data: bytes) -> GroupReaction:
     """`GroupReactionData` 的嵌套是 1-1-2/3。
 
-    形状（Lagrange 的 `GroupReactionData0/1/2` 与 NapCat 的 `GroupReactionData` 一致）：
+    形状（Lagrange 的 `GroupReactionData0/1/2` 与参考实现的 `GroupReactionData` 一致）：
     `{1: {1: {2: {1: seq}, 3: {1: code, 3: count, 4: operatorUid, 5: type}}}}`
     """
     outer = decode_fields(data)
@@ -535,7 +535,7 @@ def decode_group_reaction(data: bytes) -> GroupReaction:
 
 
 def decode_group_recall(data: bytes) -> GroupRecall:
-    """`GroupRecall`：`{3: {1: seq, ...}, 4: {1: uin}, ...}`（NapCat `GroupRecallMsg`）。
+    """`GroupRecall`：`{3: {1: seq, ...}, 4: {1: uin}, ...}`（字段名与 `GroupRecallMsg` 对齐）。
 
     这里只需要序列号与群号，其余字段留着不解——它们是撤回侧才用得到的。
     """
@@ -572,8 +572,11 @@ def frame_identity(data: bytes) -> dict[str, str]:
     """从一帧 `PushMsg` 的 `ResponseHead` 里读身份字段。
 
     实抓（9.9.33-52230）里 `ResponseHead` 是
-    `{1 fromUin, 2 fromUid, 3 type, 4 sigMap, 5 toUin, 6 toUid, ...}`：字段 5/6 是**本号**
-    （收到这一帧的账号），字段 1/2 是这条推送的主体——普通消息里是发送者，群事件里是群号。
+    `{1 fromUin, 2 fromUid, 3 type, 4 sigMap, 5 toUin, 6 toUid, ...}`：字段 5/6 是**接收方**
+    （收件帧里是本号），字段 1/2 是这条推送的主体——普通消息里是发送者，群事件里是群号。
+
+    注意方向：本号**自发**的帧（例如本号发出的图片/文件系统推送）字段 1/2 才是本号，5/6 是
+    对方；下面的 `self_*` 命名沿用的是收件方向的语义，调用方需要结合方向判断。
 
     本号身份在每一帧里都带着，所以即使还没收到过本号的消息、uid→uin 表还是冷的，也能在解码
     之前先把这一条补进去。否则"主体是本号"的事件（33 本号被拉入、85 本号进群、44 给本号设
@@ -610,7 +613,7 @@ def decode_operator(operator_raw: bytes) -> str:
 
     这个字段**不是**稳定的字符串。2026-11-24 的实抓里：33 的操作人是纯 UTF-8 的 `u_...`；
     **34 的操作人全部是内嵌的 protobuf** `GroupChangeInfo {1: {1: operatorUid, 2: 6, 3: <bytes>,
-    4: 0}}`——不只是"自己被踢"（decreaseType 3），131 他人被踢也一样。NapCat 靠「以 0a 开头就当
+    4: 0}}`——不只是"自己被踢"（decreaseType 3），131 他人被踢也一样。参考实现靠「以 0a 开头就当
     protobuf」来猜，这里改成按结构判断：能解出合法 uid 就用，否则按字符串读。
 
     猜错的后果是操作人变成一串乱码，然后被当成 uid 解析成 0 —— 一个静默的错账号。所以两条路
@@ -729,7 +732,7 @@ class PushEventMapper:
             "group_id": change.group_uin,
             "user_id": member,
             "operator_id": self._uin(decode_operator(change.operator_raw)),
-            # 131 是"被邀请"，其余按"申请通过"。两个值来自 Lagrange 的 Processor 与 NapCat 的
+            # 131 是"被邀请"，其余按"申请通过"。两个值来自 Lagrange 的 Processor 与参考实现的
             # groupChangDecreseType2String —— 两份实现给的是同一个数。2026-11-24 实抓两种都出现
             # （131 群主直接拉人、130 批准入群申请）。
             "sub_type": "invite" if change.change_type == CHANGE_TYPE_INVITED else "approve",
@@ -740,7 +743,7 @@ class PushEventMapper:
         """85 = 本号进群（`SelfJoinInGroup`）。
 
         2026-11-24 实抓：`{1 群, 2=1, 3 审批人 uid, 4=0, 5 bytes, 6=0}`，发生在管理员批准
-        入群申请 / 接受邀请之后 —— 这条路径 **33 不发**（SnowLuma 的
+        入群申请 / 接受邀请之后 —— 这条路径 **33 不发**（另一参考实现的
         `PkgType.GroupSelfJoinedNotice` 注释同样这么写；Lagrange 的 `SelfJoinInGroup` 字段表
         `{1 groupUin, 2, 3 operatorUid, 4, 6, 7}` 与实抓一致）。不接它，客户端要等到本号收到
         第一条群消息才知道自己已经进群。
@@ -769,7 +772,7 @@ class PushEventMapper:
         if not change.group_uin or not member:
             return None
         # 取值表见 CHANGE_TYPE_* 的注释。退群（2/130）没有独立的操作人：operatorInfo 里放的是
-        # 结构化的元数据而不是 uid，OneBot 的惯例是把退群者本人当操作人（SnowLuma 同样处理）。
+        # 结构化的元数据而不是 uid，OneBot 的惯例是把退群者本人当操作人（另一参考实现同样处理）。
         kind = change.change_type
         if member and str(member) == self._self_uin:
             self._self_joins.pop(change.group_uin, None)
@@ -779,7 +782,7 @@ class PushEventMapper:
             #
             # 两者都发 `group_decrease` + `sub_type=disband`，与灰条通道
             # （headless_notices.cjs 的 DISBANDED）一致：OneBot v11 没有独立的 `group_disband`
-            # 通知类型，NapCat 把 129 映射成 `group_decrease` 的 disband 子类型。Milky 有独立事件，
+            # 通知类型，参考实现把 129 映射成 `group_decrease` 的 disband 子类型。Milky 有独立事件，
             # 由 protocols/milky/events.py 再拆回去。
             event = self._notice("group_decrease")
             event.update({
@@ -834,12 +837,12 @@ class PushEventMapper:
             return None
         # 87 不只在"需要本号同意的邀请"时出现：实抓里群主直接把本号拉进群，先到 33（本号入群），
         # 266 ms 后再到一条同群的 87。那时已经在群里了，再发一条 invite 请求，客户端去审批只会
-        # 失败。NapCat 靠"1 秒内收到邀请人发来的 ark 卡片"确认是真邀请，这里没有那条消息，就反过
+        # 失败。参考实现靠"1 秒内收到邀请人发来的 ark 卡片"确认是真邀请，这里没有那条消息，就反过
         # 来判断：本号刚经 33/85 进了这个群，这条 87 就是余波。
         joined_at = self._self_joins.get(invite.group_uin)
         if joined_at is not None and self._time() - joined_at <= SELF_JOIN_INVITE_WINDOW:
             return None
-        # NapCat 把 87 当作"他人邀请自身入群"，sub_type 是 invite —— 与 84 的"申请入群"相对。
+        # 参考实现把 87 当作"他人邀请自身入群"，sub_type 是 invite —— 与 84 的"申请入群"相对。
         return self._group_request(invite.group_uin, invite.inviter_uid, "", sub_type="invite",
                                    target_uid=invite.target_uid)
 
@@ -864,7 +867,7 @@ class PushEventMapper:
             # 但"没有 flag"会让消费者收到一条**无法审批**的请求：它得先按群号去列表里翻一遍
             # 才能拿到 seq。所以这里发一个**自描述**的复合 flag，客户端原样回传，
             # `set_group_add_request` 认得出它、替它去列表里换成真 seq。
-            # OneBot 对 `flag` 的约定本来就是"不透明、原样回传"，NapCat 塞的也是它自己的
+            # OneBot 对 `flag` 的约定本来就是"不透明、原样回传"，参考实现塞的也是它自己的
             # 字符串，所以这是合法的扩展，而不是伪造了一个 seq。
             "flag": f"group:{group_id}:{uid}" if uid else "",
         })
@@ -914,7 +917,7 @@ class PushEventMapper:
         if frame.sub_type == SUB_PROFILE_LIKE:
             return self._profile_like(frame)
         if frame.sub_type == SUB_FRIEND_RECALL:
-            # 好友撤回。NapCat 从这条推送里拿序列号，而灰条路径已经在发同一件事；两条都发会让
+            # 好友撤回。参考实现从这条推送里拿序列号，而灰条路径已经在发同一件事；两条都发会让
             # 客户端收到两次。灰条那条已经覆盖，这里跳过。
             return None
         return None
@@ -922,7 +925,7 @@ class PushEventMapper:
     def _profile_like(self, frame: Frame) -> dict[str, Any] | None:
         """528/39：别人给我的资料点赞。
 
-        形状照 NapCat 的 `OB11ProfileLikeEvent`：`notice_type=notify`、`sub_type=profile_like`、
+        形状照参考实现的 `OB11ProfileLikeEvent`：`notice_type=notify`、`sub_type=profile_like`、
         `operator_id` / `operator_nick` / `times`，并把 `time` 换成点赞时间（没有就用到达时间）。
         """
         try:
@@ -930,7 +933,7 @@ class PushEventMapper:
         except DecodeError:
             return None
         # 题型校验：只有 (0, 203) 是点赞。别的组合是同一 subType 下的别的东西，
-        # NapCat 的 `parseLikeEvent` 也是先判这两个数再解。
+        # 参考实现的 `parseLikeEvent` 也是先判这两个数再解。
         if tip.msg_type != 0 or tip.sub_type != 203:
             return None
         if not tip.operator_uin:
@@ -953,7 +956,7 @@ class PushEventMapper:
 
         正文有额外的一层装载（见 :func:`unwrap_0x2dc`），解出来的 `NotifyMessageBody.sub_type`
         才是真正的类型。外面那层的 `frame.sub_type` 只是"群提示"这个大分类，两者不是一回事：
-        NapCat 与 Lagrange 都是先看外层 732，再看内层的 13 号字段。
+        参考实现与 Lagrange 都是先看外层 732，再看内层的 13 号字段。
         """
         try:
             body = decode_notify_message_body(unwrap_0x2dc(frame.body))
@@ -984,7 +987,7 @@ class PushEventMapper:
             # Milky 要显示的三个字段就在模板参数里；OneBot 的 poke 事件不带它们，多给的字段
             # 会被标准客户端忽略，但省掉它们就得让 Milky 侧留空。
             "target_id": to_uin or from_uin,
-            # NapCat/SnowLuma 的事件把模板原文作为列表交给消费者；
+            # 两类参考实现的事件把模板原文作为列表交给消费者；
             # `txt` 的位置与 QQ 的灰条模板保持一致：2 = 动作，4 = 后缀。
             "raw_info": [
                 {"txt": ""},
@@ -1005,7 +1008,7 @@ class PushEventMapper:
         if reaction is None or not body.group_uin or not reaction.sequence:
             return None
         event = self._notice("group_msg_emoji_like")
-        # NapCat 的事件同时给 `emoji_id` 与 `count`（顶层），以及 `likes` 数组。
+        # 参考实现的事件同时给 `emoji_id` 与 `count`（顶层），以及 `likes` 数组。
         # 我们只有序列号、没有消息 id，所以 `message_seq` 保留、不编造 `message_id`。
         event.update({
             "group_id": body.group_uin,

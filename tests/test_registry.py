@@ -101,7 +101,7 @@ async def test_action_crash_becomes_1500(runtime, monkeypatch):
 
 
 def test_the_cross_implementation_aliases_resolve():
-    """NapCat / SnowLuma 用的别名：同一能力、不同名字，都该能调通。
+    """两类参考实现用的别名：同一能力、不同名字，都该能调通。
 
     这四条不是猜的——是拿两边注册表对出来的：
       * `send_group_sign`      NC 与 SL 同时接受两个名字（我们选了 `set_group_sign`）

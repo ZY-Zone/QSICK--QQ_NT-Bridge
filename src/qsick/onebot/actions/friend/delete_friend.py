@@ -26,7 +26,7 @@ async def _handle(ctx: Any, user_id: int, **_: Any) -> None:
         await call(ctx, "friend.delete", {"user_id": user_id}, "delete friend")
     except ActionError:
         # The kernel delBuddy path answers a business error on this client; 0x126B_0
-        # is the same operation SnowLuma uses and is the fallback that can complete.
+        # is the same operation the other reference implementation uses and is the fallback that can complete.
         await call(ctx, "friend.delete.oidb", {"user_id": user_id}, "delete friend (OIDB)")
 
 

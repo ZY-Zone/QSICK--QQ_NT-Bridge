@@ -1,7 +1,7 @@
 """按媒体标识找它所属的会话，跨所有库。
 
 语音的地址只能通过 NTV2 富媒体取（群 OIDB 0x126E_200 / 私聊 0x126D_200），请求里必须带
-`scope` + `group_id`/`user_id`。而调用方（例如 MaiBot 的 snowluma-adapter）只会给
+`scope` + `group_id`/`user_id`。而调用方（例如 MaiBot 的 下游适配器）只会给
 `file`/`file_id`——会话得我们自己去查。
 
 **为什么不能只查 `ctx.store`**：那是"默认实例"的库。多账号运行时语音落在各自的实例库

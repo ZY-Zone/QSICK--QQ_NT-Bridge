@@ -1,6 +1,6 @@
-"""获取消息表情回应列表 (SnowLuma)。
+"""获取消息表情回应列表 (另一参考实现)。
 
-载荷侧的 `message.reactions` 已经实现（`getMsgEmojiLikesList`），SnowLuma 这个动作以前送去一个
+载荷侧的 `message.reactions` 已经实现（`getMsgEmojiLikesList`），另一参考实现这个动作以前送去一个
 不存在的 op 名 `message.emoji_likes`，所以实机一律 `Unsupported operation`。
 
 **它回答的是"某个表情的点赞者"，不是"这条消息上的全部表情"。** 后者的来源是
@@ -8,9 +8,9 @@
 "一共有哪些表情"。所以这里：
 
 * `emoji_id` 不传时沿用载荷的默认（👍，`128077`）——名字不在乎，但**必须**说清楚它默认了什么；
- * 结果同时给出 `likes` / `users` 两份（SnowLuma 的调用方读 `likes`，本仓库其它地方读 `users`），
- * 每行保留 `tiny_id` 原名，另给 `user_id`（SnowLuma 的形状）。注意 `tiny_id` **不是** QQ 号：
- * NapCat 的 `get_emoji_likes` 也是原样回 tinyId，不做解析。
+ * 结果同时给出 `likes` / `users` 两份（另一参考实现的调用方读 `likes`，本仓库其它地方读 `users`），
+ * 每行保留 `tiny_id` 原名，另给 `user_id`（另一参考实现的形状）。注意 `tiny_id` **不是** QQ 号：
+ * 参考实现的 `get_emoji_likes` 也是原样回 tinyId，不做解析。
 
 要枚举这条消息上出现过哪些表情，读事件流里的 `notice/group_msg_emoji_like`，不要指望这个动作。
 """
@@ -49,7 +49,7 @@ async def _handle(ctx: Any, message_id: Any = None, emoji_id: Any = "",
             continue
         tiny = str(row.get("tiny_id") or "")
         rows.append({
-            # SnowLuma 的形状要 user_id；值就是 tiny id——它不是 QQ 号，不能假装是。
+            # 另一参考实现的形状要 user_id；值就是 tiny id——它不是 QQ 号，不能假装是。
             "user_id": tiny,
             "tiny_id": tiny,
             "nick_name": str(row.get("nickname") or ""),

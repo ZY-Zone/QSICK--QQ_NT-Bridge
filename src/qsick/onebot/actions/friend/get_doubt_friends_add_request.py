@@ -1,7 +1,7 @@
 """过滤箱里的好友申请（`get_doubt_friends_add_request`）。
 
 数据来自内核 `getDoubtBuddyReq(date, count, '')`（经 `onDoubtBuddyReqChange` 回来）。
-内核对象原样放进 `raw`；`flag` 取 `uid`——NapCat 也是这么给过滤箱申请编号的。
+内核对象原样放进 `raw`；`flag` 取 `uid`——参考实现也是这么给过滤箱申请编号的。
 """
 
 from __future__ import annotations

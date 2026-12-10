@@ -73,7 +73,7 @@ USER_ROOT = "https://user.qzone.qq.com/proxy/domain/"
 #: Routes that must use `USER_ROOT`.
 #: Routes that answer on `user.qzone.qq.com`.
 #:
-#: `set_msg_right` is listed here after testing the alternative: NapCat sends `emotion_cgi_update`
+#: `set_msg_right` is listed here after testing the alternative: the reference implementation sends `emotion_cgi_update`
 #: to the `h5.qzone.qq.com/proxy/domain/` root, but measured here the h5 root answers `403` to both
 #: the pskey cookie and the full jar, and `user.` root at least accepts `ugc_right=1`. Moving it
 #: bought nothing, so it stays where something works.
@@ -166,8 +166,8 @@ async def cookie_jar(client_key: str, key_index: int, uin: str, domain: str = "q
     uin_text = str(uin or "").strip()
     if not uin_text.isdigit():
         return {}
-    # NapCat 的 UserApi.getCookies(domain) 把 u1 指向请求的那个域名；不校验的话调用方可以把
-    # 任意字符串塞进 URL。只接受主机名字符，等价于 NapCat 对 qzone/qq.com 各域的行为。
+    # 参考实现的 UserApi.getCookies(domain) 把 u1 指向请求的那个域名；不校验的话调用方可以把
+    # 任意字符串塞进 URL。只接受主机名字符，等价于参考实现对 qzone/qq.com 各域的行为。
     if not re.fullmatch(r"[A-Za-z0-9.-]+", domain or ""):
         return {}
     target = f"https://{domain}/{uin_text}/infocenter"
@@ -324,15 +324,15 @@ def feed_ref_of(feed: Any) -> dict[str, Any]:
 
 
 def normalize_feed(raw: Any) -> dict[str, Any]:
-    """One feed in NapCat's `native` shape (`QzoneFeedItem`).
+    """One feed in the reference implementation's `native` shape (`QzoneFeedItem`).
 
-    Field names follow `napcat-onebot/action/extends/qzone/common.ts` exactly, because a caller migrating from
-    NapCat reads these keys:
+    Field names follow `the reference implementation` exactly, because a caller migrating from
+    the reference implementation reads these keys:
 
         tid · user_id · content · time · comment_num · like_num · images · feed_ref · feed
 
     `images` is a list of bare URL strings there, not objects, and `feed` carries the untouched response. Anything
-    a caller might want beyond those lives in `feed` -- that is NapCat's own answer to the same question, and
+    a caller might want beyond those lives in `feed` -- that is the reference implementation's own answer to the same question, and
     inventing extra top-level keys would make the two disagree.
 
     The source response does not use these names (its author is `cell_user_info.user.uin`, its timestamp
@@ -416,7 +416,7 @@ def _picture_bo(picture: dict[str, Any]) -> str | None:
 
 
 def _has_media_value(value: Any) -> bool:
-    """NapCat's `hasMediaValue`: is this detail field actually carrying something?
+    """the reference implementation's `hasMediaValue`: is this detail field actually carrying something?
 
     `0`, `"0"`, `""`, `None`, `False` and `{}` all mean "absent" -- the CGI fills those in for
     ordinary posts. An empty list is absent; a non-empty one is not; anything else present is.
@@ -600,7 +600,7 @@ class QzoneClient:
         return (results[0] if results else {}) if isinstance(results, list) else data
 
     async def friend_feeds(self, *, count: int = 10, cursor: str = "") -> dict[str, Any]:
-        """Friend feed page in NapCat's `native` shape.
+        """Friend feed page in the reference implementation's `native` shape.
 
         `cursor` is whatever the previous page returned as `next_cursor`; H5 accepts it back as `attach_info`.
         """
@@ -612,7 +612,7 @@ class QzoneClient:
 
     async def shuoshuo_list(self, *, uin: str = "", count: int = 10, pos: int = 0,
                             cursor: str = "") -> dict[str, Any]:
-        """One account's posts. NapCat calls this listing `msglist`, not `feeds`, and so does this."""
+        """One account's posts. the reference implementation calls this listing `msglist`, not `feeds`, and so does this."""
         credentials = await self.credentials()
         host = uin or credentials.uin
         # `hostUin`/`uin` both appear in responses; sending both is harmless and covered the one measured shape.
@@ -623,12 +623,12 @@ class QzoneClient:
         page = _feed_page(data, count=count, key="msglist")
         seal = data.get("seal_off_memory") if isinstance(data, dict) else None
         if isinstance(seal, dict):
-            # NapCat passes this through untouched; it says whether the space is sealed.
+            # The reference implementation passes this through untouched; it says whether the space is sealed.
             page["seal_off_memory"] = seal
         return page
 
     async def feed_detail(self, ref: dict[str, Any], *, cursor: str = "") -> dict[str, Any]:
-        """One feed plus its comments, in NapCat's `QzoneDetailReturnSchema` shape.
+        """One feed plus its comments, in the reference implementation's `QzoneDetailReturnSchema` shape.
 
         That schema is the feed item with `comments` / `comment_has_more` / `comment_next_cursor` added, not a
         `{feed, raw}` pair, so the fields are spread at the top level here too.
@@ -651,7 +651,7 @@ class QzoneClient:
         return item
 
     async def comments(self, ref: dict[str, Any], *, attach_info: str = "") -> dict[str, Any]:
-        """Comment page for one feed, in NapCat's `QzoneCommentPage` shape."""
+        """Comment page for one feed, in the reference implementation's `QzoneCommentPage` shape."""
         body: dict[str, Any] = {
             "union_id": ref.get("union_id"),
             "cell_feed_transfer": ref.get("cell_feed_transfer"),
@@ -671,7 +671,7 @@ class QzoneClient:
         }
 
     async def replies(self, ref: dict[str, Any], comment_id: str, **_: Any) -> dict[str, Any]:
-        """Replies under one comment, in NapCat's `QzoneReplyPage` shape."""
+        """Replies under one comment, in the reference implementation's `QzoneReplyPage` shape."""
         data = await self.trpc("replies", {
             "union_id": ref.get("union_id"),
             "cell_feed_transfer": ref.get("cell_feed_transfer"),
@@ -826,7 +826,7 @@ class QzoneClient:
                 f"https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk={credentials.g_tk}")
         fields = {
             "filename": "filename", "uin": credentials.uin,
-            # `skey` is part of the shape NapCat sends, but this session exposes no skey getter -- only p_skey. It is
+            # `skey` is part of the shape the reference implementation sends, but this session exposes no skey getter -- only p_skey. It is
             # sent empty rather than omitted so the field count matches what the endpoint expects.
             "skey": "", "zzpaneluin": credentials.uin,
             "p_uin": credentials.uin, "p_skey": credentials.pskey,
@@ -919,7 +919,7 @@ class QzoneClient:
         query = urllib.parse.urlencode({
             "tid": tid, "uin": credentials.uin, "format": "json",
             "inCharset": "utf-8", "outCharset": "utf-8", "g_tk": credentials.g_tk,
-            # These four are what NapCat sends for the same read, and they are not cosmetic:
+            # These four are what the reference implementation sends for the same read, and they are not cosmetic:
             # `need_right` is what makes the answer carry the permission block, and a resubmit
             # built from a right-less detail is refused for the non-public rights. `not_trunc_con`
             # keeps the body whole (the default answer truncates long posts).
@@ -958,7 +958,7 @@ class QzoneClient:
             raise QzoneError("the detail does not describe the post that was asked for")
         if str(detail.get("uin") or "") not in ("", str(credentials.uin)):
             raise QzoneError("only this account's own posts can have their visibility changed")
-        # The field list and the "is this value really media?" rule follow NapCat's
+        # The field list and the "is this value really media?" rule follow the reference implementation's
         # `assertSupportedMedia` / `hasMediaValue`: a clip, a voice note or a forward cannot be
         # rebuilt from this detail, and rewriting it would silently drop the content.
         #
@@ -1084,10 +1084,10 @@ class QzoneClient:
             body.update(extra)
         return await self.trpc(route, body)
 
-    # ---------------------------------------------------------------- snowluma feeds
+    # ---------------------------------------------------------------- h5 friend feeds
     async def feeds_snowluma(self, *, count: int = 10, page_num: int = 1,
                              cursor: str = "") -> dict[str, Any]:
-        """Friend feeds the way NapCat's default (`format=snowluma`) reads them.
+        """Friend feeds over the h5 route (`format="h5"`).
 
         `feeds3_html_more` is an h5-only endpoint: it answers only to a real cookie set, which is why
         this needs the ptlogin2 jar and refuses honestly when there is none. The body is a JavaScript
@@ -1099,14 +1099,14 @@ class QzoneClient:
         """
         # `refresh=True` on purpose: a cached `Credentials` from an earlier native call carries no
         # cookie jar, and returning it unchanged would make this path fail for the whole TTL after
-        # any other Qzone read -- a failure that looks like "snowluma does not work" rather than
+        # any other Qzone read -- a failure that looks like "the h5 route does not work" rather than
         # "the cache was full".
         credentials = self._credentials
         if credentials is None or not credentials.cookies:
             credentials = await self.credentials(refresh=True)
         if not credentials.cookies:
             raise QzoneError(
-                "qzone: format=snowluma needs the cookie jar from the ptlogin2 jump, and this "
+                "qzone: format=h5 needs the cookie jar from the ptlogin2 jump, and this "
                 "session did not get one; use format=native, which runs on the pskey alone")
 
         count = max(1, min(int(count or 10), 50))
@@ -1210,7 +1210,7 @@ class QzoneClient:
     async def raw_feed(self, ref: dict[str, Any]) -> dict[str, Any]:
         """The **unnormalised** feed, `cell_*` keys and all.
 
-        `feed_detail` maps a feed into NapCat's schema, which drops `cell_operation` / `cell_common` /
+        `feed_detail` maps a feed into the reference implementation's schema, which drops `cell_operation` / `cell_common` /
         `cell_feed_transfer`. Share cards are built out of exactly those, so they need the raw object.
         """
         data = await self.trpc("feed_detail", {
@@ -1287,7 +1287,7 @@ class QzoneClient:
     async def public_feeds(self, *, count: int = 10) -> dict[str, Any]:
         data = await self.trpc("public_feeds", {})
         page = _feed_page(data, count=count, key="feeds")
-        # `total` only says whether the account is inside the public-qzone whitelist; NapCat does not expose it, so
+        # `total` only says whether the account is inside the public-qzone whitelist; the reference implementation does not expose it, so
         # it is not part of the page shape -- `available` answers the same question in one key.
         total = _as_int(data.get("total")) if isinstance(data, dict) else 0
         page["available"] = bool(page["feeds"]) or total > 0
@@ -1305,7 +1305,7 @@ def richval_of(data: dict[str, Any]) -> str:
 
 
 def _feed_page(data: Any, *, count: int, key: str = "feeds") -> dict[str, Any]:
-    """A page in NapCat's `native` wrapper: `{feeds | msglist, has_more, next_cursor}`."""
+    """A page in the reference implementation's `native` wrapper: `{feeds | msglist, has_more, next_cursor}`."""
     if not isinstance(data, dict):
         return {key: [], "has_more": False, "next_cursor": None}
     feeds = data.get("feeds") if isinstance(data.get("feeds"), list) else []
@@ -1314,16 +1314,16 @@ def _feed_page(data: Any, *, count: int, key: str = "feeds") -> dict[str, Any]:
     return {
         key: [normalize_feed(item) for item in feeds],
         "has_more": bool(data.get("has_more")),
-        # NapCat issues its own opaque cursor; the value H5 hands back is the same kind of thing, so it is passed
+        # The reference implementation issues its own opaque cursor; the value H5 hands back is the same kind of thing, so it is passed
         # through rather than re-encoded. A cursor is only meaningful for the same account and listing.
         "next_cursor": str(data.get("attach_info") or "") or None,
     }
 
 
 def comment_item(item: Any) -> dict[str, Any]:
-    """A comment in NapCat's `QzoneCommentItem` shape -- the one `get_qzone_comment_list` returns.
+    """A comment in the reference implementation's `QzoneCommentItem` shape -- the one `get_qzone_comment_list` returns.
 
-    Note this is a *different* shape from the `comments` inside a detail response, which NapCat leaves raw
+    Note this is a *different* shape from the `comments` inside a detail response, which the reference implementation leaves raw
     (`{id, user, content[]}`). Both exist because the two actions answer different questions, and a caller reading
     one gets what it expects from that action rather than a compromise.
     """
@@ -1358,7 +1358,7 @@ def comment_item(item: Any) -> dict[str, Any]:
 
 
 def reply_item(item: Any) -> dict[str, Any]:
-    """A reply in NapCat's `QzoneReplyItem` shape: the comment fields plus who it answers."""
+    """A reply in the reference implementation's `QzoneReplyItem` shape: the comment fields plus who it answers."""
     raw = item if isinstance(item, dict) else {}
     made = comment_item(raw)
     target = raw.get("target") if isinstance(raw.get("target"), dict) else {}
@@ -1373,10 +1373,10 @@ def reply_item(item: Any) -> dict[str, Any]:
 
 
 def _normalize_comment(item: Any) -> dict[str, Any]:
-    """One comment, in NapCat's `QzoneCommentSchema` shape: `id` / `user` / `content`, everything else kept.
+    """One comment, in the reference implementation's `QzoneCommentSchema` shape: `id` / `user` / `content`, everything else kept.
 
     `content` stays the rich segment list it arrives as -- flat-tening it to a string would lose the structure
-    NapCat hands back, and a caller that wants the text can join it.
+    the reference implementation hands back, and a caller that wants the text can join it.
     """
     if not isinstance(item, dict):
         return {"raw": item}

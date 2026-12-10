@@ -1,12 +1,12 @@
-"""语音段的形状与 NapCat 的 `pttElement` 对齐：`{file, path, url, file_size}`。
+"""语音段的形状与参考实现的 `pttElement` 对齐：`{file, path, url, file_size}`。
 
 现象：语音元素在事件里只有本地 `path` 与 `fileUuid`，没有任何地址——它是唯一一个「收到却取不到」
 的类型。地址来自 NTV2 富媒体：群聊 OIDB 0x126E_200、私聊 0x126D_200，应答里 `{domain,
 urlPath, rKeyParam}` 三段拼成地址；取它的是 `MediaResolver.url_for`（`EventMapper` 通过
 `E.resolve_media` 调用）。
 
-关键一条：**地址放 `url`，不放 `file`**。NapCat 的 `file` 是身份标识（它那边是
-`FileNapCatOneBotUUID` 编码），`url` 才是地址，取不到地址时 `url` 回落到本地路径。
+关键一条：**地址放 `url`，不放 `file`**。参考实现的 `file` 是身份标识（它那边是
+`文件标识编码器` 编码），`url` 才是地址，取不到地址时 `url` 回落到本地路径。
 把地址写进 `file` 会破坏回传——`from_onebot` 反向转换时把段的 `file` 当成 `file_id`，
 重发时就会把一串 URL 当 `fileUuid` 递上去。
 """
@@ -43,20 +43,18 @@ def _record(**overrides):
 # ------------------------------------------------------------------ 段形状
 
 def test_record_file_is_the_file_name_like_napcats():
-    """NapCat 的 `file` 是文件名——实测一条真实消息：
+    """参考实现的 `file` 是文件名——实测一条真实消息：
 
     ``[CQ:record,file=a97889b7...amr,path=D:\\...\\a97889b7...amr,url=https://...&amp;...,file_size=2686]``
 
-    它调的是 ``FileNapCatOneBotUUID.encode(peer, msgId, elementId, '', element.fileName)``，
-    而那个 ``encode(data, endString = '', customUUID?)`` 把第五个参数原样返回——所以传进去的
-    `fileName` 就是 `file`，文件名为空时才回落到随机 UUID。
+    它用文件标识编码器把回退名写进 `file`；回退名就是原文件名，文件名为空时才用随机 UUID。
     """
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record(url=URL))["data"]
     assert data["file"] == "x.amr"
     assert data["url"] == URL
-    # fileUuid 不能丢：NapCat 只把它放在 24 小时的内存缓存里，QSICK 的缓存要跨重启可用。
+    # fileUuid 不能丢：参考实现只把它放在 24 小时的内存缓存里，QSICK 的缓存要跨重启可用。
     assert data["file_id"] == FILE_UUID
 
 
@@ -68,7 +66,7 @@ def test_the_napcat_fields_come_first_in_napcat_order():
 
 
 def test_without_a_url_the_url_falls_back_to_the_local_path():
-    """NapCat 取不到地址时把 `element.filePath` 放进 `url`，不是留空。"""
+    """参考实现取不到地址时把 `element.filePath` 放进 `url`，不是留空。"""
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record(path="D:/x/a.amr"))["data"]
@@ -77,7 +75,7 @@ def test_without_a_url_the_url_falls_back_to_the_local_path():
 
 
 def test_a_record_without_a_name_falls_back_to_the_file_uuid():
-    """名字缺失时 NapCat 回落随机 UUID；QSICK 用载荷给的 fileUuid，比随机值有用。"""
+    """名字缺失时参考实现回落随机 UUID；QSICK 用载荷给的 fileUuid，比随机值有用。"""
     from qsick.protocol.elements import Element, to_onebot
 
     data = to_onebot(Element(type="record", data={"file": FILE_UUID}))["data"]
@@ -93,7 +91,7 @@ def test_without_url_or_path_there_is_no_url_key():
 
 
 def test_the_segment_carries_every_field_napcat_carries():
-    """NapCat 的 `pttElement` 输出这四个键；少任何一个都是消费者要额外兜底的分支。"""
+    """参考实现的 `pttElement` 输出这四个键；少任何一个都是消费者要额外兜底的分支。"""
     from qsick.protocol.elements import to_onebot
 
     data = to_onebot(_record(url=URL, path="D:/x/a.amr"))["data"]
@@ -104,7 +102,7 @@ def test_the_segment_carries_every_field_napcat_carries():
 
 
 def test_file_size_is_a_number_like_napcats():
-    """载荷把 `fileSize` 传成字符串（实测 `"2336"`），而 NapCat 透传的是数字。
+    """载荷把 `fileSize` 传成字符串（实测 `"2336"`），而参考实现透传的是数字。
 
     差一个类型不会报错，但 `size > limit` 会变成字符串比较、JSON Schema 校验会判失败。
     """
@@ -353,7 +351,7 @@ class _FileTransport:
 
 
 def test_a_group_file_gets_its_download_url():
-    """NapCat 在事件路径上就地取（`api/msg.ts:fileElement` → OIDB），这里照做。
+    """参考实现在事件路径上就地取（`api/msg.ts:fileElement` → OIDB），这里照做。
 
     下游确实拿事件里的 `url` 渲染链接：没有它，文件段只剩 `[文件] 名字，大小: N`。
     """
@@ -376,10 +374,10 @@ def test_a_group_file_gets_its_download_url():
 
 
 def test_a_private_file_asks_the_private_command_with_its_10m_md5():
-    """私聊文件走 OIDB 0xE37_1200（NapCat `DownloadPrivateFile`），不是群那条。
+    """私聊文件走 OIDB 0xE37_1200（参考实现 `DownloadPrivateFile`），不是群那条。
 
-    `fileHash` 要的是元素的 `file10MMd5`，不是 `fileMd5`/`md5HexStr`——NapCat 传给
-    `GetPrivateFileUrl` 的就是 `element.file10MMd5`（`napcat-onebot/api/msg.ts:184`）。
+    `fileHash` 要的是元素的 `file10MMd5`，不是 `fileMd5`/`md5HexStr`——参考实现传给
+    `GetPrivateFileUrl` 的就是 `element.file10MMd5`（`参考实现`）。
     旧实现以为这条命令没有布局，实测是子命令用错了（800 从不回答下载地址）。
     """
     import asyncio

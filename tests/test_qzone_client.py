@@ -52,7 +52,7 @@ def a_feed() -> dict:
 
 
 class TestShape:
-    """The keys a caller sees, which are NapCat's `native` names -- not the response's own names."""
+    """The keys a caller sees, which are the reference implementation's `native` names -- not the response's own names."""
 
     def test_the_item_carries_exactly_the_schema_keys(self):
         feed = qzone.normalize_feed(a_feed())
@@ -76,7 +76,7 @@ class TestShape:
         assert feed["comment_num"] == 19
 
     def test_images_are_bare_urls(self):
-        # NapCat's schema is `string[]`, not objects.
+        # the reference implementation's schema is `string[]`, not objects.
         images = qzone.normalize_feed(a_feed())["images"]
         assert images == ["https://m.qpic.cn/pic"]
 
@@ -99,7 +99,7 @@ class TestShape:
         assert qzone.normalize_feed(bare)["feed_ref"] is None
 
     def test_unknown_values_are_null_rather_than_absent(self):
-        # NapCat's schema is all-nullable; a missing key and a null mean different things to a caller.
+        # the reference implementation's schema is all-nullable; a missing key and a null mean different things to a caller.
         feed = qzone.normalize_feed({"feed": {"cell_common": {"time": 0}}})
         assert feed["tid"] is None and feed["content"] is None and feed["images"] is None
 
@@ -123,7 +123,7 @@ class TestWrappers:
         assert page == {"msglist": [], "has_more": False, "next_cursor": None}
 
     def test_a_comment_inside_a_detail_stays_raw(self):
-        # The detail action's `comments` are raw in NapCat (`QzoneComment`), not normalized.
+        # The detail action's `comments` are raw in the reference implementation (`QzoneComment`), not normalized.
         comment = {"id": "5", "user": {"uin": 1}, "content": [{"content": "hi"}], "time": "9"}
         made = qzone._normalize_comment(comment)
         assert made["id"] == "5"
@@ -299,7 +299,7 @@ class TestRightRewrite:
 
     async def test_the_picture_becomes_richval(self):
         body = await self._body(self.a_detail())
-        # `,albumid,lloc,lloc,type,height,width,,0,0` -- lloc appears twice, as NapCat writes it.
+        # `,albumid,lloc,lloc,type,height,width,,0,0` -- lloc appears twice, as the reference implementation writes it.
         assert body["richval"] == ",album-1,lloc-1,lloc-1,22,240,240,,0,0"
         assert body["richtype"] == "1"
 

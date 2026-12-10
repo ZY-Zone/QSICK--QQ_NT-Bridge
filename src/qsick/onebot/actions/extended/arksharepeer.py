@@ -1,4 +1,4 @@
-"""NapCat-compatible ``ArkSharePeer`` / deprecated peer share."""
+"""the reference implementation-compatible ``ArkSharePeer`` / deprecated peer share."""
 from __future__ import annotations
 
 from typing import Any

@@ -2,7 +2,7 @@
 
 // 在线文件（QQ 的"在线文件"通道）载荷 op 的形状。
 //
-// NapCat 的五个动作全部落在 Msg 服务上（napcat-core/apis/online.ts）：
+// 参考实现的五个动作全部落在 Msg 服务上（参考实现）：
 //   list    getOnlineFileMsgs(peer)
 //   send    sendMsg('0', peer, [{elementType:23, fileElement:{fileName,filePath,fileSize}}], new Map())
 //   receive getRichMediaElement({msgId, peerUid, chatType:1, elementId, downSourceType:1, downloadType:1})
@@ -219,7 +219,7 @@ test("receive/refuse/cancel also require force after the crash", async () => {
 
 
 test("online_file.send can target a group with chatType 2", async () => {
-  // NapCat 的 schema 只有 user_id，但 QQ 允许往群发在线文件：传 group_id 时 peer 用
+  // 参考实现的 schema 只有 user_id，但 QQ 允许往群发在线文件：传 group_id 时 peer 用
   // {chatType: 2, peerUid: <群号>}，不需要 uid 解析。
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qsick-online-"));
   const file = path.join(dir, "group.zip");

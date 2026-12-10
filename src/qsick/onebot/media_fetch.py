@@ -1,9 +1,9 @@
 """把媒体 URL 落成本地文件，并读成 base64。
 
-OneBot 的 ``get_record`` / ``get_image`` 按标准应该给调用方**本地文件路径**；NapCat 的实现
+OneBot 的 ``get_record`` / ``get_image`` 按标准应该给调用方**本地文件路径**；参考实现的实现
 是先把元素下载到磁盘（``FileApi.downloadMedia``），再按配置决定是否顺带填 ``base64``。
 QSICK 过去只有「元素下载」那一条路能给路径，调用方只给 ``file``/``file_id`` 时只能回一个
-URL —— 而下游（例如 MaiBot 的 snowluma-adapter）只认 ``base64`` 或本地路径，拿不到字节就
+URL —— 而下游（例如 MaiBot 的 下游适配器）只认 ``base64`` 或本地路径，拿不到字节就
 把整条语音降级成 ``[voice]`` 占位文本。
 
 这里补上缺的那一步：把 URL 取到项目的 ``temp/downloads/`` 下，再把字节转成 base64。

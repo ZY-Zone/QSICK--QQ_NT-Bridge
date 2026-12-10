@@ -1,6 +1,6 @@
 """按域名获取登录凭证（`get_credentials`）。
 
-与 `get_cookies` 共用同一张 cookie jar；token 按 NapCat 固定从 skey 派生，没有 skey 时为 0。
+与 `get_cookies` 共用同一张 cookie jar；token 按参考实现固定从 skey 派生，没有 skey 时为 0。
 `csrf_token` 保留同一个值，给还在用旧字段名的调用方。
 """
 

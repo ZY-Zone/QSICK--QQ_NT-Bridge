@@ -1,7 +1,7 @@
 """删除自己空间里的一条回复（`delete_qzone_reply`）。
 
 与 `delete_qzone_comment` 同一族，只是路由换成 `InteractionWriter/DeleteReply`（0x998a）。
-NapCat 同样没有这个动作。
+参考实现同样没有这个动作。
 
 body 的形状同样是实测的，而且"更完整"的写法是错的：
 

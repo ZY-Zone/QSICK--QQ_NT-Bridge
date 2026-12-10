@@ -290,7 +290,7 @@ class RawMessageStore:
         """按媒体标识反查它所属的那条消息（实例库版，语义同 ``storage.SqliteStore``）。
 
         语音的地址只能通过 NTV2 富媒体取，而那个请求必须知道消息在哪个群/哪个私聊；
-        调用方（例如 snowluma-adapter）调 ``get_record`` 时只带 file/file_id，会话要靠这里反查。
+        调用方（例如 下游适配器）调 ``get_record`` 时只带 file/file_id，会话要靠这里反查。
         """
         needle = str(identifier or "").strip()
         if not needle:

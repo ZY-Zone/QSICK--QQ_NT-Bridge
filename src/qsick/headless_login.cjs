@@ -41,7 +41,7 @@ function createQuickLogin({ getLogin, getState, getLastAccount, initialize, publ
         })
       ]);
       if (revision !== current) throw new LoginError('SUPERSEDED', '登录尝试已失效');
-      // NapCat treats a present errMsg as failure even when result is "0".
+      // The reference implementation treats a present errMsg as failure even when result is "0".
       const errText = result && result.loginErrorInfo && result.loginErrorInfo.errMsg;
       if (!result || (result.result !== 0 && result.result !== '0') || errText) {
         throw new LoginError('LOGIN_REJECTED', errText || 'QQ 未接受快捷登录，可能需要重新扫码验证');

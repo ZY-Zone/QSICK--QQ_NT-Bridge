@@ -1,6 +1,6 @@
 """评论下的回复（`get_qzone_comment_replies`）。
 
-参数与 NapCat 一致：传**完整的父评论对象** `comment`（读详情或评论列表时拿到的那份），而不是只给 id ——
+参数与参考实现一致：传**完整的父评论对象** `comment`（读详情或评论列表时拿到的那份），而不是只给 id ——
 服务端续页需要评论自带的回复游标。`comment_id` 仍接受，作为只想要某一楼时的简化写法。
 """
 from __future__ import annotations

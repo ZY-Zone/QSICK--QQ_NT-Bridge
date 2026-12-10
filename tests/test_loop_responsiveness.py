@@ -66,10 +66,11 @@ def test_packet_inspection_runs_off_the_loop():
     # is that the function raises for bad input and is called through `to_thread`.
     body = "0a00"
     try:
-        data, to_uin = _inspect_packet(body, 2)
+        data, to_uin, from_uin, from_uid = _inspect_packet(body, 2)
     except ValueError:
         return                                          # rejected is fine; the seam is what is tested
-    assert isinstance(data, bytes) and isinstance(to_uin, str)
+    assert isinstance(data, bytes)
+    assert all(isinstance(item, str) for item in (to_uin, from_uin, from_uid))
 
 
 def test_poll_intervals_are_shorter_than_the_old_fixed_delay():

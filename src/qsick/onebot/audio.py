@@ -23,7 +23,7 @@ from typing import Any
 #: SILK 的两种 magic 头（有的实现前面多一个 0x02 帧标记）。
 SILK_MAGIC = (b"#!SILK_V3", b"\x02#!SILK_V3")
 
-#: 解码后统一用 24 kHz 单声道 16 bit——和 snowluma-adapter 的转码链一致。
+#: 解码后统一用 24 kHz 单声道 16 bit——和 下游适配器 的转码链一致。
 PCM_SAMPLE_RATE = 24000
 
 #: 外部 ffmpeg 兜底时最多等多久。
@@ -46,7 +46,7 @@ _PYAV_TARGETS: dict[str, tuple[str | None, str]] = {
     "spx": (None, "spx"),
 }
 
-#: 交给外部 ffmpeg 时按格式补的参数——与 NapCat 的 `convertFile` 保持一致：
+#: 交给外部 ffmpeg 时按格式补的参数——与参考实现的 `convertFile` 保持一致：
 #: AMR 只支持 8 kHz，Speex 用 32 kHz。
 _FFMPEG_ARGS: dict[str, list[str]] = {
     "amr": ["-ac", "1", "-ar", "8000", "-b:a", "12.2k", "-f", "amr"],
@@ -166,7 +166,7 @@ def ffmpeg_path() -> str | None:
 
 
 def _encode_with_ffmpeg(wav_bytes: bytes, out_format: str) -> bytes:
-    """外部 ffmpeg 兜底。参数与 NapCat 的 `convertFile` 保持一致。
+    """外部 ffmpeg 兜底。参数与参考实现的 `convertFile` 保持一致。
 
     不传 `-hide_banner`：那是较新版本的选项，老构建会整条命令报 "Unrecognized option"。
     """

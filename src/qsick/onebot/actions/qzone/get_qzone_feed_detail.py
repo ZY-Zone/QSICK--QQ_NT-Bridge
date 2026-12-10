@@ -1,4 +1,4 @@
-"""同 `get_qzone_msg_detail`；NapCat 之外的名字，调用方用哪个都行。"""
+"""同 `get_qzone_msg_detail`；参考实现之外的名字，调用方用哪个都行。"""
 from __future__ import annotations
 
 from typing import Any

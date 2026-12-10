@@ -3,7 +3,7 @@
 这些事件以前完全不存在。QQ NT 没有"群成员变更"回调，变更是以**灰条消息**的形式到达的
 （`elementType` 8），所以提取器读的是同一条原始消息。
 
-测试喂的是按 NapCat 解出并写进 `headless_notices.cjs` 注释里的那些结构。它们是**形状**测试，
+测试喂的是按参考实现解出并写进 `headless_notices.cjs` 注释里的那些结构。它们是**形状**测试，
 不是真实抓包：能证明的是"字段这么放，就会得到这个通知"，证明不了"QQ 一定这么放"。抓包之后
 应当补一组真实报文。
 """
@@ -77,7 +77,7 @@ class TestGroupNameChange:
     def test_it_becomes_a_notify_group_name(self):
         """OneBot v11 的群改名是 `notice_type=notify` + `sub_type=group_name`，字段 `name_new`。
 
-        NapCat 的 `OB11GroupNameEvent` 就是这么发的。以前发 `notice.group_name` + `group_name`，
+        参考实现的 `OB11GroupNameEvent` 就是这么发的。以前发 `notice.group_name` + `group_name`，
         按规范监听的客户端一个字段都读不到。
         """
         out = _run(message(group_tip({"type": 5, "groupName": "新群名", "memberUid": "u_admin"})))
@@ -157,7 +157,7 @@ class TestMemberChange:
     def test_a_dissolved_group(self):
         """解散是 `group_decrease` 的 `sub_type=disband`，不是独立的 `group_disband`。
 
-        OneBot v11 没有 `group_disband` 通知类型；NapCat 把消息类型 129 映射到 `group_decrease`
+        OneBot v11 没有 `group_disband` 通知类型；参考实现把消息类型 129 映射到 `group_decrease`
         的 disband 子类型。Milky 那边有独立事件，由适配器再拆回去。
         """
         for kind in (2, 10):
@@ -285,7 +285,7 @@ class TestTitleChange:
     def test_a_title_change_is_read_from_the_fixed_slots(self):
         # The tail item's text is what identifies the tip -- it carries no busiId worth matching on.
         # OneBot v11 spells this `notice_type=notify` + `sub_type=title`; there is no
-        # `notice.group_title` (NapCat's `OB11GroupTitleEvent` agrees).
+        # `notice.group_title` (the reference implementation's `OB11GroupTitleEvent` agrees).
         out = _run(message(self._tip([
             {"txt": "x"}, {"txt": "", "param": ["u_member"]}, {"txt": "x"},
             {"txt": "大佬"}, {"txt": "头衔"}])))
@@ -357,7 +357,7 @@ class TestEssence:
     def test_an_essence_change_reads_the_sequence_out_of_the_url(self):
         """`essence`，不是 `group_essence`：OneBot v11 这条通知不带 `group_` 前缀。
 
-        NapCat 的 `OB11GroupEssenceEvent` 用的也是 `notice_type = 'essence'`。
+        参考实现的 `OB11GroupEssenceEvent` 用的也是 `notice_type = 'essence'`。
         """
         out = _run(message(self._tip(
             "https://x/y?groupCode=%s&msgSeq=555" % ACCOUNTS.group_text)))
@@ -400,7 +400,7 @@ def friend_tip(busi: str = "19324") -> dict:
 class TestFriendAdd:
     """`friend_add` 不是独立回调：它是一条私聊灰条，busiId 19324，tip 正文不写对方。
 
-    对方是消息的 peer——NapCat 的 `parsePrivateMsgEvent` 也是这么取的。
+    对方是消息的 peer——参考实现的 `parsePrivateMsgEvent` 也是这么取的。
     """
 
     def test_a_private_friend_tip_names_the_peer(self):
@@ -441,7 +441,7 @@ def friend_tip(busi: str = "19324") -> dict:
 class TestFriendAdd:
     """`friend_add` 不是独立回调：它是一条私聊灰条，busiId 19324，tip 正文不写对方。
 
-    对方是消息的 peer——NapCat 的 `parsePrivateMsgEvent` 也是这么取的。
+    对方是消息的 peer——参考实现的 `parsePrivateMsgEvent` 也是这么取的。
     """
 
     def test_a_private_friend_tip_names_the_peer(self):

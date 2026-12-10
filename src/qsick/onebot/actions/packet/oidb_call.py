@@ -34,7 +34,7 @@ async def oidbcall(ctx: Any, command: int = 0, sub_command: int = 0,
         if style not in ("plain", "trpc", "lower"):
             raise ActionError("style must be one of plain / trpc / lower")
         params["style"] = style
-    # `isReserved` is per command, not a constant: 0x8FC_2 is built with 0 by NapCat's own builder and
+    # `isReserved` is per command, not a constant: 0x8FC_2 is built with 0 by the reference implementation's own builder and
     # a wrong value makes the server reject the packet as unparsable instead of explaining itself.
     if reserved is not None:
         if int(reserved) not in (0, 1):

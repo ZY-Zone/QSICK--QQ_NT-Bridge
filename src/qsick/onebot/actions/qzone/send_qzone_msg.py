@@ -16,7 +16,7 @@ from ...registry import ActionError
 from ... import models
 from ._common import QzoneAction, client
 
-#: 与 NapCat 一致：1 所有人 / 4 好友 / 16 部分好友 / 64 仅自己 / 128 部分好友不可见。
+#: 与参考实现一致：1 所有人 / 4 好友 / 16 部分好友 / 64 仅自己 / 128 部分好友不可见。
 UGC_RIGHTS = (1, 4, 16, 64, 128)
 
 

@@ -6,7 +6,7 @@
  * the message service, which sends an arbitrary SSO packet and resolves with
  * `{ rspbuffer }`. That single method is enough to speak OIDB.
  *
- * Contracts (NapCat): napcat-core/packet/client/nativeClient.ts sendPacket,
+ * Contracts: the reference implementation sendPacket,
  * packet/transformer/oidb/oidbBase.ts for the OIDB envelope, and
  * packet/transformer/proto/oidb/Oidb.0x9067_202.ts for FetchRkey.
  */
@@ -175,7 +175,7 @@ async function sendOidb(getMsgService, cmd, subCmd, body, timeoutMs = 10000, sty
   if (!service || typeof service.sendSsoCmdReqByContend !== 'function') {
     throw new Error('sendSsoCmdReqByContend is unavailable on this QQ build');
   }
-  // `isReserved` varies per command: 0x8FC_2 is sent with 0 by NapCat's builder, and a wrong
+  // `isReserved` varies per command: 0x8FC_2 is sent with 0 by the reference implementation's builder, and a wrong
   // value makes the server reject the packet as unparsable rather than say what was wrong.
   const packet = encodeOidb(cmd, subCmd, body, reserved);
   // Which naming style routes is a property of the command, not a global fact: 0x9067 answers to

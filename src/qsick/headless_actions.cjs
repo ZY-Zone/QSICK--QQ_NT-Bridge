@@ -1,8 +1,8 @@
 'use strict';
 
-/* Independent adapter against LOCAL NapCatQQ-4.18.42 contracts (not its implementation):
- * napcat-core/services/{NodeIKernel{Group,Buddy,Profile,Msg}Service,common}.ts,
- * napcat-core/listeners/NodeIKernelGroupListener.ts, types/{group,user}.ts.
+/* Independent adapter against the local client's contracts (not its implementation):
+ * its service interfaces,
+ * and its types.
  * GeneralCallResult requires result=0; getAllMemberList uses errCode=0 and
  * result.infos; cache/profile-map methods return payloads, not status envelopes.
  * getGroupList/getGroupDetailInfo ACKs are NOT data: correlated events are required.
@@ -150,27 +150,27 @@ const ALIASES = Object.freeze({
   send_group_forward_msg: 'forward.send', send_private_forward_msg: 'forward.send',
   send_forward_msg: 'forward.send',
   upload_forward_msg: 'forward.send', forward_group_single_msg: 'forward.send',
-  // 在线文件：五个 OneBot 动作名都映射到 `online_file.*` 载荷 op（NapCat 的动作名保留）。
+  // 在线文件：五个 OneBot 动作名都映射到 `online_file.*` 载荷 op（参考实现的动作名保留）。
   get_online_file_msg: 'online_file.list', send_online_file: 'online_file.send',
   receive_online_file: 'online_file.receive', refuse_online_file: 'online_file.refuse',
   cancel_online_file: 'online_file.cancel',
-  // Group files. Names follow OneBot/NapCat so existing callers keep working.
+  // Group files. Names follow OneBot/the reference implementation so existing callers keep working.
   get_group_root_files: 'group.file.list', get_group_files_by_folder: 'group.file.list',
   get_group_file_system_info: 'group.file.count', get_group_file_count: 'group.file.count',
   // Delete goes through the OIDB path, not the kernel one.
   //
   // RichMediaService.deleteGroupFile exists in the method list but is not callable on this client -- the
   // kernel variant fails with "Required Group service methods are unavailable". The OIDB variant is the
-  // one NapCat uses anyway, so the alias points at it and callers get a working delete under the plain
+  // one the reference implementation uses anyway, so the alias points at it and callers get a working delete under the plain
   // OneBot name.
   get_group_file_info: 'group.file.info', delete_group_file: 'group.file.delete.oidb',
   get_group_file_url: 'group.file.download', get_group_file_download_url: 'group.file.download',
-  // NapCat / OneBot name for creating a group file. It is the action the reference implementation uses,
+  // The OneBot name for creating a group file. It is the action the reference implementation uses,
   // so accepting it directly is the point of the op.
   upload_group_file: 'group.file.upload', upload_group_file_to_folder: 'group.file.upload',
   create_group_file_folder: 'group.folder.create', delete_group_folder: 'group.folder.delete',
   rename_group_file: 'group.file.rename.oidb', move_group_file: 'group.file.move.oidb',
-  // NapCat's name for kicking off a transfer of a group file to the local client. It is the kernel
+  // The OneBot name for kicking off a transfer of a group file to the local client. It is the kernel
   // transGroupFile call, which the RichMedia service exposes directly.
   trans_group_file: 'group.file.trans', transfer_group_file: 'group.file.trans',
   search_group_file: 'group.file.search',
@@ -239,7 +239,7 @@ const UNRESOLVED = Object.freeze({
   // which already carries clientKey + keyIndex. This entry stays as the honest answer for a direct
   // `cookies` call, since the payload itself still has no request layer.
   //
-  // NapCat builds them by issuing an HTTPS request to a QQ endpoint with the client's own credentials
+  // The reference implementation builds them by issuing an HTTPS request to a QQ endpoint with the client's own credentials
   // (`UserApi.getCookies` -> `RequestUtil.HttpsGetCookies`), then deriving bkn from skey/p_skey. That needs a
   // request layer carrying the right login headers, which this payload does not have -- so returning anything
   // here would be a guess, and a wrong bkn silently breaks every qzone/web feature that consumes it.
@@ -247,7 +247,7 @@ const UNRESOLVED = Object.freeze({
   'credentials': 'Credentials are derived from those same cookies; unavailable for the same reason',
   // Group honors are in the same boat, which is not obvious from the action name.
   //
-  // NapCat's `getGroupHonorInfo` (napcat-core/apis/webapi.ts) builds every list from
+  // The reference implementation's `getGroupHonorInfo` builds every list from
   // `UserApi.getCookies('qun.qq.com')` plus HTTP requests to the honor endpoint. It is not a kernel call, so
   // there is nothing to forward -- it fails for the same reason `cookies` does.
   'group.honor': 'Group honors are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupHonorInfo); no kernel equivalent',
@@ -260,8 +260,8 @@ const UNRESOLVED = Object.freeze({
   // their download commands.
   // Group notices are the third member of the cookies family, despite living under group.*.
   //
-  // NapCat reads them with `RequestUtil.HttpGetJson` against the qun.qq.com notice endpoint
-  // (napcat-core/apis/webapi.ts `getGroupNotice`), and writes them the same way. No kernel method involved.
+  // The reference implementation reads them with `RequestUtil.HttpGetJson` against the qun.qq.com notice endpoint
+  // (the reference implementation `getGroupNotice`), and writes them the same way. No kernel method involved.
   '_get_group_notice': 'Group notices are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupNotice); no kernel equivalent',
 });
 const REQUIREMENTS = Object.freeze({
@@ -312,9 +312,9 @@ const REQUIREMENTS = Object.freeze({
   'message.history': ['Msg', 'getLatestDbMsgs'],
   // Reading a message back by id, and paging a conversation's history.
   //
-  // NapCat does both through the same kernel service: `message.get` is `getMsgsByMsgId(peer, [msgId])` after
+  // The reference implementation does both through the same kernel service: `message.get` is `getMsgsByMsgId(peer, [msgId])` after
   // resolving the peer from its msgId index, and history is `getMsgsIncludeSelf(peer, msgId, count, order)` or
-  // `getAioFirstViewLatestMsgs(peer, count)` when no anchor is given (napcat-core/apis/msg.ts:23,204).
+  // `getAioFirstViewLatestMsgs(peer, count)` when no anchor is given.
   //
   // The peer lookup for `message.get` comes from `messageRefs`, which already stores the native record per
   // received message -- the raw record carries `chatType` and `peerUid`, so no separate index is needed.
@@ -324,24 +324,24 @@ const REQUIREMENTS = Object.freeze({
   // Group files live on RichMediaService, not GroupService.
   //
   // GroupService has 243 methods and only two mention files, both about sharing a group card. The
-  // real location is confirmed by measurement and by NapCat's own wrapper: the method is on
+  // real location is confirmed by measurement and by the reference implementation's own wrapper: the method is on
   // RichMediaService while the event is delivered through MsgService's ordinary listener, so the
   // service name here is 'RichMedia' but the listener functions come from 'Msg'.
   'group.file.list': ['RichMedia', 'Msg', 'getGroupFileList'],
   'group.file.count': ['RichMedia', 'batchGetGroupFileCount'],
   'group.file.info': ['RichMedia', 'getGroupFileInfo'],
   'group.file.delete': ['RichMedia', 'deleteGroupFile'],
-  // OIDB variants, matching NapCat's packet layout byte for byte. NapCat drives delete/rename/move
+  // OIDB variants, matching the reference implementation's packet layout byte for byte. the reference implementation drives delete/rename/move
   // over OIDB 0x6D6 sub-services 3/4/5 rather than through kernel services, so a caller checking
-  // parity with NapCat wants these; the kernel ones above remain the convenient default.
+  // parity with the reference implementation wants these; the kernel ones above remain the convenient default.
   'group.file.delete.oidb': ['Msg', 'sendSsoCmdReqByContend'],
   'group.file.rename.oidb': ['Msg', 'sendSsoCmdReqByContend'],
   'group.file.move.oidb': ['Msg', 'sendSsoCmdReqByContend'],
   'group.file.delete.kernel': ['RichMedia', 'deleteGroupFile'],
   // Kick off a transfer of a group file to the local client.
   //
-  // NapCat routes this through the kernel (GroupApi.transGroupFile -> RichMediaService.transGroupFile)
-  // rather than OIDB, so there is no packet to build. It is the operation behind NapCat's
+  // The reference implementation routes this through the kernel (GroupApi.transGroupFile -> RichMediaService.transGroupFile)
+  // rather than OIDB, so there is no packet to build. It is the operation behind the reference implementation's
   // trans_group_file action, and it is separate from group.file.download: that one yields a URL, this
   // one asks the client to fetch the file into its own transfer pipeline.
   'group.file.trans': ['RichMedia', 'transGroupFile'],
@@ -421,7 +421,7 @@ const REQUIREMENTS = Object.freeze({
   // parameter object {groupCode, msgId, msgSeq, msgRandom}. The listing entry points return errCode 5
   // on a 3-person group, a 59-person group and a 126-person group alike -- an account-level
   // restriction, not an empty list -- and the two-argument form never settles at all. There is no
-  // cookie getter in the session either, so NapCat's HTTP fallback (qun.qq.com with cookies) is not
+  // cookie getter in the session either, so the reference implementation's HTTP fallback (qun.qq.com with cookies) is not
   // reachable from here.
   //
   // So the list op is registered but reports why it cannot answer, instead of pretending.
@@ -468,8 +468,8 @@ const REQUIREMENTS = Object.freeze({
   // 闪传（文件集）：两步都走内核服务，不是 OIDB。
   'flash.list': ['FlashTransfer', 'getFileList'],
   'flash.file_url': ['FlashTransfer', 'getFileList', 'startFileTransferUrl'],
-  // 在线文件（QQ 的"在线文件"通道）：没有独立服务，NapCat 全部走 Msg 服务
-  // （napcat-core/apis/online.ts）。接收侧的方法名与 C2C 的下载复用同一族：
+  // 在线文件（QQ 的"在线文件"通道）：没有独立服务，参考实现全部走 Msg 服务
+  // （参考实现）。接收侧的方法名与 C2C 的下载复用同一族：
   //   getOnlineFileMsgs(peer) / getRichMediaElement(body) / refuseGetRichMediaElement(body)
   // 发送侧是 `sendMsg('0', peer, [elementType 23], new Map())` + 轮询确认，取消是
   // `cancelSendMsg(peer, msgId)`。
@@ -885,7 +885,7 @@ function createActionDispatcher(options = {}) {
   // Group-file calls: method on RichMediaService, result through MsgService's listener.
   //
   // The split is not guesswork. Measured on a live client: RichMediaService has no listener methods
-  // at all, and getGroupFileList returns a plain number (a request id) rather than data. NapCat's
+  // at all, and getGroupFileList returns a plain number (a request id) rather than data. the reference implementation's
   // own wrapper shows the intended pairing --
   //
   //     callNormalEventV2('NodeIKernelRichMediaService/getGroupFileList',
@@ -1011,12 +1011,12 @@ function createActionDispatcher(options = {}) {
   // asks for this on every message (permission checks, card lookups), so serving it straight from the kernel
   // made every command take tens of seconds.
   //
-  // NapCat keeps exactly this cache (`GroupApi.groupMemberCache`) and only refetches when it is missing or
+  // The reference implementation keeps exactly this cache (`GroupApi.groupMemberCache`) and only refetches when it is missing or
   // the caller passes `no_cache`; the O(1) serve is the whole reason its commands are responsive.
   //
   // Freshness: `onGroupMemberListUpdate` bumps a version token in `global.__qsickMemberVersion` (written by
   // the injected listener), and a different token invalidates the entry immediately. That is stricter than
-  // NapCat, whose cache lives for the whole process regardless of membership changes.
+  // the reference implementation's cache, which lives for the whole process regardless of membership changes.
   const memberCache = new Map();
   const memberInflight = new Map();
   // 60 s, deliberately the same as the Python layer's action cache (`runtime._ACTION_CACHE_TTL`).
@@ -1218,7 +1218,7 @@ function createActionDispatcher(options = {}) {
       const buddy = service(s, 'Buddy', completeFacts ? ['getBuddyListFromCache', 'hasBuddyList'] : ['getBuddyListFromCache']);
       const profile = service(s, 'Profile', ['getCoreAndBaseInfo']);
       if (typeof buddy.hasBuddyList === 'function' && buddy.hasBuddyList() !== true) fail('NOT_READY', 'Buddy cache has not been initialized');
-      // The native binding asserts argc == 2 even though NapCat's own TypeScript declaration shows a
+      // The native binding asserts argc == 2 even though the reference implementation's own TypeScript declaration shows a
       // single `reqType` parameter. Calling with one argument throws
       //
       //     assertion (argc == 2) failed:
@@ -1265,7 +1265,7 @@ function createActionDispatcher(options = {}) {
       // deliberately not an OIDB envelope: its payload is protobuf field 2 = subCommand and
       // field 3 = a JSON request, which is why it goes through sendSsoCmdReqByContend directly.
       //
-      // Contract: NapCatQQ GetUnidirectionalFriendList.ts and SnowLuma
+      // Contract: the reference client GetUnidirectionalFriendList.ts and the other reference implementation
       // oidb-services/profile/get-unidirectional-friend-list.ts, both validated on this client.
       const svc = service(s, 'Msg', ['sendSsoCmdReqByContend']);
       const oidb = require('./headless_oidb.cjs');
@@ -1415,7 +1415,7 @@ function createActionDispatcher(options = {}) {
       return { nickname, personal_note: personalNote, sex, ok: true };
     }
     if (op === 'friend.delete.oidb') {
-      // 0x126B_0 is the packet NapCat/SnowLuma use for friend deletion. The kernel's
+      // 0x126B_0 is the packet the two reference implementations use for friend deletion. The kernel's
       // delBuddy currently answers `req0x47d code=18 "取资料失败"` for a normal friend on
       // this build, so the OIDB form is the fallback that can actually complete.
       const userId = id(p.user_id, 'user_id');
@@ -1482,7 +1482,7 @@ function createActionDispatcher(options = {}) {
       fail('UNSUPPORTED', 'set_peer_pin supports only friend and group scenes');
     }
     if (op === 'modify_custom_face') {
-      // 改一条收藏表情的描述。NapCat 的 `set_custom_face_desc` 就是这个：
+      // 改一条收藏表情的描述。参考实现的 `set_custom_face_desc` 就是这个：
       // `MsgApi.modifyFavEmojiDesc([{emojiId, resId, md5, desc}])`。
       //
       // 这个 op 之前根本不存在——动作在 Python 侧声明为 implemented，载荷却回
@@ -1502,7 +1502,7 @@ function createActionDispatcher(options = {}) {
       return { emoji_id: emojiId, res_id: resId, md5: normalizedMd5, desc };
     }
     if (op === 'fetch_ptt_text') {
-      // 语音转文字。与 NapCat 的 `fetch_ptt_text` 同一套三步：
+      // 语音转文字。与参考实现的 `fetch_ptt_text` 同一套三步：
       //
       //   1. 用 messageRefs 找到那条消息的 peer（native 的 getMsgsByMsgId 要 peer）；
       //   2. `translatePtt2Text(msgId, peer, pttElement)` 让客户端去要转写结果；
@@ -1547,7 +1547,7 @@ function createActionDispatcher(options = {}) {
     if (op === 'set_group_sign') {
       // 群打卡。客户端没有对应内核方法，只能走 OIDB：0xEB7_1。
       //
-      // 布局来自 NapCat（`packet/transformer/action/GroupSign.ts` 与 `Oidb.0xEB7`）：
+      // 布局来自参考实现（`packet/transformer/action/GroupSign.ts` 与 `Oidb.0xEB7`）：
       //
       //     1 uin(string)   2 groupUin(string)   3 version("9.0.90")
       //
@@ -1611,7 +1611,7 @@ function createActionDispatcher(options = {}) {
     // and `get_friend_msg_history` answering "Unsupported operation". A consumer that quotes a message or asks
     // for context therefore failed with nothing useful to fall back on.
     //
-    // Shapes follow NapCat: `message.get` resolves the peer from the msgId index and returns the message
+    // Shapes follow the reference implementation: `message.get` resolves the peer from the msgId index and returns the message
     // itself, while history returns `{ messages: [...] }`. Both come back normalized, so the Python side runs
     // them through the same `message_json_payload` that received messages use.
     if (op === 'message.read') {
@@ -1698,7 +1698,7 @@ function createActionDispatcher(options = {}) {
     if (op === 'message.get') {
       const msgId = id(p.message_id, 'message_id', true);
       const ref = options.messageRefs instanceof Map ? options.messageRefs.get(msgId) : undefined;
-      // No record means no peer, and a message cannot be fetched without one. NapCat answers "娑堟伅涓嶅瓨鍦?
+      // No record means no peer, and a message cannot be fetched without one. 参考实现 answers "娑堟伅涓嶅瓨鍦?
       // here for the same reason: the id was never seen in this session.
       if (!ref) fail('NOT_FOUND', '娑堟伅涓嶅瓨鍦? this message id was never seen in this session', { message_id: msgId });
       if (!object(ref.peer) || ![1, 2].includes(ref.peer.chatType)) badResult('Invalid native message reference');
@@ -1721,7 +1721,7 @@ function createActionDispatcher(options = {}) {
       const peerId = isGroup ? id(p.group_id, 'group_id', true) : id(p.user_id, 'user_id', true);
       const count = Math.max(1, Math.min(100, Number(p.count) || 20));
       const reverse = bool(p, 'reverse_order') || bool(p, 'reverseOrder');
-      // `message_seq` is the anchor. NapCat treats "absent", "0" and "" alike: all mean "latest".
+      // `message_seq` is the anchor. the reference implementation treats "absent", "0" and "" alike: all mean "latest".
       const rawSeq = p.message_seq;
       const hasSeq = rawSeq !== undefined && rawSeq !== null
         && !(String(rawSeq) === '' || String(rawSeq) === '0');
@@ -1758,7 +1758,7 @@ function createActionDispatcher(options = {}) {
           //
           // `get_msg` resolves a message's peer from this map, and without indexing history results it could
           // only answer for messages that arrived while this process was running -- so quoting anything older
-          // returned "娑堟伅涓嶅瓨鍦?. NapCat's MessageUnique accumulates the same way, from every message it maps.
+          // returned "娑堟伅涓嶅瓨鍦?. 参考实现的 MessageUnique accumulates the same way, from every message it maps.
           try {
             if (mapped.native && options.messageRefs instanceof Map) {
               options.messageRefs.set(mapped.message_id, mapped.native);
@@ -1830,7 +1830,7 @@ function createActionDispatcher(options = {}) {
       // 闪传按 `file_set_id` 寻址，既不是群也不是私聊；不豁免会在到达自己的分支前
       // 先被 group_id 预检拒掉（实测：`group_id must be a positive canonical decimal ID`）。
       'flash.list', 'flash.file_url',
-      // 在线文件按 user_id 寻址（NapCat 的 schema 只有 user_id，全部是私聊），
+      // 在线文件按 user_id 寻址（参考实现的 schema 只有 user_id，全部是私聊），
       // 同样不该被 group_id 预检挡在前面。
       'online_file.list', 'online_file.send', 'online_file.receive', 'online_file.refuse',
       'online_file.cancel',
@@ -2083,7 +2083,7 @@ function createActionDispatcher(options = {}) {
         invalid('style must be one of plain / trpc / lower');
       }
       // `isReserved` is not a constant across commands: 0x8FC_2 (set a member's title) is sent with
-      // 0 by NapCat's own builder, and always writing 1 makes the server reject the packet.
+      // 0 by the reference implementation's own builder, and always writing 1 makes the server reject the packet.
       const reserved = p.reserved === undefined ? 1
         : integer(p.reserved, 'reserved', 0, 1);
       // Prefer the binary-safe path: `headless_groupfile.sendOidbRaw` installs the napi2native
@@ -2314,7 +2314,7 @@ function createActionDispatcher(options = {}) {
       // pictures does not answer for voice either (HTTP 400 for appid 1403, with and without a
       // token), because voice is served by NTV2 rich media: OIDB 0x126E_200 for a group and
       // 0x126D_200 for a private chat, both replying with `{domain, urlPath, rKeyParam}` that
-      // concatenate into the address (NapCat's `DownloadGroupPtt` / `DownloadPtt`).
+      // concatenate into the address (the reference implementation's `DownloadGroupPtt` / `DownloadPtt`).
       //
       // Only `record` and `video` are implemented here. Pictures already resolve through their own
       // rkey route, and files have dedicated commands (`group.file.download` /
@@ -2713,7 +2713,7 @@ function createActionDispatcher(options = {}) {
       //     errMsg, fileLists: [{ fileList: [...] }] } }
       //   对选中的**文件对象**调 startFileTransferUrl -> { url }
       //
-      // 两条都是 NapCat 的形状（`apis/flash.ts: getFileListBySetId` / `getFileTransUrl`），
+      // 两条都是参考实现的形状（`apis/flash.ts: getFileListBySetId` / `getFileTransUrl`），
       // `sceneType = 1` 与 `count = 18` 在它那里是硬编码的，这里照抄并注明。
       //
       // 关键：`startFileTransferUrl` 只收一个参数，且必须是 fileList 里的**对象**。
@@ -2844,7 +2844,7 @@ function createActionDispatcher(options = {}) {
       if (chatType === 1 && (typeof peerUid !== 'string' || !/^u_[A-Za-z0-9_-]+$/.test(peerUid))) {
         fail('UNSUPPORTED', 'No verified private-peer UID mapping for this media download');
       }
-      // 路径可以留空：NapCat 自己的 downloadMedia(..., '') 就是"用默认位置"。
+      // 路径可以留空：参考实现自己的 downloadMedia(..., '') 就是"用默认位置"。
       // 之前按非空校验，所有传空串的调用方（get_image / get_record）都被挡在这里。
       const filePath = p.file_path === undefined || p.file_path === null
         ? ''
@@ -2889,15 +2889,15 @@ function createActionDispatcher(options = {}) {
     }
     if (op === 'online_file.list' || op === 'online_file.send' || op === 'online_file.receive'
         || op === 'online_file.refuse' || op === 'online_file.cancel') {
-      // QQ 的"在线文件"没有独立服务，NapCat 全部走 Msg 服务（napcat-core/apis/online.ts）：
+      // QQ 的"在线文件"没有独立服务，参考实现全部走 Msg 服务（参考实现）：
       //   list    getOnlineFileMsgs(peer)                                -> { msgList: [...] }
       //   send    sendMsg('0', peer, [{elementType:23, fileElement:{fileName,filePath,fileSize}}], new Map())
-      //           然后每 1s 轮询 getOnlineFileMsgs，直到出现同名元素（NapCat 也是这么确认的）
+      //           然后每 1s 轮询 getOnlineFileMsgs，直到出现同名元素（参考实现也是这么确认的）
       //   receive getRichMediaElement({msgId, peerUid, chatType:1, elementId, downSourceType:1, downloadType:1})
       //   refuse  refuseGetRichMediaElement（同一形状）
       //   cancel  cancelSendMsg(peer, msgId)
       //
-      // 目标：NapCat 的五个 schema 只有 `user_id`（在线文件在它那里是私聊专属），但 QQ 本身
+      // 目标：参考实现的五个 schema 只有 `user_id`（在线文件在它那里是私聊专属），但 QQ 本身
       // 允许往群发在线文件。传 `group_id` 就按 chatType 2 走、peerUid 直接用群号；传 `user_id`
       // 仍是 chatType 1 + u_… 的 uid 解析（解析不出来就 UNSUPPORTED，不把号码当 uid 递进去）。
       const groupId = p.group_id === undefined || p.group_id === null || String(p.group_id) === ''
@@ -2982,7 +2982,7 @@ function createActionDispatcher(options = {}) {
         // 3905548034`（QQ 进程本身没退）。也就是说这个同步调用阻塞了注入侧的事件循环，
         // pipe 的服务线程跟着停摆。
         //
-        // NapCat 的注释写着 wrapper 的 sendMsg "根本不返回（会卡死）"，它是靠不等待返回值 +
+        // 参考实现的注释写着 wrapper 的 sendMsg "根本不返回（会卡死）"，它是靠不等待返回值 +
         // 轮询 getOnlineFileMsgs 工作的；我们这里是同一个 JS 线程，阻塞就等于整体停摆。
         // 所以默认拒绝，只在调用方显式 `force: true` 时才真的发——留给以后验证，
         // 不让一条普通调用顺手把会话打死。
@@ -3007,7 +3007,7 @@ function createActionDispatcher(options = {}) {
           elementId: '',
           fileElement: { fileName, filePath: sourcePath, fileSize: String(size) },
         }];
-        // wrapper 的 sendMsg 不返回（NapCat 的注释写着"根本不返回"），所以这里不等它，
+        // wrapper 的 sendMsg 不返回（参考实现的注释写着"根本不返回"），所以这里不等它，
         // 失败留给后面的轮询去暴露：确认不到就如实说"已交给 QQ，但没在 10s 内出现在在线文件列表里"。
         try {
           msg.sendMsg('0', peer, element, new Map());
@@ -3015,7 +3015,7 @@ function createActionDispatcher(options = {}) {
           fail('SERVICE_ERROR', String((error && error.message) || error));
         }
         // 群聊没有可轮询的列表：发出去之后只能等消息流确认（elementType 23 的 onlinefile 段）。
-        // 私聊仍按 NapCat 的方式轮询 getOnlineFileMsgs，但次数压到动作预算之内
+        // 私聊仍按参考实现的方式轮询 getOnlineFileMsgs，但次数压到动作预算之内
         // （之前 10×1s 超过了 dispatcher 的超时，明明发成功却报 timed out）。
         const attempts = groupId === null ? 4 : 1;
         const interval = groupId === null ? 800 : 1200;
@@ -3062,7 +3062,7 @@ function createActionDispatcher(options = {}) {
       }
       const messageId = String(text(p.msg_id ?? p.message_id, 'msg_id'));
       if (op === 'online_file.cancel') {
-        // cancel 只认 msg_id；NapCat 用的也是 cancelSendMsg(peer, msgId)。
+        // cancel 只认 msg_id；参考实现用的也是 cancelSendMsg(peer, msgId)。
         await msg.cancelSendMsg(peer, messageId);
         if (session() !== s) fail('NOT_READY', 'QQNT session changed during online-file cancel');
         return { user_id: userId || 0, group_id: groupId || 0, message_id: messageId, cancelled: true };
@@ -3293,7 +3293,7 @@ function createActionDispatcher(options = {}) {
         // Milky 的 IncomingForwardedMessage 要 `message_seq` 与 `avatar_url`，而 OneBot 的
         // node 段只要 user_id/nickname/content——所以这两个字段是给 Milky 用的附加信息，
         // OneBot 消费者忽略即可。`seq` 来自原生 `msgSeq`（codec 已经解析）。
-        // 头像用公开的 qlogo 模板（与 NapCat 一致），不需要 rkey；uid 取不到就不编地址。
+        // 头像用公开的 qlogo 模板（与参考实现一致），不需要 rkey；uid 取不到就不编地址。
         const senderUin = String(mapped.sender.uin || '');
         nodes.push({ type: 'node', data: {
           user_id: Number(senderUin) || 0,
@@ -3358,9 +3358,9 @@ function createActionDispatcher(options = {}) {
       // OneBot callers build `node` segments instead, and a node's content has to be materialized before it
       // has an id -- so `source` cannot describe it. Testing for node segments rather than for `source`
       // keeps a caller that sends both from being routed into a branch that would reject every entry.
-      // OneBot names this field ``messages``; NapCat's action wrapper also
+      // OneBot names this field ``messages``; the reference implementation's action wrapper also
       // accepts ``message``. QSICK advertises the former but must accept the
-      // latter so a NapCat-profile consumer can forward without special-casing.
+      // latter so a the reference implementation-profile consumer can forward without special-casing.
       const forwardEntries = Array.isArray(p.messages)
         ? p.messages
         : (Array.isArray(p.message) ? p.message : null);
@@ -3386,9 +3386,9 @@ function createActionDispatcher(options = {}) {
         //
         // A node carries either a message id (`data.id`) or message *content* (`data.content`). The
         // merged-forward call resolves bodies from the local store by msgId, so content has to become a real
-        // message before it can be forwarded. NapCat does exactly that: it sends each node's content to
+        // message before it can be forwarded. The reference implementation does exactly that: it sends each node's content to
         // itself -- a C2C message to its own uid -- and then forwards the resulting ids with itself as the
-        // source conversation (napcat-onebot/action/msg/SendMsg.ts, `handleForwardedNodes`).
+        // source conversation.
         //
         // This used to be a flat refusal, which made every go-cqhttp-shaped `send_group_forward_msg` /
         // `send_private_forward_msg` fail. That is the shape real plugins send -- Yunzai's update plugin
@@ -3444,7 +3444,7 @@ function createActionDispatcher(options = {}) {
       const dstContact = { chatType: dstType, peerUid: String(dstPeer), guildId: '' };
       // The last argument is a Map, not a plain object.
       //
-      // NapCat's measured call (napcat-core/apis/msg.ts `multiForwardMsg`):
+      // The reference implementation's measured call (the reference implementation `multiForwardMsg`):
       //
       //     multiForwardMsgWithComment(msgInfos, srcPeer, destPeer, [], new Map())
       //
@@ -3511,7 +3511,7 @@ function createActionDispatcher(options = {}) {
       if (session() !== s) fail('NOT_READY', 'QQNT session changed during forward send');
       // The ack carries no message id; the card is published asynchronously.
       //
-      // NapCat gets the id by waiting on `NodeIKernelMsgListener/onMsgInfoListUpdate` for a message from this
+      // The reference implementation gets the id by waiting on `NodeIKernelMsgListener/onMsgInfoListUpdate` for a message from this
       // peer. The dispatcher has no event bus, so it asks the same service for the newest message instead and
       // accepts it only if it appeared after the call started. Bounded on purpose: a client that cannot answer
       // still gets `message_id: 0` rather than a stalled action.
@@ -3624,11 +3624,11 @@ function createActionDispatcher(options = {}) {
     if (op === 'group.file.delete.oidb'
         || op === 'group.file.rename.oidb'
         || op === 'group.file.move.oidb') {
-      // OIDB variants of delete / rename / move, matching NapCat's packet layout.
+      // OIDB variants of delete / rename / move, matching the reference implementation's packet layout.
       //
       // The kernel methods (RichMediaService.deleteGroupFile and friends) already work and stay as the
-      // default. These exist because NapCat drives the same operations over OIDB 0x6D6 with
-      // sub-services 3/4/5, and a caller that wants byte-for-byte parity with NapCat needs that path.
+      // default. These exist because the reference implementation drives the same operations over OIDB 0x6D6 with
+      // sub-services 3/4/5, and a caller that wants byte-for-byte parity with the reference implementation needs that path.
       // The send path also needs the native hook, since the reply carries binary fields.
       const groupId = id(p.group_id, 'group_id');
       const fileId = text(p.file_id);
@@ -3694,7 +3694,7 @@ function createActionDispatcher(options = {}) {
       if (!name) invalid('folder_name is required');
       const rm = service(s, 'RichMedia', REQUIREMENTS[op].slice(1));
       const response = resultCode(await rm.createGroupFolder(groupId, name));
-      // NapCat's RichMedia declaration returns resultWithGroupItem.groupItem, not the name as an ID.
+      // The reference implementation's RichMedia declaration returns resultWithGroupItem.groupItem, not the name as an ID.
       // Read only explicit native folder IDs from this creation response. A name-only list lookup
       // cannot distinguish an existing folder or concurrent creation; never create again to retry.
       const ids = new Set();
@@ -3747,7 +3747,7 @@ function createActionDispatcher(options = {}) {
       const name = text(p.file_name ?? p.name);
       if (!fileId) invalid('file_id is required');
       if (!name) invalid('file_name is required');
-      // Optional, defaulting to bus 102, for the same reason as move: NapCat marks it optional.
+      // Optional, defaulting to bus 102, for the same reason as move: the reference implementation marks it optional.
       const busId = p.bus_id === undefined || p.bus_id === null ? 102 : Number(p.bus_id);
       if (!Number.isFinite(busId)) invalid('bus_id must be a number');
       // Rename takes five arguments; the fifth is the parent folder, empty for the root.
@@ -3764,7 +3764,7 @@ function createActionDispatcher(options = {}) {
       const groupId = id(p.group_id, 'group_id');
       const fileId = text(p.file_id);
       if (!fileId) invalid('file_id is required');
-      // busId identifies which storage the file sits in. NapCat treats it as optional everywhere it
+      // busId identifies which storage the file sits in. the reference implementation treats it as optional everywhere it
       // appears (`bus_id?` / `busid?`), so requiring it rejected requests both clients consider valid.
       // Group files live on bus 102 -- the constant both implementations send when they do fill it in.
       const busId = p.bus_id === undefined || p.bus_id === null ? 102 : Number(p.bus_id);
@@ -3779,7 +3779,7 @@ function createActionDispatcher(options = {}) {
     if (op === 'group.file.upload' || op === 'upload_private_file') {
       // Creates a group file, or sends a file to a friend, by sending a FILE message element.
       //
-      // This is the route NapCat's own upload_group_file action takes, and it is the one that works.
+      // This is the route the reference implementation's own upload_group_file action takes, and it is the one that works.
       // The alternative -- building the BDH highway transfer by hand -- needs a `serviceTicket` from
       // HttpConn.0x6ff_501, and that request returns an empty buffer unless `ver` is encoded at field
       // 15 *and* the client's BDH config has already been refreshed. Both conditions were painful to
@@ -3946,10 +3946,10 @@ function createActionDispatcher(options = {}) {
         fail('UNSUPPORTED', `private file module unavailable: ${String((error && error.message) || error).slice(0, 160)}`);
       }
 
-      // 真正取地址：OIDB 0xE37_1200，也就是 NapCat `DownloadPrivateFile` 用的子命令。
+      // 真正取地址：OIDB 0xE37_1200，也就是参考实现 `DownloadPrivateFile` 用的子命令。
       //
       // 以前这里直接调探针（子命令 800）然后无条件 fail —— 800 根本不回答下载地址。1200 的
-      // 请求/响应字段号在 NapCat 的 proto 里是写全的；`fileHash` 要的是元素的 `file10MMd5`。
+      // 请求/响应字段号在参考实现的 proto 里是写全的；`fileHash` 要的是元素的 `file10MMd5`。
       //
       // 发送必须走 `sendOidbRaw`（它装 napi2native 钩子）。实测直接 `sendSsoCmdReqByContend`
       // 会被客户端把 Buffer 参数弄坏，服务端回 `invalid pkg and decode req failed` —— 与
@@ -3957,11 +3957,11 @@ function createActionDispatcher(options = {}) {
       // （它把 buffer 丢掉了，只回 errorCode 0）。
       // `receiverUid` 要填**自己**，不是对方。
       //
-      // NapCat 的调用处传的是 `msg.peerUid`（`api/msg.ts:184`），但它的三处命名都指向"自己"：
+      // 参考实现的调用处传的是 `msg.peerUid`（`api/msg.ts:184`），但它的三处命名都指向"自己"：
       // proto 字段 `receiverUid`、build 参数 `selfUid`、operation 参数 `self_id`。实测也确认了：
       // 用对方 uid 一律 `result=24 请求超时`（5 s 以上仍不回），用自己的 uid 390–440 ms 就回
       // `state=ok`，并带一个能直接下载的地址（HTTP 200、1324800 字节，与元素的 file_size 一致）。
-      // 所以这里按实测来，并在注释里留下这条与 NapCat 调用处的差异，免得下一个人照它改回去。
+      // 所以这里按实测来，并在注释里留下这条与参考实现调用处的差异，免得下一个人照它改回去。
       const who = await options.getIdentity();
       if (!object(who) || !who.uin) fail('NOT_READY', 'Login identity is not available for the private file request');
       // 优先用登录身份里带的 uid；它偶尔是空的（登录早期），所以退回按自己的 uin 解析。
@@ -4036,7 +4036,7 @@ function createActionDispatcher(options = {}) {
       //   buddyReqs[] { friendUid, friendNick, reqTime, extWords, isDecide, isAgreed, isInitiator,
       //                 isDoubt, reqType, reqSubType, addSource, sourceId, groupCode, flag=0, ... }
       //   doubtList[] { uid, nick, reqTime, msg, reason, source, sex, age, groupCode }
-      // `flag` in the kernel object is NOT the OneBot flag; `reqTime` is (NapCat uses it the same way).
+      // `flag` in the kernel object is NOT the OneBot flag; `reqTime` is (the reference implementation uses it the same way).
       const svc = service(s, 'Buddy', REQUIREMENTS[op].slice(1));
       const deadlineMs = p.timeout_ms === undefined ? 15000
         : integer(p.timeout_ms, 'timeout_ms', 1000, 120000);
@@ -4090,7 +4090,7 @@ function createActionDispatcher(options = {}) {
           fail('NOT_FOUND', 'no pending friend request matches flag/user_id', {
             count: rows.length, flag: wantedFlag, uid });
         }
-        // These two calls answer void on this client (NapCat does not await a status either); only an
+        // These two calls answer void on this client (the reference implementation does not await a status either); only an
         // object with a `result` field is checked, so a void return is not mistaken for a failure.
         const checked = async (callable) => {
           const ret = await Promise.resolve(callable);
@@ -4126,7 +4126,7 @@ function createActionDispatcher(options = {}) {
         fail('NOT_FOUND', 'no filtered friend request matches flag/user_id', {
           count: rows.length, flag: wantedFlag, uid });
       }
-      // NapCat passes two empty strings here; their meaning is not documented and was not probed.
+      // The reference implementation passes two empty strings here; their meaning is not documented and was not probed.
       await Promise.resolve(svc.approvalDoubtBuddyReq(String(row.uid), '', ''));
       // This kernel method has no accept parameter: the call above always approves, so reporting
       // `accept: approve` would let a caller believe a rejection happened when it did not.
@@ -4146,12 +4146,12 @@ function createActionDispatcher(options = {}) {
       // The call is a trigger and the list arrives on a listener. Measured: the earlier pair
       // (fetchGroupNotify / onGroupNotifiesUpdated) answered an empty list on a session that had a
       // pending request; `getSingleScreenNotifies(doubt, '', count)` +
-      // `onGroupSingleScreenNotifies(doubt, seq, notifies)` is what NapCat uses, and it takes a count.
+      // `onGroupSingleScreenNotifies(doubt, seq, notifies)` is what the reference implementation uses, and it takes a count.
       //
       // ## Why both `doubt` buckets
       //
       // `doubt` selects a *bucket*, not a filter: the same method with `false` and with `true` returns
-      // two different lists. This is not a guess -- NapCat's `findNotify` queries `false` and, when
+      // two different lists. This is not a guess -- the reference implementation's `findNotify` queries `false` and, when
       // that misses, queries `true` (`SetGroupAddRequest.ts:59-62`), and its `get_group_add_request`
       // queries `true` **only** (`GetGroupAddRequest.ts:47`). So a join request can live in the
       // `true` bucket while `false` answers an empty list and nothing looks wrong.
@@ -4160,7 +4160,7 @@ function createActionDispatcher(options = {}) {
       // implementation only ever asked the `false` bucket, and an empty list was then read as "there is
       // nothing pending" rather than "this is the wrong bucket". Querying both removes the guess.
       //
-      // Shape per NapCat's `NodeIKernelGroupService`:
+      // Shape per the reference implementation's `NodeIKernelGroupService`:
       //     GroupNotify { seq, type, status, group: { groupCode, groupName }, user1: { uid, nickName },
       //                   user2: {...}, actionUser: {...}, actionTime, postscript, ... }
       // `type` 7 is "a request to join that needs an admin's approval"; `NTGroupRequestOperateTypes`
@@ -4279,7 +4279,7 @@ function createActionDispatcher(options = {}) {
       // NUL` and the request stayed pending. The earlier code defaulted to `''` and then required
       // non-empty, so every approval without a reason failed before reaching the client.
       //
-      // Same rule NapCat uses (`apis/group.ts:551`): `postscript: reason ?? ' '`, with the comment
+      // Same rule the reference implementation uses (`apis/group.ts:551`): `postscript: reason ?? ' '`, with the comment
       // "仅传空值可能导致处理失败，故默认给个空格".
       //
       // `allowEmpty = true`, and that is the whole point: the first attempt at this fix substituted
@@ -4466,10 +4466,10 @@ function createActionDispatcher(options = {}) {
       let msgSeq = p.msg_seq === undefined ? '' : String(p.msg_seq);
       let msgRandom = p.msg_random === undefined ? '' : String(p.msg_random);
 
-      // Missing sequence/random are looked up, the way NapCat does it.
+      // Missing sequence/random are looked up, the way the reference implementation does it.
       //
       // `addGroupEssence` / `removeGroupEssence` take `{groupCode, msgSeq, msgRandom}` -- there is
-      // no msgId in the kernel call at all. NapCat's OneBot action accepts only `message_id` and
+      // no msgId in the kernel call at all. the reference implementation's OneBot action accepts only `message_id` and
       // resolves the pair first (`apis/group.ts:396-409`) via
       // `getMsgsIncludeSelf({chatType:2, guildId:'', peerUid: groupCode}, msgId, 1, false)`.
       //
@@ -4512,7 +4512,7 @@ function createActionDispatcher(options = {}) {
       // Recorded rather than guessed: errCode 5 comes back identically for a 3-person group, a
       // 59-person group and a 126-person group, so it is a restriction on the account rather than
       // "this group has no essence messages". The two-argument form (which wants a pskey) never
-      // settles. NapCat avoids all of this by reading qun.qq.com over HTTP with cookies, and this
+      // settles. the reference implementation avoids all of this by reading qun.qq.com over HTTP with cookies, and this
       // session exposes no cookie getter, so that route is closed too.
       //
       // The call is still attempted and its answer reported: if a future client build lifts the
@@ -4612,7 +4612,7 @@ function createActionDispatcher(options = {}) {
     // Set one member's group title.
     //
     // OIDB 0x8FC_2 -- there is no kernel service method for this in the client, which is why it sat
-    // in UNRESOLVED for so long. Layout, from NapCat (`proto/oidb/Oidb.0x8FC_2.ts` and
+    // in UNRESOLVED for so long. Layout, from the reference implementation (`proto/oidb/Oidb.0x8FC_2.ts` and
     // `transformer/action/SetSpecialTitle.ts`, which builds it against a live client):
     //
     //     1 groupUin
@@ -4621,7 +4621,7 @@ function createActionDispatcher(options = {}) {
     //
     // Three separate things had to be right, and two of them were not:
     //
-    //   * `isReserved` must be 0. NapCat calls `OidbBase.build(0x8FC, 2, body, false, false)`, where
+    //   * `isReserved` must be 0. the reference implementation calls `OidbBase.build(0x8FC, 2, body, false, false)`, where
     //     the fourth argument is `isUid` and it becomes `isReserved`. It is also OMITTED from the
     //     envelope rather than written as zero -- see the note in `headless_oidb.encodeOidb`.
     //   * The target is a **uid**, not a uin. Measured on a live session: a bogus uid is accepted
@@ -4633,7 +4633,7 @@ function createActionDispatcher(options = {}) {
     const userId = id(p.user_id, 'user_id');
     const title = text(p.special_title === undefined ? '' : String(p.special_title),
       'special_title', true);
-    // `-1` is NapCat's constant: no expiry. A caller may pass a duration in seconds instead, which
+    // `-1` is the reference implementation's constant: no expiry. A caller may pass a duration in seconds instead, which
     // is how the OneBot action has always parameterised it.
     const duration = p.duration === undefined || p.duration === null || p.duration === ''
       ? -1 : integer(Number(p.duration), 'duration', -1, 31536000);
@@ -4719,7 +4719,7 @@ function createActionDispatcher(options = {}) {
   if (op === 'poke.send') {
     // Poke someone in a group or a private chat.
     //
-    // OIDB 0xED3_1. NapCat's `transformer/action/SendPoke.ts`:
+    // OIDB 0xED3_1. the reference implementation's `transformer/action/SendPoke.ts`:
     //
     //     1 uin (the target)   2 groupUin   5 friendUin   6 ext
     //
@@ -4753,11 +4753,11 @@ function createActionDispatcher(options = {}) {
 
     const writer = new oidb.ProtoWriter().varint(1, targetId);
     if (isGroup) writer.varint(2, groupRaw); else writer.varint(5, targetId);
-    // NapCat's SendPoke sets `ext: 0` in the protobuf payload and builds
+    // The reference implementation's SendPoke sets `ext: 0` in the protobuf payload and builds
     // 0xED3_1 with isUid=true (field 12 = 1). QSICK used to omit `ext`;
     // QQ answers that with result=145 ("request packet parse failed").
     // Keep the old shape as the first variant for older clients, then try
-    // the NapCat-compatible shape and the other reserve flag. Only a
+    // the the reference implementation-compatible shape and the other reserve flag. Only a
     // transport/parse failure retries, so a successful poke is never sent
     // twice.
     const variants = [
@@ -4882,7 +4882,7 @@ function createActionDispatcher(options = {}) {
   // canonicalise onto the names the code below actually reads, so whichever path a request takes it
   // arrives with the same keys.
   //
-  // Canonical name always wins when both are present -- NapCat's spelling takes precedence, matching
+  // Canonical name always wins when both are present -- the reference implementation's spelling takes precedence, matching
   // the OneBot side, and the losing spelling is removed rather than left behind for some later reader
   // to pick up by accident.
   const FIELD_ALIASES = Object.freeze({

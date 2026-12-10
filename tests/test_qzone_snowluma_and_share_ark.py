@@ -1,4 +1,4 @@
-"""`format=snowluma` 与 `get_qzone_share_ark`，都用实机响应的形状钉住。
+"""`format="h5"` 与 `get_qzone_share_ark`，都用实机响应的形状钉住。
 
 这两块都不是猜出来的：
 
@@ -23,6 +23,42 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from qsick.protocol import js_literal, qzone, qzone_html  # noqa: E402
+from qsick.onebot.actions.qzone import get_qzone_feeds as feeds_action  # noqa: E402
+from qsick.onebot.registry import ActionError  # noqa: E402
+
+
+class TestGetQzoneFeedsFormat:
+    class FakeClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int, int, str]] = []
+
+        async def feeds_snowluma(self, *, count: int, page_num: int, cursor: str):
+            self.calls.append(("h5", count, page_num, cursor))
+            return {"feeds": []}
+
+        async def friend_feeds(self, *, count: int, cursor: str):
+            self.calls.append(("native", count, 1, cursor))
+            return {"feeds": []}
+
+    async def test_h5_and_legacy_alias_share_one_route(self, monkeypatch):
+        fake = self.FakeClient()
+        monkeypatch.setattr(feeds_action, "client", lambda _ctx: fake)
+        action = feeds_action.GetQzoneFeedsAction()
+
+        await action.handle(object(), format="h5", count=3)
+        await action.handle(object(), format="snowluma", count=4)
+        assert fake.calls == [("h5", 3, 1, ""), ("h5", 4, 1, "")]
+
+    async def test_native_remains_the_default(self, monkeypatch):
+        fake = self.FakeClient()
+        monkeypatch.setattr(feeds_action, "client", lambda _ctx: fake)
+        await feeds_action.GetQzoneFeedsAction().handle(object())
+        assert fake.calls == [("native", 10, 1, "")]
+
+    async def test_unknown_format_is_rejected_and_lists_only_canonical_values(self, monkeypatch):
+        monkeypatch.setattr(feeds_action, "client", lambda _ctx: self.FakeClient())
+        with pytest.raises(ActionError, match="native/h5"):
+            await feeds_action.GetQzoneFeedsAction().handle(object(), format="native-ish")
 
 
 class TestJsLiteral:
@@ -140,7 +176,7 @@ class TestSnowlumaNeedsACookieJar:
                 await client.feeds_snowluma()
         finally:
             qzone.cookie_jar = original
-        assert "snowluma" in str(caught.value)
+        assert "format=h5" in str(caught.value)
         assert "format=native" in str(caught.value)
 
 
@@ -280,9 +316,9 @@ class TestSnowlumaPaging:
             client._restore()
 
     async def test_a_cached_pskey_only_credential_is_refreshed(self):
-        # 先走一次 native（缓存里没有 jar），再走 snowluma：必须重新取。
-        # 不重新取的话，任何一次 native 读之后的整个 TTL 内 snowluma 都会必然失败，
-        # 而报错看起来会像"snowluma 不可用"，不是"缓存里没有 jar"。
+        # 先走一次 native（缓存里没有 jar），再走 兼容实现：必须重新取。
+        # 不重新取的话，任何一次 native 读之后的整个 TTL 内 兼容实现 都会必然失败，
+        # 而报错看起来会像"兼容实现 不可用"，不是"缓存里没有 jar"。
         client = await self._client()
         original = qzone.cookie_jar
         calls = {"n": 0}
@@ -411,7 +447,7 @@ class TestContentWritesUseTheOidbPskey:
         assert "JUMP-TOKEN" in headers["Cookie"]
 
 class TestRightGuardFollowsNapcat:
-    """守卫条件与 NapCat 的 `assertSupportedMedia` / `hasMediaValue` 对齐。
+    """守卫条件与参考实现的 `assertSupportedMedia` / `hasMediaValue` 对齐。
 
     关键例外：普通文字/图片说说，旧版详情 CGI 会回 `rt_con = {"conlist": null, "content": ""}`。
     把任何 `rt_con` 都当成转发，会把每一条普通说说都拒掉。
@@ -491,6 +527,6 @@ class TestRightGuardFollowsNapcat:
 
         client._request = fake_request  # type: ignore[assignment]
         await client.own_msg_detail("t1")
-        # NapCat 对同一读请求带这四个，缺了 need_right 详情就不带权限块
+        # 参考实现对同一读请求带这四个，缺了 need_right 详情就不带权限块
         for param in ("need_right=1", "not_trunc_con=1", "t1_source=1", "not_adapt_outpic=1"):
             assert param in seen[0], param

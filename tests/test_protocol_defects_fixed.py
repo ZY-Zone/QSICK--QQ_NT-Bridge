@@ -261,7 +261,7 @@ def test_essence_fills_the_group_from_the_send_index():
 
     内核对精华操作的入参里没有 msgId，只有 `{groupCode, msgSeq, msgRandom}`；而
     `getMsgsIncludeSelf` 又必须先知道群号。本进程发出的消息不进消息缓存，所以发送索引是唯一
-    记得它属于哪个群的地方——NapCat 用的是同样思路的双向索引（`message-unique`）。
+    记得它属于哪个群的地方——参考实现用的是同样思路的双向索引（`message-unique`）。
     """
     from qsick.onebot.actions.extended._essence_params import essence_params
     from qsick.onebot.milky_bridge import remember_sent
@@ -326,10 +326,10 @@ def test_both_essence_actions_share_one_resolution_helper():
 
 
 def test_the_payload_looks_the_pair_up_the_way_napcat_does():
-    """缓存里没有时，走内核 `getMsgsIncludeSelf` —— NapCat 就是这么做的。
+    """缓存里没有时，走内核 `getMsgsIncludeSelf` —— 参考实现就是这么做的。
 
     `addGroupEssence` / `removeGroupEssence` 的入参里根本没有 msgId，只有
-    `{groupCode, msgSeq, msgRandom}`；NapCat 的 OneBot 动作先按 message_id 把这一对查出来
+    `{groupCode, msgSeq, msgRandom}`；参考实现的 OneBot 动作先按 message_id 把这一对查出来
     （`apis/group.ts:396-409`）。只靠消息缓存补不出来，因为本进程发出的消息在没开自身消息上报时
     根本不进缓存。
     """

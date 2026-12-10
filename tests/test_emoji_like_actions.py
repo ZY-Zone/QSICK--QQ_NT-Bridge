@@ -1,4 +1,4 @@
-"""`fetch_emoji_like` 与 `get_emoji_likes` 的 NapCat 兼容。
+"""`fetch_emoji_like` 与 `get_emoji_likes` 的参考实现兼容。
 
 两条以前都死在"op 不存在"：
 

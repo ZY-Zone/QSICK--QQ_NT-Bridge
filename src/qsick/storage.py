@@ -256,7 +256,7 @@ class MemoryStore:
         """Find a message by its real sequence within a conversation.
 
         Notice events carry only a ``message_seq`` (reaction/essence tips do
-        not include the target message id). Consumers such as SnowLuma's
+        not include the target message id). Consumers such as the other reference implementation's
         adapter expect ``message_id`` there, so the mapper resolves it from
         the message cache before emitting.
         """
@@ -783,7 +783,7 @@ class SqliteStore:
     def find_media_owner(self, identifier: str, *, limit: int = 50) -> dict[str, Any] | None:
         """按媒体标识（fileUuid、文件名或 md5）找到它所属的那条消息。
 
-        为什么需要：调用方（例如 MaiBot 的 snowluma-adapter）调 ``get_record`` 时只带
+        为什么需要：调用方（例如 MaiBot 的 下游适配器）调 ``get_record`` 时只带
         ``file``/``file_id``，不带会话。而语音地址只能通过 NTV2 富媒体取，那个请求**必须**
         知道消息在哪个群/哪个私聊——没有会话信息，载荷连请求都发不出去。
 

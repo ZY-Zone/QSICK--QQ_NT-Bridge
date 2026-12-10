@@ -15,7 +15,8 @@ import json
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from qsick.onebot.actions.base import Action, call
+from qsick.onebot.actions.base import Action, ActionError, call
+from qsick.onebot import models
 from qsick.onebot.media_lookup import candidate_stores
 from qsick.protocol import pb
 
@@ -49,7 +50,7 @@ _INVITE_TYPE = 1
 
 
 def _invite_card(element: Any) -> dict[str, Any] | None:
-    """Extract the qun.invite card fields NapCat uses to synthesize a request."""
+    """Extract the qun.invite card fields the reference implementation uses to synthesize a request."""
     data = getattr(element, "data", {}) or {}
     raw = data.get("data")
     if not isinstance(raw, str) or "qun.invite" not in raw and "group/invite_join" not in raw:
@@ -79,7 +80,7 @@ async def _cached_invites(ctx: Any) -> list[dict[str, Any]]:
     """Invitation cards carry the same msgseq that operational APIs accept.
 
     getSingleScreenNotifies does not expose type 22 on this client, but the
-    qun.invite ark card does carry groupcode/msgseq/senderuin. NapCat builds a
+    qun.invite ark card does carry groupcode/msgseq/senderuin. the reference implementation builds a
     synthetic type=1 notify from exactly these fields.
     """
     joined: set[int] = set()
@@ -111,7 +112,7 @@ async def _cached_invites(ctx: Any) -> list[dict[str, Any]]:
 
 
 async def _handle(ctx: Any, count: Any = None, timeout_ms: Any = None, doubt: Any = None,
-                  include_all: Any = False, **_: Any) -> dict[str, Any]:
+                  include_all: Any = False, group_id: Any = None, **_: Any) -> dict[str, Any]:
     params: dict[str, Any] = {}
     if count not in (None, ""):
         params["count"] = int(count)
@@ -135,6 +136,17 @@ async def _handle(ctx: Any, count: Any = None, timeout_ms: Any = None, doubt: An
             cards = []
         notifies.extend(_row(item) for item in cards
                         if str(item.get("flag") or "") not in known)
+    if group_id not in (None, ""):
+        try:
+            wanted = int(group_id)
+        except (TypeError, ValueError):
+            raise ActionError("get_group_notices: group_id must be a positive integer",
+                              models.BAD_REQUEST) from None
+        if wanted <= 0:
+            raise ActionError("get_group_notices: group_id must be a positive integer",
+                              models.BAD_REQUEST)
+        notifies = [item for item in notifies
+                    if int(item.get("group_id") or 0) == wanted]
     return {
         "count": len(notifies),
         "doubt": bool(data.get("doubt")),

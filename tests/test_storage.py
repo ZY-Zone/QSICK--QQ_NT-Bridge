@@ -44,7 +44,7 @@ def test_sqlite_persists_across_reopen(tmp_path):
         assert loaded is not None
         assert loaded.elements[0].data["text"] == "persisted"
         # Stored as `flash_file`, read back as `flashtransfer`: normalisation aliases the old spelling, and
-        # the canonical name is NapCat's. The identity fields are what must survive the round trip.
+        # the canonical name is the reference implementation's. The identity fields are what must survive the round trip.
         assert loaded.elements[1].type == "flashtransfer"
         assert loaded.elements[1].data["file_set_id"] == "FS1"
         assert len(second) == 1

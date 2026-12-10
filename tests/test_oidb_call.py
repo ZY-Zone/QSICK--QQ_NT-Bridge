@@ -304,5 +304,5 @@ function lengthField(field, buffer) {
     result = json.loads(run_js(script))
     assert result["out"]["body_hex"] == "0a017a"
     assert result["out"]["transport"] == "napi2native"
-    # The binary path always uses the trpc command name, as NapCat does.
+    # The binary path always uses the trpc command name, as the reference implementation does.
     assert result["calls"][0]["name"] == "OidbSvcTrpcTcp.0x6D6_2"

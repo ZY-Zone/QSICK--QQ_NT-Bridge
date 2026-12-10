@@ -18,7 +18,7 @@
 //
 // ## What is read, and from where
 //
-// Every field mirrors a structure a working client parses (NapCat's `api/group.ts` + `api/msg.ts`,
+// Every field mirrors a structure a working client parses (the reference implementation's `api/group.ts` + `api/msg.ts`,
 // cross-checked against Lagrange's `Internal/Logic/Processors/*` and `Internal/Packets/Notify/*`):
 //
 //     elementType 3 (fileElement)              -> a group file upload
@@ -75,12 +75,12 @@ const GROUP_TYPE = Object.freeze({
 const BUSI_POKE = "1061";
 
 //: "you and X are now friends" arrives as a **private** json gray tip with this busiId; the tip body
-//: names nobody, so the friend is the message's peer (NapCat reads it the same way).
+//: names nobody, so the friend is the message's peer (the reference implementation reads it the same way).
 const BUSI_FRIEND_ADD = "19324";
 
 //: QQ 9.9.33-52230 实抓（2026-12-01，390 通过一条申请）：好友添加提示**不是**灰条，而是一条
 //: `elementType 1` 的普通文本，`grayTipElement` 为 null、没有 busiId，发送者被记成本号。
-//: NapCat 只认 19324 灰条；这里两种形状都认，否则当前版本的好友添加事件一条也发不出来。
+//: 参考实现只认 19324 灰条；这里两种形状都认，否则当前版本的好友添加事件一条也发不出来。
 const FRIEND_ADDED_TEXT = "已成功添加为好友";
 
 //: `xmlElement.templId` for "somebody reacted to your message".
@@ -238,7 +238,7 @@ function createNoticeExtractor(options) {
   //
   // 已知的类型（入群、禁言、改名、精华、戳一戳…）在上面已经翻译成具体事件，这里兜底剩下的。
   // 为什么要求真实发送者：系统灰条的 sender 是 0，把它们全报出来只是噪声；而"某个普通用户发
-  // 了一条系统提示"恰恰值得下游看见——那是伪造灰条。NapCat 的 `OB11GroupGrayTipEvent` 就是
+  // 了一条系统提示"恰恰值得下游看见——那是伪造灰条。参考实现的 `OB11GroupGrayTipEvent` 就是
   // 为这个目的存在的（它的注释写明"便于下游检测和处理伪造灰条攻击"），字段形状也照它。
   function reportUnknownTip(tip, context, found) {
     if (!context.isGroup) return;
@@ -319,10 +319,10 @@ function createNoticeExtractor(options) {
       if (!name) return;
       // `notice_type: notify` + `sub_type: group_name`, field `name_new`.
       //
-      // OneBot v11 has no top-level `group_name` notice; NapCat reports this as
+      // OneBot v11 has no top-level `group_name` notice; the reference implementation reports this as
       // `OB11GroupNameEvent` with `notice_type = 'notify'`, `sub_type = 'group_name'` and a
       // `name_new` field. Emitting `notice.group_name` with a `group_name` field meant a
-      // NapCat-compatible client listening for the documented shape saw nothing at all.
+      // The reference implementation-compatible client listening for the documented shape saw nothing at all.
       found.push({
         cmd: "notice.notify",
         payload: { sub_type: "group_name", group_id: context.groupId, user_id: operator,
@@ -384,7 +384,7 @@ function createNoticeExtractor(options) {
 
     if (type === GROUP_TYPE.DISBANDED || type === GROUP_TYPE.DISBAND_OR_RECYCLED) {
       // OneBot v11 has no `group_disband` notice. A disband is a `group_decrease` whose
-      // `sub_type` is `disband` -- NapCat maps message type 129 to exactly that
+      // `sub_type` is `disband` -- the reference implementation maps message type 129 to exactly that
       // (`OB11GroupDecreaseEvent`, `GroupDecreaseSubType = 'leave'|'kick'|'kick_me'|'disband'`).
       //
       // `user_id` is required by the event but there is no member to name in a disband, so it is 0
@@ -419,7 +419,7 @@ function createNoticeExtractor(options) {
       if (!from || !to) return;
       const payload = {
         sub_type: "poke", user_id: from, target_id: to,
-        // OneBot clients (SnowLuma adapter) parse raw_info as a list of
+        // OneBot clients (the other reference implementation adapter) parse raw_info as a list of
         // template items and read `txt` at the action/suffix positions.
         raw_info: items,
       };
@@ -452,7 +452,7 @@ function createNoticeExtractor(options) {
       const member = uinOf(param[0], context.seeded);
       const title = items[3] ? String(items[3].txt || "") : "";
       if (!member) return;
-      // `notice_type: notify` + `sub_type: title`, per OneBot v11 / NapCat's `OB11GroupTitleEvent`.
+      // `notice_type: notify` + `sub_type: title`, per OneBot v11 / the reference implementation's `OB11GroupTitleEvent`.
       // There is no `notice.group_title` type; a client listening for the documented shape never
       // saw our title changes.
       found.push({
@@ -472,7 +472,7 @@ function createNoticeExtractor(options) {
     if (group && group[1] !== context.groupId) return;
     found.push({
       // `essence`, not `group_essence`: OneBot v11 names this notice without the `group_` prefix,
-      // and NapCat's `OB11GroupEssenceEvent` sets `notice_type = 'essence'`.
+      // and the reference implementation's `OB11GroupEssenceEvent` sets `notice_type = 'essence'`.
       cmd: "notice.essence",
       payload: {
         group_id: context.groupId,

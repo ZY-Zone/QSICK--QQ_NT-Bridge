@@ -1,6 +1,6 @@
-"""Shared Ark-card queries used by the NapCat-compatible actions.
+"""Shared Ark-card queries used by the the reference implementation-compatible actions.
 
-NapCat's ``SharePeer``/``ShareGroupEx`` family only *builds* the card JSON;
+the reference implementation's ``SharePeer``/``ShareGroupEx`` family only *builds* the card JSON;
 the misleadingly named ``send_*`` aliases do the same and do not send a
 message.  Keep that behaviour: callers can put the returned Ark into a
 ``json``/``ark`` message themselves.
@@ -38,14 +38,14 @@ async def share_peer(
         "share friend ark",
     )
     if isinstance(result, dict) and isinstance(result.get("ark_msg"), str):
-        # NapCat returns the native structure (``arkMsg``); keep the native
+        # The reference implementation returns the native structure (``arkMsg``); keep the native
         # spelling because callers may already parse that shape.
         return {"arkMsg": result["ark_msg"]}
     raise ActionError("share peer: friend.share_ark returned no ark_msg", models.UPSTREAM)
 
 
 async def share_group(ctx: Any, group_id: int, **_: Any) -> str:
-    """Return the group recommendation Ark JSON (NapCat shape: a string)."""
+    """Return the group recommendation Ark JSON (the reference implementation shape: a string)."""
     result = await call(ctx, "group.share_ark", {"group_id": group_id}, "share group ark")
     if isinstance(result, dict) and isinstance(result.get("ark_json"), str):
         return result["ark_json"]

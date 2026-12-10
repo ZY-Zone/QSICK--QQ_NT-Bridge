@@ -165,13 +165,13 @@ def test_a_notice_without_a_matching_cmd_is_ignored(tmp_path: Path):
 
 
 async def test_the_pushed_event_matches_napcats_shape(tmp_path: Path):
-    """Field-by-field check against NapCat's own message schema.
+    """Field-by-field check against the reference implementation's own message schema.
 
-    Compared with `packages/napcat-onebot/types/message.ts` and its `initializeMessage`, two fields were
+    Compared with the reference implementation's `initializeMessage`, two fields were
     missing: `message_format` (declared as a required union of 'array' | 'string') and, for group messages,
     `group_name` -- which cannot be filled because the normalised payload has no group name.
 
-    `font` is 14 in NapCat rather than 0. QQ NT has no font concept, but consumers echo it back, so matching
+    `font` is 14 in the reference implementation rather than 0. QQ NT has no font concept, but consumers echo it back, so matching
     keeps their logs clean.
     """
     from qsick.onebot.events import EventMapper

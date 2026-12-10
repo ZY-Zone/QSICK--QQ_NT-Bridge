@@ -1,11 +1,11 @@
-"""`get_emoji_likes`：按表情取回应者（NapCat 的独立动作）。
+"""`get_emoji_likes`：按表情取回应者（参考实现的独立动作）。
 
 它和 `get_msg_emoji_likes` 不是别名关系：后者回答"这条消息上有哪些表情"，返回
 `likes/users`；这个动作按 `emoji_id` 查"点了这个表情的人"，返回 `emoji_like_list`，并且
 `count=0` 表示一直翻到最后一页。两者底层都是 `message.reactions`
 （`Msg.getMsgEmojiLikesList`），只是投影不同。
 
-`user_id` 填的是内核返回的 tiny id，不是 QQ 号——NapCat 把它当 QQ 号返回，但本仓库拿不到
+`user_id` 填的是内核返回的 tiny id，不是 QQ 号——参考实现把它当 QQ 号返回，但本仓库拿不到
 uid→uin 的反查时不猜，另一个字段 `tiny_id` 保留原名。
 """
 
@@ -31,7 +31,7 @@ async def _handle(ctx: Any, message_id: Any = None, emoji_id: Any = "", emoji_ty
         wanted = int(count or 0)
     except (TypeError, ValueError):
         raise ActionError("get_emoji_likes: count must be an integer", models.BAD_REQUEST) from None
-    # 与 NapCat 相同的缺省推断：长 ID（>3 位）是商城表情，否则是内置表情。
+    # 与参考实现相同的缺省推断：长 ID（>3 位）是商城表情，否则是内置表情。
     kind = str(emoji_type) if emoji_type not in (None, "") else ("2" if len(emoji) > 3 else "1")
 
     rows: list[dict[str, Any]] = []

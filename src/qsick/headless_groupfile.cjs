@@ -36,13 +36,13 @@ const { ProtoWriter } = require('./headless_oidb.cjs');
 
 // OIDB 0x6d6 is the group file system command; the sub-service selects the operation.
 //
-// Sub-service numbers and the envelope field for each operation come from NapCat's Oidb.0x6D6.ts,
+// Sub-service numbers and the envelope field for each operation come from the reference implementation's Oidb.0x6D6.ts,
 // which is the most reliable source here because this project runs in the same environment:
 //
 //     D6D6ReqBody { 1: file(upload), 3: download, 4: delete, 5: rename, 6: move }
 //     sub-service  0               2           3         4           5
 //
-// Lagrange's numbers agree for upload/download/delete; NapCat is the one that pins rename and move.
+// Lagrange's numbers agree for upload/download/delete; the reference implementation is the one that pins rename and move.
 const CMD = 0x6d6;
 const SUB_UPLOAD = 0;
 const SUB_DOWNLOAD = 2;
@@ -74,7 +74,7 @@ const BUS_ID = 102;    // 群文件 bus id
 //
 //     D6D6ReqBody { 1: UploadFileReq, 2: ResendFileReq, 3: DownloadFileReq, 4: DeleteFileReq, ... }
 //
-// so the download fields live one level down, under field 3. Lagrange and NapCat both build it that
+// so the download fields live one level down, under field 3. Lagrange and the reference implementation both build it that
 // way (`download: { groupUin, appId, busId, fileId }`), and the field numbers below come from
 // Lagrange's ProtoMember attributes.
 function encodeDownloadFileReq(groupCode, fileId, options = {}) {
@@ -101,7 +101,7 @@ function unwrapDownloadFileRsp(body) {
 }
 
 // DeleteFileReqBody. Field 5 is the file id here, not 4 -- each sub-message numbers its own fields and
-// they do not line up across operations. Reading NapCat's per-operation tables is what keeps this
+// they do not line up across operations. Reading the reference implementation's per-operation tables is what keeps this
 // straight; assuming the download layout caused a wrong packet in an earlier draft of the upload path.
 function encodeDeleteFileReq(groupCode, fileId, options = {}) {
   const inner = new ProtoWriter()
@@ -332,12 +332,12 @@ async function sendOidbRaw(getMsgService, cmd, subCmd, body, options) {
   const requireFn = options.require || require;
   const hook = ensureHook(requireFn);
   // `isReserved` is NOT a constant. It was hardcoded to 1 here, and that is why 0x8FC_2 (set a
-  // member's title) looked "accepted but inert": NapCat builds it with `isUid = false` ->
+  // member's title) looked "accepted but inert": the reference implementation builds it with `isUid = false` ->
   // `isReserved = 0`, and the caller's `reserved` never reached the wire -- `oidb.call` echoed the
   // requested value back in its result, so the two settings appeared identical.
   const reserved = options.reserved === undefined ? 1 : Number(options.reserved) ? 1 : 0;
   const packet = encodeOidbPacket(cmd, subCmd, body, reserved);
-  // Uppercase hex in the command name, matching both NapCat and what the server accepts.
+  // Uppercase hex in the command name, matching both the reference implementation and what the server accepts.
   const name = 'OidbSvcTrpcTcp.0x' + cmd.toString(16).toUpperCase() + '_' + subCmd;
 
   const response = await Promise.resolve().then(() => service.sendSsoCmdReqByContend(name, packet));
@@ -396,7 +396,7 @@ function decodeOidbEnvelope(buffer) {
 //
 // 2. Reading the reply. `sendSsoCmdReqByContend` returns its payload as a UTF-8 string, which destroys
 //    every byte above 0x7F (measured: all collapse to U+FFFD; only 0xFD survives, by coincidence of
-//    its low byte). A DownloadFileRsp is mostly binary, so the string form is useless. With NapCat's
+//    its low byte). A DownloadFileRsp is mostly binary, so the string form is useless. With the reference implementation's
 //    napi2native hook installed the same call also returns `rspbuffer` as a real Buffer.
 //
 // With both fixed the server answers retCode 0 and the URL downloads: the first verified response was
