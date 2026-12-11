@@ -1955,6 +1955,272 @@
       "wire": "pending"
     },
     {
+      "name": "get_guild_cookies",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildCookiesAction",
+      "category": "guild",
+      "summary": "获取 pd.qq.com 频道 cookie / bkn",
+      "status": "implemented",
+      "read_only": true,
+      "params": [],
+      "op": "get_guild_cookies",
+      "wire": "http"
+    },
+    {
+      "name": "get_guild_and_channel",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildAndChannelAction",
+      "category": "guild",
+      "summary": "获取频道和子频道列表",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": true}
+      ],
+      "op": "get_guild_and_channel",
+      "wire": "http"
+    },
+    {
+      "name": "get_guild_feeds",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildFeedsAction",
+      "category": "guild",
+      "summary": "获取频道帖子列表",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": false},
+        {"name": "guild_number", "kind": "str", "required": false},
+        {"name": "get_type", "kind": "int", "required": false, "default": 1},
+        {"name": "count", "kind": "int", "required": false, "default": 10},
+        {"name": "sort_option", "kind": "int", "required": false, "default": 0},
+        {"name": "attach_info", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "get_guild_feeds",
+      "wire": "http"
+    },
+    {
+      "name": "get_guild_feed_detail",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildFeedDetailAction",
+      "category": "guild",
+      "summary": "获取频道帖子详情",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "feed_id", "kind": "str", "required": true},
+        {"name": "guild_id", "kind": "str", "required": false},
+        {"name": "guild_number", "kind": "str", "required": false},
+        {"name": "channel_id", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "get_guild_feed_detail",
+      "wire": "http"
+    },
+    {
+      "name": "get_guild_feed_comments",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildFeedCommentsAction",
+      "category": "guild",
+      "summary": "获取频道帖子评论",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "feed_id", "kind": "str", "required": true},
+        {"name": "guild_id", "kind": "str", "required": false},
+        {"name": "guild_number", "kind": "str", "required": false},
+        {"name": "channel_id", "kind": "str", "required": false, "default": ""},
+        {"name": "attach_info", "kind": "str", "required": false, "default": ""},
+        {"name": "list_num", "kind": "int", "required": false, "default": 20}
+      ],
+      "op": "get_guild_feed_comments",
+      "wire": "http"
+    },
+    {
+      "name": "get_guild_notices",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildNoticesAction",
+      "category": "guild",
+      "summary": "获取频道通知",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": true},
+        {"name": "page_num", "kind": "int", "required": false, "default": 15},
+        {"name": "attach_info", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "get_guild_notices",
+      "wire": "http"
+    },
+    {
+      "name": "get_guild_share_url",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildShareUrlAction",
+      "category": "guild",
+      "summary": "获取频道帖子分享链接",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": true},
+        {"name": "feed_id", "kind": "str", "required": true}
+      ],
+      "op": "get_guild_share_url",
+      "wire": "http"
+    },
+    {
+      "name": "get_guild_admin_feeds",
+      "module": "guild/channel_http_actions",
+      "class": "GetGuildAdminFeedsAction",
+      "category": "guild",
+      "summary": "管理页频道内容列表",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": true},
+        {"name": "channel_ids", "kind": "list", "required": false, "default": []},
+        {"name": "limit", "kind": "int", "required": false, "default": 20},
+        {"name": "attach_info", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "get_guild_admin_feeds",
+      "wire": "http"
+    },
+    {
+      "name": "send_guild_feed",
+      "module": "guild/channel_http_actions",
+      "class": "SendGuildFeedAction",
+      "category": "guild",
+      "summary": "发布纯文本频道帖子",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": true},
+        {"name": "channel_id", "kind": "str", "required": true},
+        {"name": "content", "kind": "str", "required": true},
+        {"name": "poster_id", "kind": "str", "required": false, "default": ""},
+        {"name": "feed_type", "kind": "int", "required": false, "default": 1}
+      ],
+      "op": "send_guild_feed",
+      "wire": "http"
+    },
+    {
+      "name": "send_guild_feed_comment",
+      "module": "guild/channel_http_actions",
+      "class": "SendGuildFeedCommentAction",
+      "category": "guild",
+      "summary": "评论频道帖子",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {"name": "feed_id", "kind": "str", "required": true},
+        {"name": "content", "kind": "str", "required": true},
+        {"name": "guild_id", "kind": "str", "required": false},
+        {"name": "guild_number", "kind": "str", "required": false},
+        {"name": "channel_id", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "send_guild_feed_comment",
+      "wire": "http"
+    },
+    {
+      "name": "send_guild_feed_reply",
+      "module": "guild/channel_http_actions",
+      "class": "SendGuildFeedReplyAction",
+      "category": "guild",
+      "summary": "回复频道帖子评论",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {"name": "feed_id", "kind": "str", "required": true},
+        {"name": "comment_id", "kind": "str", "required": true},
+        {"name": "content", "kind": "str", "required": true},
+        {"name": "guild_id", "kind": "str", "required": false},
+        {"name": "guild_number", "kind": "str", "required": false},
+        {"name": "channel_id", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "send_guild_feed_reply",
+      "wire": "http"
+    },
+    {
+      "name": "prefer_guild_feed",
+      "module": "guild/channel_http_actions",
+      "class": "PreferGuildFeedAction",
+      "category": "guild",
+      "summary": "频道帖子点赞/取消",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {"name": "feed_id", "kind": "str", "required": true},
+        {"name": "action", "kind": "int", "required": false, "default": 1}
+      ],
+      "op": "prefer_guild_feed",
+      "wire": "http"
+    },
+    {
+      "name": "like_guild_comment",
+      "module": "guild/channel_http_actions",
+      "class": "LikeGuildCommentAction",
+      "category": "guild",
+      "summary": "频道评论点赞/取消",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {"name": "feed_id", "kind": "str", "required": true},
+        {"name": "comment_id", "kind": "str", "required": true},
+        {"name": "like", "kind": "bool", "required": false, "default": true},
+        {"name": "guild_id", "kind": "str", "required": false},
+        {"name": "guild_number", "kind": "str", "required": false},
+        {"name": "channel_id", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "like_guild_comment",
+      "wire": "http"
+    },
+    {
+      "name": "delete_guild_feed",
+      "module": "guild/channel_http_actions",
+      "class": "DeleteGuildFeedAction",
+      "category": "guild",
+      "summary": "管理页删除频道帖子",
+      "status": "implemented",
+      "read_only": false,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": true},
+        {"name": "feed_id", "kind": "str", "required": true}
+      ],
+      "op": "delete_guild_feed",
+      "wire": "http"
+    },
+    {
+      "name": "watch_guild_feed",
+      "module": "guild/channel_http_actions",
+      "class": "WatchGuildFeedAction",
+      "category": "guild",
+      "summary": "轮询频道帖子并发送评论/点赞/回复事件",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "guild_id", "kind": "str", "required": true},
+        {"name": "feed_id", "kind": "str", "required": true},
+        {"name": "channel_id", "kind": "str", "required": false, "default": ""},
+        {"name": "interval", "kind": "float", "required": false, "default": 20}
+      ],
+      "op": "watch_guild_feed",
+      "wire": "http"
+    },
+    {
+      "name": "unwatch_guild_feed",
+      "module": "guild/channel_http_actions",
+      "class": "UnwatchGuildFeedAction",
+      "category": "guild",
+      "summary": "停止频道帖子事件轮询",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {"name": "watch_id", "kind": "str", "required": false, "default": ""},
+        {"name": "guild_id", "kind": "str", "required": false, "default": ""},
+        {"name": "feed_id", "kind": "str", "required": false, "default": ""}
+      ],
+      "op": "unwatch_guild_feed",
+      "wire": "http"
+    },
+    {
       "name": "get_image",
       "module": "system/get_image",
       "class": "GetImageAction",

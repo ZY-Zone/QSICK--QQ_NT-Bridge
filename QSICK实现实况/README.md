@@ -1,6 +1,6 @@
 # QSICK 实现实况
 
-最后更新：2026-12-08（Milky 协议与消息缓存库更新）
+最后更新：2026-12-11（新增 QQ 频道 HTTP 动作与评论/点赞/回复事件）
 
 本目录保存按动作、事件和实测能力整理的现状表。Markdown 只做汇总，逐项字段仍以 CSV 为准。
 
@@ -8,12 +8,49 @@
 
 | 项目 | 数值 |
 |---|---:|
-| 动作注册表 `actions.json` | 253 |
+| 动作注册表 `actions.json` | 269 |
 | 兼容别名 | 7 |
-| 外层端点表（NapCat + SnowLuma 去重） | 248 |
-| 实测支持 / 部分 / 不支持 | 234 / 4 / 10 |
+| 外层端点表（NapCat + SnowLuma 去重） | 264 |
+| 新增频道 HTTP 动作 | 16 |
 
-`253` 是 QSICK 内部注册的动作数；`248` 是按两个客户端动作名去重后的端点表，二者分母不同，不能直接相加。
+`269` 是 QSICK 内部注册的 actions.json 动作数（不含 `action_list`/`event_list` 两个元动作）；`264` 是按两个客户端动作名去重后的端点表，二者分母不同，不能直接相加。
+
+## 2026-12-11 频道 HTTP / 事件更新
+
+新增以下动作（实现见 `src/qsick/onebot/actions/guild/channel_http_actions.py`）：
+
+```text
+get_guild_cookies
+get_guild_and_channel
+get_guild_feeds
+get_guild_feed_detail
+get_guild_feed_comments
+get_guild_notices
+get_guild_share_url
+get_guild_admin_feeds
+send_guild_feed
+send_guild_feed_comment
+send_guild_feed_reply
+prefer_guild_feed
+like_guild_comment
+delete_guild_feed
+watch_guild_feed
+unwatch_guild_feed
+```
+
+对应新增事件：
+
+```text
+notice.guild_feed_comment
+notice.guild_feed_reply
+notice.guild_feed_like
+notice.guild_feed_comment_like
+```
+
+这些事件由 `watch_guild_feed` 轮询 HTTP 端点产生；第一次轮询只建立基线，不补发历史事件。点赞事件带 `like_count` / `delta`，不保证提供具体点赞用户列表。
+
+动作/事件的逐项状态、参数和实测证据以 CSV 为准；本轮新增动作在完整 QSICK 运行时上的 cookie 冒烟和事件冒烟仍待补。
+
 
 ## 2026-12-08 Milky / 缓存库更新
 

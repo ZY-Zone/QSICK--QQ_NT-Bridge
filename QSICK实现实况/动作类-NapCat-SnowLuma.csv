@@ -247,3 +247,19 @@ ACT-EXT-124,POST /get_record_text,"{""message_id"":<int64|string>}",message_id(�
 ACT-EXT-125,POST /send_group_poke,"{""group_id"":<int64:QQ号>,""user_id"":<int64:QQ号>,""target_id"":<int64:QQ号>}",group_id(可选·NapCat；必需·SnowLuma)；user_id(必需)；target_id(可选，仅NapCat),群拍一拍,是,动作层别名 → group_poke（同一实现、同一载荷 op），2026-12-03 注册并验证,,send_group_poke 是跨实现别名（NapCat/SnowLuma 用的名字），实现见 group_poke
 ACT-EXT-126,POST /send_friend_poke,"{""group_id"":<int64:QQ号>,""user_id"":<int64:QQ号>,""target_id"":<int64:QQ号>}",group_id(可选，仅NapCat)；user_id(必需)；target_id(可选),好友拍一拍,是,动作层别名 → friend_poke（同一实现、同一载荷 op），2026-12-03 注册并验证,,send_friend_poke 是跨实现别名（NapCat/SnowLuma 用的名字），实现见 friend_poke
 ACT-GRP-008,POST /get_group_member_list_no_cache,"{""group_id"":<int64:QQ号>,""no_cache"":<bool|string>}",group_id(必需)；no_cache(可选),获取群成员列表（强制刷新）,是,动作层别名 → get_group_member_list（同一实现、同一载荷 op），2026-12-03 注册并验证,,get_group_member_list_no_cache 是跨实现别名（NapCat/SnowLuma 用的名字），实现见 get_group_member_list
+ACT-GLD-003,POST /get_guild_cookies,{},无需参数,获取 pd.qq.com 频道 cookie、bkn,部分,,,QSICK 动作已接；复用 domain_cookies，完整运行时冒烟待做
+ACT-GLD-004,POST /get_guild_and_channel,"{""guild_id"":<string>}",guild_id,获取频道和子频道列表,部分,实机 HTTP retcode 0,temp/chrome-cdp-round1.jsonl,
+ACT-GLD-005,POST /get_guild_feeds,"{""guild_id"":<string>,""get_type"":<int>,""sort_option"":<int>}",guild_id 或 guild_number,获取频道帖子列表,部分,实机 HTTP retcode 0,temp/chrome-cdp-p1.jsonl,
+ACT-GLD-006,POST /get_guild_feed_detail,"{""feed_id"":<string>,""guild_id"":<string>,""channel_id"":<string>}",feed_id,获取频道帖子详情,部分,实机 HTTP retcode 0,temp/chrome-cdp-round1.jsonl,
+ACT-GLD-007,POST /get_guild_feed_comments,"{""feed_id"":<string>,""guild_id"":<string>,""channel_id"":<string>}",feed_id,获取频道帖子评论,部分,实机 HTTP retcode 0,temp/chrome-cdp-p1.jsonl,
+ACT-GLD-008,POST /get_guild_notices,"{""guild_id"":<string>,""page_num"":<int>}",guild_id,获取频道通知,部分,实机 HTTP retcode 0,temp/chrome-cdp-p1.jsonl,
+ACT-GLD-009,POST /get_guild_share_url,"{""guild_id"":<string>,""feed_id"":<string>}","guild_id, feed_id",获取频道帖子分享链接,部分,实机 HTTP retcode 0,temp/chrome-cdp-admin.jsonl,
+ACT-GLD-010,POST /get_guild_admin_feeds,"{""guild_id"":<string>,""channel_ids"":[<string>]}",guild_id,管理页频道内容列表,部分,实机 HTTP retcode 0,temp/chrome-cdp-admin.jsonl,需要管理员 cookie
+ACT-GLD-011,POST /send_guild_feed,"{""guild_id"":<string>,""channel_id"":<string>,""content"":<string>}","guild_id, channel_id, content",发布纯文本频道帖子,部分,实机 HTTP retcode 0,,已发布测试帖
+ACT-GLD-012,POST /send_guild_feed_comment,"{""feed_id"":<string>,""guild_id"":<string>,""content"":<string>}","feed_id, content",评论频道帖子,部分,,,HTTP 构造已接；动作冒烟待做
+ACT-GLD-013,POST /send_guild_feed_reply,"{""feed_id"":<string>,""comment_id"":<string>,""content"":<string>}","feed_id, comment_id, content",回复频道帖子评论,部分,,,HTTP 构造已接；动作冒烟待做
+ACT-GLD-014,POST /prefer_guild_feed,"{""feed_id"":<string>,""action"":<int>}","feed_id, action",频道帖子点赞/取消,部分,抓包已验证,temp/chrome-cdp-p1.jsonl,
+ACT-GLD-015,POST /like_guild_comment,"{""feed_id"":<string>,""comment_id"":<string>,""like"":<bool>}","feed_id, comment_id",频道评论点赞/取消,部分,抓包已验证,temp/chrome-cdp-p1.jsonl,
+ACT-GLD-016,POST /delete_guild_feed,"{""guild_id"":<string>,""feed_id"":<string>}","guild_id, feed_id",管理页删除频道帖子,部分,实机 HTTP retcode 0,temp/chrome-cdp-admin.jsonl,需要管理员 cookie
+ACT-GLD-017,POST /watch_guild_feed,"{""guild_id"":<string>,""feed_id"":<string>,""interval"":<int>}","guild_id, feed_id",轮询评论/点赞/回复并产出事件,部分,,,轮询事件已接；需完整运行时冒烟
+ACT-GLD-018,POST /unwatch_guild_feed,"{""watch_id"":<string>}",watch_id,停止频道帖子事件轮询,部分,,,
