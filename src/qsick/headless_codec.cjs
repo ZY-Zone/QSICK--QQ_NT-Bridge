@@ -554,7 +554,8 @@ function prepareSend(element, index, context) {
     // A face index is a small integer; anything near 2^53 is a message ID that
     // leaked into the wrong field.
     if (BigInt(id) > 100000n) throw new CodecError('INVALID_ID', 'face id is out of the supported range', { index });
-    if (data.result_id !== undefined || data.resultId !== undefined) {
+    const faceResult = data.result_id !== undefined ? data.result_id : data.resultId;
+    if (faceResult !== undefined && faceResult !== null && String(faceResult) !== '') {
       throw new CodecError('UNSUPPORTED_FACE', 'Dice/rps results cannot be sent as ordinary faces', { index });
     }
     result.elementType = 6;

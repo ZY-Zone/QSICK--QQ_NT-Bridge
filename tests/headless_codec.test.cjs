@@ -351,6 +351,11 @@ test('outgoing user mention resolves UID asynchronously without Number conversio
 test('outgoing legacy face and valid ark JSON conversion', async () => {
   const [face, json] = await buildSendElements([outgoing('face', { id: '14' }), outgoing('json', { data: { id: BigInt(SNOWFLAKE), map: new Map([['x', 1n]]) } })]);
   assert.deepEqual(face, { elementId: '', elementType: 6, faceElement: { faceIndex: 14, faceType: 1, faceText: '' } });
+  // Incoming faces carry `resultId: ''`; an empty result is not a dice/rps
+  // result and must not make an otherwise ordinary face unsendable.
+  const [emptyResult] = await buildSendElements([outgoing('face', { id: '14', resultId: '' })]);
+  assert.deepEqual(emptyResult, face);
+  await assert.rejects(() => buildSendElements([outgoing('face', { id: '358', resultId: '6' })]), hasCode('UNSUPPORTED_FACE'));
   assert.equal(json.elementType, 10);
   assert.equal(json.arkElement.linkInfo, null);
   assert.equal(json.arkElement.subElementType, null);
