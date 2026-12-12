@@ -16,7 +16,9 @@
 其余部分均由cc和ds混合工作完成\
 本项目在少部分实现上有所参考napcat/snowluma，实属无奈之举，望见谅\
 有任何疑问可以前往QQ群聊：https://qm.qq.com/q/IDnnkW9eSs \
-新项目起步，请多关照，谢谢
+什么，你说你想参与QSICK的开发！？大佬大佬，像作者这样的普通大学生真的有机会让您参与这个小项目吗 \
+ - QQ：2208948865
+ - Email：sickcc.online@gmail.com / SICK-kkk@outlook.com
 
 </div>
 
