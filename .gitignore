@@ -261,3 +261,7 @@ tests/testaccount.json
 # Locally developed “赞我” plugin and its test; not part of the published tree.
 /plugins/like_me/
 /tests/test_like_me_plugin.py
+
+# Locally developed message-fetch plugin and its test; not part of the published tree.
+/plugins/gitignore/
+/tests/test_gitignore_plugin.py
