@@ -213,6 +213,27 @@ class RawMessageStore:
         record = self._store.get(message_id)
         return _to_message(record)
 
+    def find_seq(self, chat_type: str, chat_id: Any, seq: int) -> Message | None:
+        """Find a cached message by its real sequence in one conversation."""
+        if not seq:
+            return None
+        store = self._store
+        try:
+            with store._lock:  # noqa: SLF001 - same package, controlled access
+                store._require_open()  # noqa: SLF001
+                row = store._db.execute(  # noqa: SLF001
+                    "SELECT * FROM messages WHERE chat_type = ? AND chat_id = ? AND seq = ? "
+                    "ORDER BY time DESC, message_key DESC LIMIT 1",
+                    (str(chat_type), int(chat_id), int(seq)),
+                ).fetchone()
+        except Exception:  # noqa: BLE001 - a closed/older store must not break the caller
+            return None
+        if row is None:
+            return None
+        from protocols.maxStore.maxstore.store import _row_to_dict
+
+        return _to_message(_row_to_dict(row))
+
     def page(self, chat_type: str, chat_id: Any, *, limit: int = 80,
              before: Any = None, account: str = "") -> list[Message]:
         """按会话取一页历史（时间正序）。
@@ -513,6 +534,19 @@ class MemoryRawMessageStore:
     def get(self, message_id: int) -> Message | None:
         payload = self._records.get(str(message_id))
         return Message.from_payload(payload) if isinstance(payload, dict) else None
+
+    def find_seq(self, chat_type: str, chat_id: Any, seq: int) -> Message | None:
+        if not seq:
+            return None
+        for payload in self._records.values():
+            if not isinstance(payload, dict):
+                continue
+            message = Message.from_payload(payload)
+            if (str(message.chat_type) == str(chat_type)
+                    and str(message.chat_id) == str(chat_id)
+                    and int(message.seq or 0) == int(seq)):
+                return message
+        return None
 
     def page(self, chat_type: str, chat_id: Any, *, limit: int = 80,
              before: Any = None, account: str = "") -> list[Message]:

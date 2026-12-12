@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from qsick.onebot import models
@@ -34,8 +35,49 @@ from qsick.onebot.media_lookup import candidate_stores, find_message
 from qsick.protocol import elements as E
 
 
+async def _cached_seq(ctx: Any, seq: int, group_id: Any, user_id: Any) -> Any | None:
+    """Find a cached message by conversation sequence.
+
+    Reply payloads for images and faces often carry a `message_id` that is a
+    related record id, not the target's stored id.  The sequence, however, is
+    conversation-local and is present on both the reply and the cached target.
+    Search every candidate store before falling back to the native history
+    call -- the latter takes a message id in QQNT, while the OneBot-facing
+    history actions expose a sequence, so a sequence-only history request is
+    not reliable for an uncached target.
+    """
+    if seq <= 0:
+        return None
+    if group_id not in (None, "", 0, "0"):
+        chat_type, chat_id = "group", group_id
+    elif user_id not in (None, "", 0, "0"):
+        chat_type, chat_id = "private", user_id
+    else:
+        return None
+    for store in candidate_stores(ctx):
+        finder = getattr(store, "find_seq", None)
+        if not callable(finder):
+            continue
+        try:
+            found = await asyncio.to_thread(finder, chat_type, chat_id, seq)
+        except Exception:  # noqa: BLE001 - one broken store must not block the rest
+            continue
+        if found is not None:
+            return found
+    return None
+
+
 async def _handle(ctx: Any, message_id: int = 0, message_seq: Any = None,
                   group_id: Any = None, user_id: Any = None, **_: Any) -> dict[str, Any]:
+    try:
+        wanted_seq = int(message_seq) if message_seq not in (None, "", 0, "0") else 0
+    except (TypeError, ValueError):
+        wanted_seq = 0
+    if wanted_seq > 0:
+        cached = await _cached_seq(ctx, wanted_seq, group_id, user_id)
+        if cached is not None:
+            return message_json(ctx, cached)
+
     if message_id:
         stored = find_message(ctx, message_id)
         if stored is not None:
