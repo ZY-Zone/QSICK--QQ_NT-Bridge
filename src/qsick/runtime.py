@@ -2287,11 +2287,10 @@ class Runtime:
     async def _group_request_seq(self, account: str, event: dict[str, Any]) -> Any:
         """Correlate an OLPush group request with its pending notification row.
 
-        Both Lagrange and acidify do this before exposing a group request: the
-        push frame names the group/applicant, while `notification_seq` exists
-        only in the pending notification list. For an 87 invite the frame also
-        names inviter and target, distinguishing a third-party invitation from
-        an invitation to this account.
+        The push frame names the group/applicant, while `notification_seq`
+        exists only in the pending notification list. For an 87 invite the
+        frame also names inviter and target, distinguishing a third-party
+        invitation from an invitation to this account.
         """
         invite = str(event.get("sub_type") or "") == "invite"
         wanted_type = 22 if invite else 7

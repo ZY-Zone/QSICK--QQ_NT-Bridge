@@ -1,6 +1,6 @@
 """`message.emoji_like`: set or remove one reaction on a message.
 
-Signature verified against NapCat's declaration and the client's reaction event:
+Signature verified against the client's reaction event:
 `(peer, msgSeq, emojiId, emojiType, setFlag)`. There is no message-id argument.
 The one trap: `setFlag` is a boolean, while the number `1` *removes* the reaction,
 so an early probe that passed `1` twice looked like it had failed when it had

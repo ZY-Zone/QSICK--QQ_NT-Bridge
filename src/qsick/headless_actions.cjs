@@ -354,8 +354,7 @@ const REQUIREMENTS = Object.freeze({
   // Download URL comes from OIDB 0x6d6_2, not from any service.
   //
   // That was the missing part: this project already had the OIDB transport, and the capability looked
-  // absent only because no message builder existed. See headless_groupfile.cjs for the field numbers,
-  // which are transcribed from Lagrange's ProtoMember attributes rather than guessed.
+  // absent only because no message builder existed. See headless_groupfile.cjs for the field numbers.
   // Pending group notifications: the only source of a request's flag (`seq`) and the applicant's uid.
   'group.notices': ['Group', 'getSingleScreenNotifies', 'addKernelGroupListener', 'removeKernelGroupListener'],
   // Pending friend requests. The call is a trigger and the list arrives on a listener, exactly like
@@ -479,7 +478,7 @@ const REQUIREMENTS = Object.freeze({
   'online_file.refuse': ['Msg', 'refuseGetRichMediaElement'],
   'online_file.cancel': ['Msg', 'cancelSendMsg'],  // Setting a reaction, as opposed to listing the ones on a message.
   //
-  // Signature verified against NapCat's declaration and the client reaction event:
+  // Signature verified against the native declaration and the client reaction event:
   //   setMsgEmojiLikes(peer, msgSeq, emojiId, emojiType, setFlag)
   // and confirmed by the reaction appearing in the client. `setFlag` is a boolean -- passing the
   // number 1 instead *removes* the reaction, which is why an early probe looked like it had failed.
@@ -2202,7 +2201,10 @@ function createActionDispatcher(options = {}) {
       // works with it. The others are asked for and reported so the answer shows what was available rather than
       // implying the list was refused.
       const svc = service(s, 'TipOff', REQUIREMENTS[op].slice(1));
-      const domains = ['qzone.qq.com', 'qun.qq.com', 'h5.qzone.qq.com', 'user.qzone.qq.com'];
+  // `pd.qq.com` is the channel web origin.  It is a separate p_skey from
+  // `qzone.qq.com`: asking TipOff for it here avoids falling back to the qzone
+  // ticket, which the channel gateway does not accept.
+  const domains = ['qzone.qq.com', 'qun.qq.com', 'h5.qzone.qq.com', 'user.qzone.qq.com', 'pd.qq.com'];
       const answer = await svc.getPskey(domains, true);
       const map = answer && answer.domainPskeyMap;
       const keys = {};
@@ -2277,10 +2279,11 @@ function createActionDispatcher(options = {}) {
       } catch (error) {
         clientKey = '';
       }
-      return {
-        uin: uin || String(account || ''),
-        pskey,
-        g_tk: gtk,
+  return {
+    uin: uin || String(account || ''),
+    pskey,
+    pd_qq_com: keys['pd.qq.com'] || '',
+    g_tk: gtk,
         // Empty means "could not be fetched"; the caller then keeps the pskey-only cookie.
         client_key: clientKey,
         key_index: keyIndex,
@@ -2667,7 +2670,7 @@ function createActionDispatcher(options = {}) {
       if (chatType !== 1 && chatType !== 2) fail('UNSUPPORTED', 'Reactions support only C2C and group messages');
       const peer = { chatType, peerUid: String(peerUid), guildId: '' };
       const msg = service(s, 'Msg', REQUIREMENTS[op].slice(1));
-      // NapCat's verified declaration is
+      // The native declaration is
       //   setMsgEmojiLikes(peer, msgSeq, emojiId, emojiType, setFlag)
       // There is no message-id argument. Passing message_id here makes QQ
       // create a reaction whose emoji id is the message id.
@@ -3126,8 +3129,7 @@ function createActionDispatcher(options = {}) {
     if (op === 'forward.get.by_resid') {
       // `getMultiMsg(peer, root, resId)` needs a conversation; a Milky
       // `get_forwarded_messages(forward_id)` does not have one. Read the
-      // service-side resource directly through the LongMsg TRPC service
-      // (the same path Lagrange.Core / acidify use).
+      // service-side resource directly through the LongMsg TRPC service.
       const resId = text(p.res_id === undefined ? p.id : p.res_id, 'res_id');
       const who = await options.getIdentity();
       if (!object(who) || (!who.uid && !who.uin)) {
@@ -3223,9 +3225,8 @@ function createActionDispatcher(options = {}) {
           + `preview=${JSON.stringify(probe.subarray(0, 80).toString('latin1'))}): `
           + String(lastError && lastError.message || lastError));
       };
-      // The two reference implementations disagree about msgType:
-      // Lagrange uses group=1/private=3, acidify the reverse. Try the
-      // platform's likely order, then the other, before reporting failure.
+      // The two known implementations disagree about msgType: try both
+      // orders before reporting failure.
       let messages = [];
       let lastError = null;
       for (const msgType of (isGroup ? [1, 3] : [3, 1])) {

@@ -1,8 +1,8 @@
 """Persist a group file (OIDB 0x6d9_0).
 
-Acidify/Yogurt implements this through OIDB 0x6d9 sub-command 0 with
-`{1: group_uin, 3: 102, 4: file_id}` inside request field 1.  The operation has
-no output; this action returns `{}` only after the OIDB result is zero.
+The operation uses OIDB 0x6d9 sub-command 0 with
+`{1: group_uin, 3: 102, 4: file_id}` inside request field 1.  It has no output;
+this action returns `{}` only after the OIDB result is zero.
 """
 
 from __future__ import annotations

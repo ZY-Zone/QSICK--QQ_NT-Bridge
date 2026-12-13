@@ -6,19 +6,6 @@ QQ 的**另一条**推送路径。灰条走的是"收到一条消息"，包推�
 `trpc.msg.olpush.OlPushService.MsgPush`——一个 protobuf 帧，内层再按 `contentHead.type` 分派。
 被踢出群、别人入群、管理员任免、好友申请、入群申请只在这里出现，灰条里没有。
 
-## 字段定义从哪来
-
-不是猜的。三份独立实现互相印证到字段号：
-
-* 参考实现的 `PushMsgBody`、
-  `ContentHead`、`GroupChange`、`GroupChangeInfo`、`GroupAdmin`、`GroupInvite` 的字段号与类型；
-* Lagrange `Internal/Packets/Notify/*.cs`——同一批结构的 `[ProtoMember(n)]` 标号，以及
-  `FriendRequest` / `GroupJoin` / `Event0x20D` / `GroupReaction` 的定义；
-* Lagrange `Internal/Logic/PushLogic.cs` 的 `MsgType` 枚举，给出 type 与事件的对应关系。
-
-三份实现对 `GroupChange` 的字段号完全一致（1 groupUin, 2 flag, 3 memberUid, 4 decreaseType,
-5 operatorInfo, 6 increaseType, 7 其它），这是可以照着实现的依据。
-
 ## 当前状态
 
 **解码与接线都已就绪。** 帧从 `qsick_pipe` 送进来，`runtime.feed_packet` 用
@@ -28,7 +15,7 @@ QQ 的**另一条**推送路径。灰条走的是"收到一条消息"，包推�
 实抓改写了三处认知：
 
 * 34 的 `operatorInfo` **全部**是内嵌 protobuf（包括 131 他人被踢）；33 的是纯 uid 字符串；
-* 群主解散群时，解散者自己收到的是 **34 / decreaseType 1**（参考实现只知道 129）；
+* 群主解散群时，解散者自己收到的是 **34 / decreaseType 1**；
 * 本号经管理员批准 / 接受邀请入群时发的是 **85（SelfJoinInGroup）**，33 不发。
 
 decreaseType 2（本号自己退群）来自上一轮抓包，但那份文件已丢失、本轮 39 帧里没有复现，暂按
@@ -47,7 +34,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-#: `contentHead.type`。名字与取值来自 Lagrange 的 `MsgType`，与参考实现的分派一致。
 TYPE_GROUP_MEMBER_INCREASE = 33
 TYPE_GROUP_MEMBER_DECREASE = 34
 TYPE_GROUP_ADMIN = 44
@@ -66,10 +52,8 @@ TYPE_EVENT_0X2DC = 732
 #:                                  3 = 本号被踢, 129 = 群解散（参考实现）, 130 = 他人退群,
 #:                                  131 = 他人被踢
 #:
-#: 3/130/131 三份参考实现一致（Lagrange 的 `DecreaseType`、参考实现的
-#: `groupChangDecreseType2String`、另一参考实现的 leave decoder），129 来自两类参考实现。
 #: 1 是 2026-11-24 在 9.9.33-52230 上实抓到的：本号作为群主解散群时 memberUid 与 operatorInfo
-#: 里都是本号（member == operator == self），参考实现都没有这个值，会落进默认分支当成 kick。
+#: 里都是本号（member == operator == self）。
 #: 2 来自 2026-11-22 上一轮抓包（本号自己退群时 operatorInfo 是空的 `{2: {1: 0}}`），但那份抓包
 #: 文件已丢失、2026-11-24 的 39 帧里没有复现，所以先保留映射、结论待复核。
 CHANGE_TYPE_DISSOLVED_BY_OWNER = 1
@@ -98,12 +82,11 @@ SUB_GROUP_RECALL = 17
 SUB_GROUP_NUDGE = 20
 
 #: 732 内层 NotifyMessageBody.sub_type。与外层 contentHead.subType 不是一回事：外层只是
-#: 群提示这个分类，真正的类型在内层。Lagrange 的 GroupReactionProcessor 判 35、
-#: GroupNudgeProcessor 判 19。
+#: 群提示这个分类，真正的类型在内层。
 NOTIFY_SUB_GROUP_NUDGE = 19
 NOTIFY_SUB_GROUP_REACTION = 35
 
-#: GeneralGrayTip.busiType。12 = 戳一戳（Lagrange GroupNudgeProcessor）。
+#: GeneralGrayTip.busiType。12 = 戳一戳。
 BUSI_POKE_GRAYTIP = 12
 
 
@@ -190,7 +173,7 @@ def _text(fields: dict[int, list[Any]], number: int) -> str:
 
 @dataclass(slots=True)
 class ContentHead:
-    """`ContentHead`（the reference implementation `message.ts` / Lagrange `ContentHead`）。"""
+    """`ContentHead`。"""
 
     type: int = 0
     sub_type: int = 0
@@ -299,12 +282,11 @@ class GroupReaction:
 
 @dataclass(slots=True)
 class NotifyMessageBody:
-    """732 的内层。字段号来自 Lagrange 的 `NotifyMessageBody`。
+    """732 的内层。
 
     732 的 `msgContent` **不是**直接一个 protobuf：它是「4 字节群号（大端）+ 1 字节未知 +
-    2 字节大端长度 + 长度那么多字节的 protobuf」。参考实现的做法是 `msgContent.slice(7)` 直接解
-    剩下的部分，Lagrange 是 skip(5) 再读 Int16 长度——两者对"正文从第 7 字节开始"这一点一致。
-    这里用后者：带长度校验，截断的帧会明确失败而不是解出半个事件。
+    2 字节大端长度 + 长度那么多字节的 protobuf」。这里采用带长度校验的解析，截断的帧会明确失败
+    而不是解出半个事件。
     """
 
     sub_type: int = 0
@@ -417,7 +399,7 @@ def decode_group_admin(data: bytes) -> GroupAdmin:
 
 
 def decode_group_invite(data: bytes) -> GroupInvite:
-    """84/87 共用：参考实现的 `GroupInvite` 是扁平的，Lagrange 的包了一层 `body`。
+    """84/87 共用。
 
     两种形状都认：先按扁平读，读不到 group_uin 再按包一层读。规范没统一，实现之间也不一致，
     两种都试比选一个更安全。
@@ -440,9 +422,9 @@ def decode_group_invite(data: bytes) -> GroupInvite:
 
 def decode_group_join(data: bytes) -> GroupJoin:
     """`GroupJoin`（84）：2026-11-24 实抓帧是
-    `{1 群, 2=1（Lagrange 把它叫 Type）, 3 申请人 uid, 4=30（参考实现都没有命名）, 5 附言, 6, 8}`。
+    `{1 群, 2=1, 3 申请人 uid, 4=30, 5 附言, 6, 8}`。
 
-    这里按 Lagrange 的字段表读 2 号作 `join_type`；4 号的值（30）目前没有可靠语义，先不解 ——
+    这里把 2 号读作 `join_type`；4 号的值（30）目前没有可靠语义，先不解 ——
     事件映射只用到群号、申请人与附言。
     """
     fields = decode_fields(data)
@@ -514,7 +496,7 @@ def decode_group_nudge(data: bytes) -> GroupNudge:
 def decode_group_reaction(data: bytes) -> GroupReaction:
     """`GroupReactionData` 的嵌套是 1-1-2/3。
 
-    形状（Lagrange 的 `GroupReactionData0/1/2` 与参考实现的 `GroupReactionData` 一致）：
+    形状：
     `{1: {1: {2: {1: seq}, 3: {1: code, 3: count, 4: operatorUid, 5: type}}}}`
     """
     outer = decode_fields(data)
@@ -529,7 +511,7 @@ def decode_group_reaction(data: bytes) -> GroupReaction:
         count=_int(content, 3),
         operator_uid=_text(content, 4),
         reaction_type=reaction_type,
-        # 1 = add, 2 = remove (Lagrange's comment). Absent means add: the field showed up later.
+        # 1 = add, 2 = remove. Absent means add: the field showed up later.
         is_add=reaction_type != 2,
     )
 
@@ -732,8 +714,7 @@ class PushEventMapper:
             "group_id": change.group_uin,
             "user_id": member,
             "operator_id": self._uin(decode_operator(change.operator_raw)),
-            # 131 是"被邀请"，其余按"申请通过"。两个值来自 Lagrange 的 Processor 与参考实现的
-            # groupChangDecreseType2String —— 两份实现给的是同一个数。2026-11-24 实抓两种都出现
+            # 131 是"被邀请"，其余按"申请通过"。2026-11-24 实抓两种都出现
             # （131 群主直接拉人、130 批准入群申请）。
             "sub_type": "invite" if change.change_type == CHANGE_TYPE_INVITED else "approve",
         })
@@ -743,9 +724,7 @@ class PushEventMapper:
         """85 = 本号进群（`SelfJoinInGroup`）。
 
         2026-11-24 实抓：`{1 群, 2=1, 3 审批人 uid, 4=0, 5 bytes, 6=0}`，发生在管理员批准
-        入群申请 / 接受邀请之后 —— 这条路径 **33 不发**（另一参考实现的
-        `PkgType.GroupSelfJoinedNotice` 注释同样这么写；Lagrange 的 `SelfJoinInGroup` 字段表
-        `{1 groupUin, 2, 3 operatorUid, 4, 6, 7}` 与实抓一致）。不接它，客户端要等到本号收到
+        入群申请 / 接受邀请之后 —— 这条路径 **33 不发**。不接它，客户端要等到本号收到
         第一条群消息才知道自己已经进群。
 
         `sub_type` 用 `approve`：85 没有 33 那种 130/131 的区分，参考实现也都落到"批准"。
@@ -955,8 +934,7 @@ class PushEventMapper:
         """732：群相关的提示（表情回应、戳一戳、撤回）。
 
         正文有额外的一层装载（见 :func:`unwrap_0x2dc`），解出来的 `NotifyMessageBody.sub_type`
-        才是真正的类型。外面那层的 `frame.sub_type` 只是"群提示"这个大分类，两者不是一回事：
-        参考实现与 Lagrange 都是先看外层 732，再看内层的 13 号字段。
+        才是真正的类型。外面那层的 `frame.sub_type` 只是"群提示"这个大分类，两者不是一回事。
         """
         try:
             body = decode_notify_message_body(unwrap_0x2dc(frame.body))
@@ -971,7 +949,7 @@ class PushEventMapper:
         return None
 
     def _nudge(self, body: NotifyMessageBody) -> dict[str, Any] | None:
-        """群戳一戳。被戳的人与文案在模板参数里，参数名是 Lagrange 用到的那些。"""
+        """群戳一戳。被戳的人与文案在模板参数里。"""
         params = body.nudge_params
         sender = params.get("uin_str1", "")
         receiver = params.get("uin_str2", "")

@@ -143,7 +143,8 @@ class QzoneError(Exception):
         self.payload = payload
 
 
-async def cookie_jar(client_key: str, key_index: int, uin: str, domain: str = "qzone.qq.com") -> dict[str, str]:
+async def cookie_jar(client_key: str, key_index: int, uin: str, domain: str = "qzone.qq.com",
+                     landing: str = "") -> dict[str, str]:
     """Swap a `clientKey` for a real cookie set via ptlogin2, or return {} on failure.
 
     `p_skey` alone carries the trpc gateway and the `emotion_cgi_*` endpoints, which is why Qzone
@@ -170,7 +171,7 @@ async def cookie_jar(client_key: str, key_index: int, uin: str, domain: str = "q
     # 任意字符串塞进 URL。只接受主机名字符，等价于参考实现对 qzone/qq.com 各域的行为。
     if not re.fullmatch(r"[A-Za-z0-9.-]+", domain or ""):
         return {}
-    target = f"https://{domain}/{uin_text}/infocenter"
+    target = landing or f"https://{domain}/{uin_text}/infocenter"
     url = ("https://ssl.ptlogin2.qq.com/jump?ptlang=1033"
            f"&clientuin={uin_text}&clientkey={quote(token, safe='')}"
            f"&u1={quote(target, safe='')}&keyindex={int(key_index or 19)}")

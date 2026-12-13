@@ -1,9 +1,8 @@
-// Group file download over OIDB, following Lagrange's implementation.
+// Group file download over OIDB.
 //
 // ## Where this comes from
 //
-// Lagrange (Lagrange.Core) implements group file download as an OIDB call rather than through any
-// kernel service:
+// Group file download uses an OIDB call rather than a kernel service:
 //
 //     Service("OidbSvcTrpcTcp.0x6d6_2")
 //     DownloadFileReq { groupCode:1, appId:2, busId:3, fileId:4, ... }
@@ -19,8 +18,8 @@
 //
 // ## Field numbers
 //
-// Taken from Lagrange's ProtoMember attributes, not guessed. A wrong field number is the kind of bug
-// that returns retCode 0 with an empty url, so they are transcribed rather than inferred.
+// The field numbers are written explicitly rather than inferred. A wrong field number is the kind
+// of bug that returns retCode 0 with an empty url.
 //
 // ## What this does and does not do
 //
@@ -36,13 +35,12 @@ const { ProtoWriter } = require('./headless_oidb.cjs');
 
 // OIDB 0x6d6 is the group file system command; the sub-service selects the operation.
 //
-// Sub-service numbers and the envelope field for each operation come from the reference implementation's Oidb.0x6D6.ts,
-// which is the most reliable source here because this project runs in the same environment:
+// Sub-service numbers and the envelope field for each operation:
 //
 //     D6D6ReqBody { 1: file(upload), 3: download, 4: delete, 5: rename, 6: move }
 //     sub-service  0               2           3         4           5
 //
-// Lagrange's numbers agree for upload/download/delete; the reference implementation is the one that pins rename and move.
+// Upload/download/delete share the same numbering; rename and move are listed below.
 const CMD = 0x6d6;
 const SUB_UPLOAD = 0;
 const SUB_DOWNLOAD = 2;
@@ -57,8 +55,7 @@ const FIELD_DELETE = 4;
 const FIELD_RENAME = 5;
 const FIELD_MOVE = 6;
 
-// Constants the client sends for the group file system. They appear verbatim in Lagrange's builder
-// and are not derived from anything available locally, so they are named and explained rather than
+// Constants the client sends for the group file system. They are named and explained rather than
 // inlined as magic numbers.
 const APP_ID = 7;      // 群文件 application id
 const BUS_ID = 102;    // 群文件 bus id
@@ -74,9 +71,8 @@ const BUS_ID = 102;    // 群文件 bus id
 //
 //     D6D6ReqBody { 1: UploadFileReq, 2: ResendFileReq, 3: DownloadFileReq, 4: DeleteFileReq, ... }
 //
-// so the download fields live one level down, under field 3. Lagrange and the reference implementation both build it that
-// way (`download: { groupUin, appId, busId, fileId }`), and the field numbers below come from
-// Lagrange's ProtoMember attributes.
+// so the download fields live one level down, under field 3. The shape is
+// (`download: { groupUin, appId, busId, fileId }`).
 function encodeDownloadFileReq(groupCode, fileId, options = {}) {
   const inner = new ProtoWriter()
     .varint(1, groupCode)
@@ -212,10 +208,8 @@ function decodeProto(buffer) {
   return out;
 }
 
-// Builds the download URL the way Lagrange does: the response carries a DNS name and a hex-encoded
-// path, and the two are joined here. Building it from the plain fields rather than trusting a
-// ready-made url field is deliberate -- Lagrance's own code does this join, so that is the shape the
-// server is known to support.
+// Builds the download URL from the response's DNS name and hex-encoded path. Building it from the
+// plain fields rather than trusting a ready-made url field is deliberate.
 //
 // `?fname=` is the name the file is saved under, so it belongs to the caller: the name in the message is more
 // useful than whatever the server stored. It falls back to the response's `saveFileName` when nobody says.

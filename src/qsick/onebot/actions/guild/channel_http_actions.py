@@ -40,8 +40,8 @@ def _checked(result: dict[str, Any], what: str) -> dict[str, Any]:
     return result
 
 
-async def _feed_detail(client: ChannelHTTP, feed_id: str, guild_id: str,
-                      channel_id: str = "", guild_number: str = "") -> dict[str, Any]:
+def _feed_detail(client: ChannelHTTP, feed_id: str, guild_id: str,
+                 channel_id: str = "", guild_number: str = "") -> dict[str, Any]:
     return _checked(
         client.get_feed_detail(
             feed_id, guild_number=guild_number or None, channel_id=channel_id or None,
@@ -169,7 +169,7 @@ class SendGuildFeedCommentAction(Action):
             raise ActionError("feed_id and content are required")
         gid, gnum = _guild(guild_id, guild_number)
         client = await _client(ctx)
-        detail = await _feed_detail(client, feed_id, gid, channel_id, gnum)
+        detail = _feed_detail(client, feed_id, gid, channel_id, gnum)
         return _checked(client.do_comment_from_detail(detail, content), "send guild feed comment")
 
 
@@ -181,7 +181,7 @@ class SendGuildFeedReplyAction(Action):
             raise ActionError("feed_id, comment_id and content are required")
         gid, gnum = _guild(guild_id, guild_number)
         client = await _client(ctx)
-        detail = await _feed_detail(client, feed_id, gid, channel_id, gnum)
+        detail = _feed_detail(client, feed_id, gid, channel_id, gnum)
         comments = _checked(client.get_feed_comments(
             feed_id, guild_number=gnum or None, channel_id=channel_id or None,
             guild_id=gid or None,
@@ -209,7 +209,7 @@ class LikeGuildCommentAction(Action):
             raise ActionError("feed_id and comment_id are required")
         gid, gnum = _guild(guild_id, guild_number)
         client = await _client(ctx)
-        detail = await _feed_detail(client, feed_id, gid, channel_id, gnum)
+        detail = _feed_detail(client, feed_id, gid, channel_id, gnum)
         comments = _checked(client.get_feed_comments(
             feed_id, guild_number=gnum or None, channel_id=channel_id or None,
             guild_id=gid or None,
@@ -242,6 +242,10 @@ class WatchGuildFeedAction(Action):
         key = f"{ctx.account or ''}:{guild_id}:{feed_id}"
         if key in watchers:
             return {"watch_id": key, "started": False}
+        # Fail the action, rather than returning started=true for a task that
+        # will die before its first poll, when the channel cookie bridge is
+        # unavailable.
+        await _client(ctx)
         watcher = GuildEventWatcher(
             runtime, ctx.account or "", guild_id, feed_id, channel_id,
             interval=float(interval), self_id=ctx.self_id, context=ctx,
@@ -263,5 +267,3 @@ class UnwatchGuildFeedAction(Action):
             return {"watch_id": key, "stopped": False}
         await watcher.stop()
         return {"watch_id": key, "stopped": True}
-
-

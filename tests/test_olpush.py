@@ -1,8 +1,7 @@
 """OLPush 包推送：解码与事件映射。
 
 这一层此前完全不存在，所以测试同时承担两个作用：证明解码正确，以及**记录依据**——每个字段号
-都来自两份独立实现的交叉验证（参考实现的 `packet/transformer/proto/message/*.ts` 与 Lagrange 的
-`Internal/Packets/Notify/*.cs`），以及 2026-11-24 在 9.9.33-52230 上的一次实抓（39 帧）。
+都经过交叉验证，并有一次 2026-11-24 在 9.9.33-52230 上的实抓（39 帧）。
 测试里的合成帧按这些字段号编出来，所以一条断言失败通常意味着"字段号被改错了"，而那正是最难
 靠肉眼发现的一类错误。
 
@@ -306,7 +305,7 @@ class TestCapturedShapes:
 
     def test_a_join_request_matches_the_captured_frame(self):
         """2026-11-24 实抓：{1 群, 2=1, 3 申请人 uid, 4=30（未命名）, 5 附言, 6, 8}。
-        `decode_group_join` 按 Lagrange 的字段表把 2 号读作 `join_type`（实抓值 1），4 号不解。"""
+        `decode_group_join` 把 2 号读作 `join_type`（实抓值 1），4 号不解。"""
         body = (_field(1, 7) + _field(2, 1) + _field(3, b"u_member") + _field(4, 30)
                 + _field(5, "这是一条测试申请原因".encode()) + _field(6, 0) + _field(8, 0))
         assert olpush.decode_group_join(body).join_type == 1

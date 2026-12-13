@@ -34,7 +34,7 @@ def _text(value: Any) -> str:
 
 
 async def _full_profile(ctx: Any, user_id: int) -> dict[str, Any]:
-    """Fetch the extra stranger fields Lagrange gets from OIDB 0xFE1_2."""
+    """Fetch the extra stranger fields from OIDB 0xFE1_2."""
     body = pb.message({
         1: pb.varint_field(1, int(user_id)),
         3: b"".join(pb.message_field(3, pb.message({1: pb.varint_field(1, key)}))

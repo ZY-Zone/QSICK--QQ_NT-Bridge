@@ -18,8 +18,7 @@
 //
 // ## What is read, and from where
 //
-// Every field mirrors a structure a working client parses (the reference implementation's `api/group.ts` + `api/msg.ts`,
-// cross-checked against Lagrange's `Internal/Logic/Processors/*` and `Internal/Packets/Notify/*`):
+// Every field mirrors a structure a working client parses:
 //
 //     elementType 3 (fileElement)              -> a group file upload
 //     grayTipElement.subElementType 4  (group) -> .groupElement.type

@@ -1,9 +1,8 @@
 """Resolve a Milky resource id to a temporary download URL.
 
-This follows Lagrange.Core's `GetNTV2RichMediaUrl` / acidify-Yogurt's
-`getDownloadUrl`: the resource id is a base64url `FileId` whose field 4 is the
-app id and field 10 is the TTL.  Each app id selects the NTV2 rich-media OIDB
-request; the response carries `{domain, urlPath, rKeyParam}`.
+The resource id is a base64url `FileId` whose field 4 is the app id and field
+10 is the TTL.  Each app id selects the NTV2 rich-media OIDB request; the
+response carries `{domain, urlPath, rKeyParam}`.
 """
 
 from __future__ import annotations
@@ -160,9 +159,8 @@ class GetResourceTempUrlAction(Action):
             "command": command,
             "sub_command": 200,
             "body_hex": body.hex(),
-            # NTV2 rich-media OIDB uses isReserved=false (Lagrange OidbService
-            # and acidify both default to 0). Sending 1 makes QQ reject the
-            # request body with result=145.
+            # NTV2 rich-media OIDB uses isReserved=false. Sending 1 makes QQ
+            # reject the request body with result=145.
             "reserved": 0,
         }, "resource temp url")
         error = int(result.get("error_code") or 0)

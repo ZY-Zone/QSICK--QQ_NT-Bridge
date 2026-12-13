@@ -39,8 +39,25 @@ async def domain_cookies(ctx: Any, domain: str) -> dict[str, str]:
             "cookies: qzone.credentials returned no p_skey, so this session cannot mint cookies",
             models.UPSTREAM)
 
+    # Channel calls use pd.qq.com's own p_skey.  TipOff can expose it directly;
+    # when it cannot, the ptlogin2 jump below is still the fallback.  Do not
+    # silently substitute the qzone ticket: the channel gateway rejects it.
+    if requested == "pd.qq.com":
+        pd_skey = str(payload.get("pd_qq_com") or "")
+        if pd_skey:
+            return {
+                "uin": uin,
+                "p_uin": str(payload.get("p_uin") or f"o{uin}"),
+                "p_skey": pd_skey,
+            }
+
+    # pd.qq.com has no per-account /infocenter page; the channel landing page is
+    # the URL whose cookie scope the web client uses. Keeping the generic
+    # infocenter landing there made the ptlogin2 jump return no cookies.
+    landing = "https://pd.qq.com/" if requested == "pd.qq.com" else ""
     jar = await cookie_jar(str(payload.get("client_key") or ""),
-                           int(payload.get("key_index") or 19), uin, requested)
+                           int(payload.get("key_index") or 19), uin, requested,
+                           landing=landing)
     if not jar:
         raise ActionError(
             f"cookies: the ptlogin2 jump for {requested} returned no cookies "

@@ -11,10 +11,13 @@ import asyncio
 import time
 from typing import Any
 
+from . import log as logmod
 from .onebot import models
 from .onebot.actions.system._cookies import domain_cookies
 from .onebot.registry import ActionError
 from .protocol.channel_http import ChannelHTTP
+
+log = logmod.get_logger("Guild.Events")
 
 
 async def _client(account: str = "", context: Any = None) -> ChannelHTTP:
@@ -74,6 +77,7 @@ class GuildEventWatcher:
         self._feed_like = -1
         self._first = True
         self._stopping = False
+        self.last_error = ""
 
     def start(self) -> None:
         if self.task is not None and not self.task.done():
@@ -184,14 +188,24 @@ class GuildEventWatcher:
         self._feed_like = feed_like
 
     async def _run(self) -> None:
-        client = await _client(self.account, self.context)
+        try:
+            client = await _client(self.account, self.context)
+        except Exception as exc:  # noqa: BLE001 - surface a dead watcher at once
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            log.warn("guild watcher failed to start",
+                     account=self.account, guild_id=self.guild_id,
+                     feed_id=self.feed_id, error=self.last_error)
+            return
         while not self._stopping:
             try:
                 await self._poll_once(client)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - transient HTTP error, retry next tick
-                pass
+            except Exception as exc:  # noqa: BLE001 - transient HTTP error, retry next tick
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                log.warn("guild watcher poll failed",
+                         account=self.account, guild_id=self.guild_id,
+                         feed_id=self.feed_id, error=self.last_error)
             try:
                 await asyncio.sleep(self.interval)
             except asyncio.CancelledError:
