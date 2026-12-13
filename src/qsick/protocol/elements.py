@@ -12,7 +12,9 @@ still see that something arrived.
 from __future__ import annotations
 
 import base64
+import html
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable
 from urllib.parse import parse_qs, urlsplit
@@ -240,6 +242,25 @@ def _fetchable_url(url: str) -> bool:
 # ---------------------------------------------------------------------- onebot
 
 
+def _forward_summary(data: dict[str, Any]) -> str:
+    """Return the card summary, falling back to QQ's forward XML."""
+    summary = str(data.get("summary") or "").strip()
+    if summary:
+        return summary
+    xml = str(data.get("xml") or data.get("xml_content") or "")
+    if not xml:
+        return ""
+    match = re.search(r"<summary\b[^>]*>(.*?)</summary>", xml, re.I | re.S)
+    if match:
+        text = html.unescape(re.sub(r"<[^>]+>", "", match.group(1))).strip()
+        if text:
+            return text
+    match = re.search(r"\bbrief=\"([^\"]*)\"", xml)
+    if match:
+        return html.unescape(match.group(1)).strip()
+    return ""
+
+
 def to_onebot(element: Element) -> dict[str, Any]:
     """Element -> OneBot segment.
 
@@ -351,7 +372,7 @@ def to_onebot(element: Element) -> dict[str, Any]:
             "type": "forward",
             "data": {
                 "id": str(d.get("res_id", d.get("id", ""))),
-                "summary": str(d.get("summary", "")),
+                "summary": _forward_summary(d),
                 "content": d.get("content") or [],
             },
         }

@@ -63,6 +63,18 @@ def test_cq_string_escapes_brackets():
     assert "[CQ:at,qq=10001]" in text
 
 
+def test_forward_summary_falls_back_to_card_xml():
+    element = E.Element("forward", {
+        "res_id": "res-1",
+        "summary": "",
+        "content": [],
+        "xml": '<msg brief="[聊天记录]"><item><summary>查看61条转发消息</summary></item></msg>',
+    })
+    data = E.to_onebot(element)["data"]
+    assert data["summary"] == "查看61条转发消息"
+    assert data["content"] == []
+
+
 def test_cq_string_keeps_forward_and_markdown_content():
     """A merged forward used to render as `[QSICK:forward]` -- an ID-less placeholder.
 
