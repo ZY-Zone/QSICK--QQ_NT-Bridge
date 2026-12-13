@@ -443,7 +443,8 @@ def forward_node_json(node: dict[str, Any]) -> dict[str, Any]:
         "message": [E.to_onebot(E.normalize(item)) for item in node.get("elements", [])],
     }
     # Preserve only real metadata; a message id is not a sequence and an avatar URL is not guessed.
-    for key, sources in (("message_seq", ("message_seq", "seq")), ("avatar_url", ("avatar_url",))):
+    for key, sources in (("message_id", ("message_id",)), ("message_seq", ("message_seq", "seq")),
+                         ("avatar_url", ("avatar_url",))):
         for source in sources:
             if node.get(source) is not None:
                 out[key] = node[source]

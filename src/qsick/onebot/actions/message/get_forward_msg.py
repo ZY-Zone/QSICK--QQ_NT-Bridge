@@ -74,7 +74,8 @@ def _cached_forward(stored: Any) -> dict[str, Any] | None:
 
 
 async def _handle(ctx: Any, id: str = "", message_id: Any = None, chat_type: str = "",
-                  chat_id: Any = None, root_msg_id: Any = None, **_: Any) -> dict[str, Any]:
+                  chat_id: Any = None, root_msg_id: Any = None, msg_id: Any = None,
+                  **_: Any) -> dict[str, Any]:
     res_id = str(id or message_id or "").strip()
     if not res_id:
         raise ActionError("get_forward_msg requires id or message_id")
@@ -113,6 +114,7 @@ async def _handle(ctx: Any, id: str = "", message_id: Any = None, chat_type: str
         data = await call(ctx, "forward.get", {
             "res_id": res_id, "chat": chat,
             **({"root_msg_id": root} if root else {}),
+            **({"msg_id": msg_id} if msg_id not in (None, "") else {}),
         }, WHERE)
     except ActionError:
         # Some clients cannot expand the card any more (QQNT result=5), but

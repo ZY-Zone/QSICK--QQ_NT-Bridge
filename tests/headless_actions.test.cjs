@@ -456,11 +456,19 @@ test('forward retrieval returns standard node array and rejects empty results', 
   assert.equal(out.message[0].type, 'node');
   assert.equal(out.message[0].data.user_id, 789);
   assert.equal(out.message[0].data.nickname, '');
+  assert.equal(out.message[0].data.message_id, '9007199254740993');
   assert.equal(out.message[0].data.content[0].type, 'text');
   assert.deepEqual(calls[0][0], { chatType: 2, peerUid: '456', guildId: '' });
-  // Both ids equal for a top-level forward.
+  // Both ids equal for a top-level forward, and both are real message ids;
+  // the third argument is not the forward resource id.
   assert.equal(calls[0][1], 'resid_abc123456');
   assert.equal(calls[0][2], 'resid_abc123456');
+  await d.execute('get_forward_msg', {
+    id: 'resid_abc123456', chat: { type: 'group', id: 456 },
+    root_msg_id: '7718619683458164203', msg_id: '7718619683458160000',
+  });
+  assert.equal(calls[1][1], '7718619683458164203');
+  assert.equal(calls[1][2], '7718619683458160000');
   const empty = fixture({ Msg: { getMultiMsg: () => ({ result: 0, msgList: [] }) } },
     { codec: require('../src/qsick/headless_codec.cjs') });
   await rejects(empty.execute('get_forward_msg', { id: 'resid_abc123456', chat: { type: 'group', id: 456 } }), 'NOT_FOUND');

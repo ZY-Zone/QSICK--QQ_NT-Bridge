@@ -3284,8 +3284,13 @@ function createActionDispatcher(options = {}) {
       }
       const msg = service(s, 'Msg', REQUIREMENTS[op].slice(1));
       const peer = { chatType, peerUid: String(peerUid), guildId: '' };
-      // arg2 is the outermost root, arg3 the multimsg element at this depth.
-      const response = resultCode(await msg.getMultiMsg(peer, rootId, resId));
+      // Measured QQNT signature: getMultiMsg(peer, parentMsgId, msgId).
+      // Both id arguments are real message ids -- the forward resource id is
+      // not accepted as the third argument (it returns result=5 forever).
+      // A top-level card uses the same id twice; a nested card passes the
+      // outer parent and the child card's own message id.
+      const parentId = p.msg_id === undefined ? rootId : text(p.msg_id, 'msg_id', false);
+      const response = resultCode(await msg.getMultiMsg(peer, rootId, parentId));
       if (session() !== s) fail('NOT_READY', 'QQNT session changed during forward retrieval');
       if (!Array.isArray(response.msgList)) badResult('Forward response is missing its message list');
       if (!options.codec || typeof options.codec.normalizeMessage !== 'function') fail('UNSUPPORTED', 'Message codec is unavailable');
@@ -3300,7 +3305,7 @@ function createActionDispatcher(options = {}) {
         // OneBot 消费者忽略即可。`seq` 来自原生 `msgSeq`（codec 已经解析）。
         // 头像用公开的 qlogo 模板（与参考实现一致），不需要 rkey；uid 取不到就不编地址。
         const senderUin = String(mapped.sender.uin || '');
-        nodes.push({ type: 'node', data: {
+        const nodeData = {
           user_id: Number(senderUin) || 0,
           nickname: mapped.sender.nickname || '',
           time: Number(mapped.time) || 0,
@@ -3308,7 +3313,14 @@ function createActionDispatcher(options = {}) {
           avatar_url: senderUin && senderUin !== '0'
             ? `https://q.qlogo.cn/headimg_dl?dst_uin=${senderUin}&spec=0&img_type=jpg` : '',
           content: mapped.elements
-        } });
+        };
+        // A nested forward card needs its own message id for
+        // getMultiMsg(peer, parentMsgId, msgId); this is not the sequence.
+        if (mapped.message_id !== undefined && mapped.message_id !== null
+            && String(mapped.message_id) !== '') {
+          nodeData.message_id = String(mapped.message_id);
+        }
+        nodes.push({ type: 'node', data: nodeData });
       }
       if (!nodes.length) fail('NOT_FOUND', 'Forward contains no readable messages');
       return { message: nodes };
