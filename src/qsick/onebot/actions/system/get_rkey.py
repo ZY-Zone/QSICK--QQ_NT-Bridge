@@ -28,7 +28,13 @@ async def _handle(ctx: Any, **_: Any) -> list[dict[str, Any]]:
     for scope in ("private", "group"):
         token = ctx.rkey.cached(scope, account)
         if token:
-            entries.append({"type": 10 if scope == "private" else 20, "rkey": token, "ttl": 0, "create_time": 0})
+            entry = ctx.rkey.entry(scope, account)
+            entries.append({
+                "type": entry.type if entry else (10 if scope == "private" else 20),
+                "rkey": token,
+                "ttl": entry.ttl if entry else 0,
+                "create_time": entry.create_time if entry else 0,
+            })
     if not entries and fetched:
         entries = [{"type": 10 if scope == "private" else 20, "rkey": value} for scope, value in fetched.items()]
     if not entries:

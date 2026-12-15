@@ -290,30 +290,49 @@ let hookState = { attempted: false, ok: false, reason: '' };
 function ensureHook(requireFn) {
   if (hookState.attempted) return hookState;
   hookState = { attempted: true, ok: false, reason: '' };
+  // The addon logs to the same file. Mirror the JavaScript-side decisions
+  // there so "addon loaded but initHook never entered" is distinguishable
+  // from "initHook ran and rejected its arguments".
+  const trace = (message) => {
+    try {
+      const fs = requireFn('fs');
+      const path = requireFn('path');
+      const file = path.join(path.dirname(HOOK_MODULE), 'inithook.log');
+      fs.appendFileSync(file, `[js] ${new Date().toISOString()} ${message}\r\n`);
+    } catch (_) {
+      // Diagnostics must never affect the hook path.
+    }
+  };
   try {
     const fs = requireFn('fs');
     const path = requireFn('path');
     const loaded = loadHookOffset(fs, path);
     const rva = loaded.config;
+    trace(`ensureHook module=${HOOK_MODULE} exists=${fs.existsSync(HOOK_MODULE)}`);
     if (!fs.existsSync(HOOK_MODULE)) {
       hookState.reason = `hook module missing: ${HOOK_MODULE}`;
+      trace(`ensureHook failed: ${hookState.reason}`);
       return hookState;
     }
     const bag = { exports: {} };
     process.dlopen(bag, HOOK_MODULE, requireFn('os').constants.dlopen.RTLD_LAZY);
     const api = bag.exports;
+    trace(`ensureHook exports=${Object.keys(api || {}).join(',')} initHook=${typeof (api && api.initHook)}`);
     if (!api || typeof api.initHook !== 'function') {
       hookState.reason = 'hook module exported no initHook';
+      trace(`ensureHook failed: ${hookState.reason}`);
       return hookState;
     }
     process.env.QSICK_INITHOOK_PATTERN = String(rva.pattern);
     process.env.QSICK_INITHOOK_CALL_OFFSET = String(rva.call_offset);
     process.env.QSICK_NAPI2NATIVE_LAYOUT = `errMsg=${rva.err_msg_offset},rsp=${rva.rsp_offset}`;
-    const ok = api.initHook(String(rva.send), String(rva.recv));
+    const ok = api.initHook(String(rva.send), String(rva.recv), String(rva.pattern));
     hookState.ok = ok === true;
     if (!hookState.ok) hookState.reason = `initHook returned ${String(ok)}`;
+    trace(`ensureHook finished ok=${hookState.ok} reason=${hookState.reason}`);
   } catch (error) {
     hookState.reason = String((error && error.message) || error).slice(0, 200);
+    trace(`ensureHook threw: ${hookState.reason}`);
   }
   return hookState;
 }
@@ -331,8 +350,16 @@ async function sendOidbRaw(getMsgService, cmd, subCmd, body, options) {
   // requested value back in its result, so the two settings appeared identical.
   const reserved = options.reserved === undefined ? 1 : Number(options.reserved) ? 1 : 0;
   const packet = encodeOidbPacket(cmd, subCmd, body, reserved);
-  // Uppercase hex in the command name, matching both the reference implementation and what the server accepts.
-  const name = 'OidbSvcTrpcTcp.0x' + cmd.toString(16).toUpperCase() + '_' + subCmd;
+  // Uppercase hex in the command name. The route style is per-command:
+  // `OidbSvcTrpcTcp…` for most; a few commands route as plain `OidbSvc…`.
+  // The caller selects it; the default preserves the historical trpc name.
+  const hex = cmd.toString(16).toUpperCase();
+  const style = options.style || 'trpc';
+  const name = style === 'plain'
+    ? 'OidbSvc.0x' + hex + '_' + subCmd
+    : style === 'lower'
+      ? 'OidbSvcTrpcTcp.0x' + hex.toLowerCase() + '_' + subCmd
+      : 'OidbSvcTrpcTcp.0x' + hex + '_' + subCmd;
 
   const response = await Promise.resolve().then(() => service.sendSsoCmdReqByContend(name, packet));
   if (!response || typeof response !== 'object') {

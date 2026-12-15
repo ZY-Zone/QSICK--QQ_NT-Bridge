@@ -1,5 +1,39 @@
 'use strict';
 
+// Temporary NTV2/rkey startup probe. It must run before the account login
+// settles: QQ can fetch and cache rkeys during startup, long before the first
+// group-file/action call reaches ensureHook().
+(function bootstrapRkeyTrace() {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const os = require('os');
+    const dll = path.join(__dirname, 'inithook.node');
+    const marker = path.join(__dirname, 'inithook-rkey-trace');
+    if (!fs.existsSync(dll) || !fs.existsSync(marker)) return;
+    const bag = { exports: {} };
+    process.dlopen(bag, dll, os.constants.dlopen.RTLD_LAZY);
+    global.__qsickScanRkeyMemory = () => {
+      if (bag.exports.qsickScanRkeyMemory) bag.exports.qsickScanRkeyMemory();
+    };
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      try {
+        if (bag.exports.qsickTraceInstall && bag.exports.qsickTraceInstall()) {
+          clearInterval(timer);
+        }
+      } catch (_) {
+        // wrapper.node may not be loaded yet; retry until the window closes.
+      }
+      if (tries >= 2400) clearInterval(timer);
+    }, 250);
+    if (typeof timer.unref === 'function') timer.unref();
+  } catch (_) {
+    // Diagnostic bootstrap must never affect the action module.
+  }
+})();
+
 /* Independent adapter against the local client's contracts (not its implementation):
  * its service interfaces,
  * and its types.
@@ -2109,13 +2143,18 @@ function createActionDispatcher(options = {}) {
             // Forwarding this is the whole point: `sendOidbRaw` used to hardcode `isReserved = 1`,
             // so `reserved: 0` never reached the packet while the result below still echoed it back.
             reserved,
+            style,
           });
           const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw || []);
           return {
             command: Number(command),
             sub_command: Number(subCommand),
             reserved: Number(reserved),
-            resolved: `OidbSvcTrpcTcp.0x${Number(command).toString(16).toUpperCase()}_${Number(subCommand)}`,
+            resolved: style === 'plain'
+              ? `OidbSvc.0x${Number(command).toString(16).toUpperCase()}_${Number(subCommand)}`
+              : style === 'lower'
+                ? `OidbSvcTrpcTcp.0x${Number(command).toString(16).toLowerCase()}_${Number(subCommand)}`
+                : `OidbSvcTrpcTcp.0x${Number(command).toString(16).toUpperCase()}_${Number(subCommand)}`,
             transport: 'napi2native',
             error_code: 0,
             error_message: '',
@@ -2296,18 +2335,49 @@ function createActionDispatcher(options = {}) {
     if (op === 'system.rkey') {
       const svc = service(s, 'Msg', REQUIREMENTS[op].slice(1));
       const oidb = require('./headless_oidb.cjs');
-      const result = await oidb.sendOidb(() => svc, 0x9067, 202, oidb.encodeFetchRkey(), Math.max(3000, timeoutMs));
-      if (result.errorCode !== 0) {
-        fail('SERVICE_ERROR',
-          (result.errorMsg || ('OIDB returned errorCode=' + result.errorCode))
-            + ' | command=' + result.command + ' sub=' + result.subCommand
-            + ' bodyHex=' + result.body.toString('hex').slice(0, 120),
-          { serviceCode: result.errorCode });
+      if (global.__qsickScanRkeyMemory && !global.__qsickRkeyScanDone) {
+        global.__qsickRkeyScanDone = true;
+        try { global.__qsickScanRkeyMemory(); } catch (_) {}
       }
-      const list = oidb.decodeFetchRkeyResponse(result.body);
-      if (!list.length) fail('INVALID_RESULT', 'OIDB returned no rkey entries');
-      if (session() !== s) fail('NOT_READY', 'QQNT session changed during rkey fetch');
-      return { rkeys: list.map(item => ({ rkey: item.rkey, ttl: item.ttl, type: item.type, time: item.time })) };
+      // NTV2RichMediaResp field 4 is DownloadRKeyResp. 0x11c4/0x11c5 are
+      // image-download commands and return DownloadResp (field 3), not rkeys.
+      // The standalone fetch is 0x9067_202; SnowLuma sends it via the trpc
+      // UIN-form (reserved=1), matching the NTV2 request_body below.
+      const candidates = [
+        { cmd: 0x9067, sub: 202, body: 202, style: 'trpc', reserved: 1 },
+      ];
+      const attempts = [];
+      for (const candidate of candidates) {
+        try {
+          // The plain `sendOidb` path returns the lossy string form; every
+          // binary OIDB request through it comes back as errorCode 253. Use
+          // the binary-safe sender, which also installs the native hook.
+          const rawSender = require('./headless_groupfile.cjs');
+          const body = await rawSender.sendOidbRaw(
+            () => svc, candidate.cmd, candidate.sub,
+            oidb.encodeFetchRkey(candidate.body),
+            { reserved: candidate.reserved, style: candidate.style },
+          );
+          const list = oidb.decodeFetchRkeyResponse(Buffer.from(body || []));
+          if (list.length) {
+            if (session() !== s) fail('NOT_READY', 'QQNT session changed during rkey fetch');
+            return {
+              rkeys: list.map(item => ({
+                rkey: item.rkey, ttl: item.ttl, type: item.type, time: item.time,
+              })),
+              transport: 'native-richmedia',
+              command: candidate.cmd,
+              sub_command: candidate.sub,
+            };
+          }
+          attempts.push(`0x${candidate.cmd.toString(16)}_${candidate.sub}: empty`);
+        } catch (error) {
+          attempts.push(`0x${candidate.cmd.toString(16)}_${candidate.sub}: `
+            + String((error && error.message) || error).slice(0, 120));
+        }
+      }
+      fail('SERVICE_ERROR', 'native rkey request failed; no candidate returned keys',
+        { attempts: attempts.slice(-5) });
     }
     if (op === 'media.url') {
       // Resolve a received media element to a URL on QQ's own content servers.

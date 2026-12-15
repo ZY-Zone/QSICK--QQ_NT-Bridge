@@ -73,8 +73,8 @@ class RKeyManager:
         provider_url: str = "",
     ) -> None:
         self._transport = transport
-        #: When set, tokens come from here instead of the OIDB request. The request is what the server refuses
-        #: with `errorCode=253` on this client, so asking it first would only earn a warning per refresh.
+        #: Fallback provider used only when the native OIDB rkey request
+        #: fails or does not return both image scopes.
         self._provider_url = str(provider_url or "").strip()
         self._skew = skew
         #: account -> scope -> entry. Keyed by account because a token is issued to one.
@@ -102,6 +102,10 @@ class RKeyManager:
             return entry.rkey
         return None
 
+    def entry(self, scope: str, account: str = "") -> RKeyEntry | None:
+        """The cached entry, including its original TTL metadata."""
+        return self._cache.get(str(account or ""), {}).get(scope)
+
     async def get(self, scope: str, account: str = "") -> str | None:
         scope = scope if scope in ("private", "group") else "group"
         cached = self.cached(scope, account)
@@ -118,38 +122,45 @@ class RKeyManager:
         # The account travels with the request. Without it the transport cannot tell which session must answer,
         # and with more than one running it refuses rather than guessing -- correctly, because a guessed token is
         # another account's.
-        if self._provider_url:
-            return await self._refresh_from_provider(account)
-
         params: dict[str, str] = {"account": str(account)} if account else {}
+        fetched: dict[str, str] = {}
         try:
             result = await self._transport.send("rkey", params)
         except TransportError as exc:
             self._log_failure(f"transport: {exc}")
-            return {}
-        if not result.ok:
-            self._log_failure(result.message or "payload refused rkey request")
-            return {}
+        else:
+            if not result.ok:
+                self._log_failure(result.message or "payload refused rkey request")
+            else:
+                entries = result.data.get("rkeys") if isinstance(result.data, dict) else None
+                if entries is None:
+                    entries = result.data if isinstance(result.data, list) else []
+                for raw in entries or []:
+                    try:
+                        entry = RKeyEntry(
+                            # The native DownloadRKeyResp stores the URL fragment
+                            # (`&rkey=CAES...`), while the URL builders append `&rkey=`
+                            # themselves. Strip it here just like the provider path.
+                            rkey=_strip_rkey_prefix(raw["rkey"]),
+                            type=int(raw.get("type", 0)),
+                            ttl=int(raw.get("ttl", raw.get("ttl_seconds", 0))),
+                            create_time=int(raw.get("create_time", raw.get("time", time.time()))),
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    scope = SCOPE_BY_TYPE.get(entry.type)
+                    if not scope or not entry.rkey:
+                        continue
+                    self._cache.setdefault(str(account or ""), {})[scope] = entry
+                    fetched[scope] = entry.rkey
 
-        entries = result.data.get("rkeys") if isinstance(result.data, dict) else None
-        if entries is None:
-            entries = result.data if isinstance(result.data, list) else []
-        fetched: dict[str, str] = {}
-        for raw in entries or []:
-            try:
-                entry = RKeyEntry(
-                    rkey=str(raw["rkey"]),
-                    type=int(raw.get("type", 0)),
-                    ttl=int(raw.get("ttl", raw.get("ttl_seconds", 0))),
-                    create_time=int(raw.get("create_time", time.time())),
-                )
-            except (KeyError, TypeError, ValueError):
-                continue
-            scope = SCOPE_BY_TYPE.get(entry.type)
-            if not scope or not entry.rkey:
-                continue
-            self._cache.setdefault(str(account or ""), {})[scope] = entry
-            fetched[scope] = entry.rkey
+        # OIDB is the primary source. The HTTP provider is only a
+        # fallback when the native path failed or did not return both
+        # image scopes (private + group).
+        if self._provider_url and not {"private", "group"} <= fetched.keys():
+            provider_fetched = await self._refresh_from_provider(account)
+            fetched.update(provider_fetched)
+
         if fetched:
             log.debug("rkey refreshed", scopes=",".join(sorted(fetched)), account=str(account or ""))
         return fetched

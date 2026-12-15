@@ -138,13 +138,14 @@ function commandName(cmd, subCmd, style) {
   return 'OidbSvcTrpcTcp.0x' + hex + '_' + subCmd;
 }
 
-/** FetchRkey (0x9067 sub 202) request body. */
-function encodeFetchRkey() {
+/** NTV2 RichMedia request with DownloadRKey (field 4). */
+function encodeFetchRkey(command = 202, types = [10, 20, 2]) {
   const head = new ProtoWriter()
-    .message(1, new ProtoWriter().varint(1, 1).varint(2, 202))   // Common{requestId,command}
+    .message(1, new ProtoWriter().varint(1, 1).varint(2, command))   // Common{requestId,command}
     .message(2, new ProtoWriter().varint(101, 2).varint(102, 1).varint(200, 0)) // Scene
-    .message(3, new ProtoWriter().varint(1, 2));                 // Client{agentType}
-  const key = new ProtoWriter().varint(1, 10).varint(1, 20).varint(1, 2);
+    .message(3, new ProtoWriter().varint(1, 2));                     // Client{agentType}
+  let key = new ProtoWriter();
+  for (const type of types) key = key.varint(1, type);
   return new ProtoWriter().message(1, head).message(4, key).toBuffer();
 }
 

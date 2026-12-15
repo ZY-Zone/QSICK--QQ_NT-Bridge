@@ -1,7 +1,7 @@
-"""rkeys come from the HTTP provider, and its two quirks are handled.
+"""Providers are a fallback when the native rkey request fails.
 
-The OIDB request (`command=381`) is refused by the server on this client with `errorCode=253`, so asking it first
-would only earn a warning per refresh. The provider answers over plain HTTP:
+The OIDB request is attempted first. If it fails or leaves an image scope
+missing, the HTTP provider is queried. The provider answers over plain HTTP:
 
     { "private_rkey": "&rkey=CAESMG...", "group_rkey": "&rkey=CAISMP...", "expired_time": 1795354123 }
 
@@ -31,7 +31,7 @@ PROVIDER = "http://example.invalid/rkey"
 
 
 class _Transport:
-    """Fails loudly if the OIDB path is taken: with a provider configured it must not be."""
+    """Fails OIDB so the provider fallback can be exercised."""
 
     def __init__(self) -> None:
         self.calls = 0
@@ -76,11 +76,34 @@ class TestProviderRefresh:
         assert instance.cached("group", ACCOUNT) == "GRP"
         assert instance.cached("private", ACCOUNT) == "PRIV"
 
-    async def test_the_oidb_path_is_not_used(self):
+    async def test_the_provider_is_used_after_oidb_fails(self):
         instance = manager({"private_rkey": "&rkey=P", "group_rkey": "&rkey=G",
                             "expired_time": int(time.time()) + 60})
         await instance.refresh(ACCOUNT)
-        assert instance._transport.calls == 0, "配了来源就不该再去问已被拒绝的 OIDB"
+        assert instance._transport.calls == 1, "OIDB must be attempted before the provider fallback"
+
+    async def test_a_native_success_does_not_call_the_provider(self):
+        class NativeTransport:
+            calls = 0
+
+            async def send(self, op, params=None, *, timeout=None):
+                self.calls += 1
+                return SendResult(ok=True, data={"rkeys": [
+                    {"type": 10, "rkey": "&rkey=NP", "ttl": 3600, "time": int(time.time())},
+                    {"type": 20, "rkey": "&rkey=NG", "ttl": 3600, "time": int(time.time())},
+                ]})
+
+        transport = NativeTransport()
+        instance = RKeyManager(transport, provider_url=PROVIDER)
+
+        def fail_provider() -> dict:
+            raise AssertionError("provider must not be called when OIDB succeeds")
+
+        instance._fetch_provider = fail_provider  # type: ignore[assignment]
+        fetched = await instance.refresh(ACCOUNT)
+        assert transport.calls == 1
+        assert fetched == {"private": "NP", "group": "NG"}
+        assert instance.cached("private", ACCOUNT) == "NP"
 
     async def test_an_expired_provider_answer_is_refused(self):
         # Handing out a token the server already rejects is worse than having none.
