@@ -3295,18 +3295,27 @@ function createActionDispatcher(options = {}) {
           + `preview=${JSON.stringify(probe.subarray(0, 80).toString('latin1'))}): `
           + String(lastError && lastError.message || lastError));
       };
-      // The two known implementations disagree about msgType: try both
-      // orders before reporting failure.
+      // The two known implementations disagree about msgType/acquire and
+      // the LongMsgAttr fields.  Try the Lagrange-shaped request first, then
+      // the NapCat-shaped one, before reporting failure.
       let messages = [];
       let lastError = null;
-      for (const msgType of (isGroup ? [1, 3] : [3, 1])) {
+      const attempts = isGroup
+        ? [{ acquire: 1, attrs: [2, 1, 3, 0] },
+           { acquire: 1, attrs: [2, 0, 0, 0] },
+           { acquire: 3, attrs: [2, 1, 3, 0] }]
+        : [{ acquire: 3, attrs: [2, 1, 3, 0] },
+           { acquire: 1, attrs: [2, 0, 0, 0] },
+           { acquire: 1, attrs: [2, 1, 3, 0] }];
+      for (const attempt of attempts) {
         const body = new oidb.ProtoWriter()
           .message(1, new oidb.ProtoWriter()
             .message(1, new oidb.ProtoWriter().bytes(2, selfUid))
             .bytes(2, outerResId)
-            .varint(3, msgType))
+            .varint(3, attempt.acquire))
           .message(15, new oidb.ProtoWriter()
-            .varint(1, 2).varint(2, 1).varint(3, 3).varint(4, 0))
+            .varint(1, attempt.attrs[0]).varint(2, attempt.attrs[1])
+            .varint(3, attempt.attrs[2]).varint(4, attempt.attrs[3]))
           .toBuffer();
         try {
           messages = parseResponse(await svc.sendSsoCmdReqByContend(

@@ -321,9 +321,9 @@ async function getPrivateFileUrl(sendEnvelope, options = {}) {
 
   let envelope;
   try {
-    // acidify's GetPrivateFileDownloadUrl is OidbService(..., true);
-    // the envelope carries reserved=1. 145 comes back with 0 on this build.
-    envelope = await sendEnvelope(CMD_NUMBER, DOWNLOAD_SUB_COMMAND, body, 1);
+    // NapCat/SnowLuma build 0xE37_1200 with isUid=false; this client
+    // accepts reserved=0 and times out with reserved=1.
+    envelope = await sendEnvelope(CMD_NUMBER, DOWNLOAD_SUB_COMMAND, body, 0);
   } catch (error) {
     return { ok: false, url: '', note: String((error && error.message) || error).slice(0, 300) };
   }

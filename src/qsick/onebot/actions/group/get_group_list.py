@@ -46,7 +46,7 @@ async def _handle(ctx: Any, **_: Any) -> list[dict[str, Any]]:
     #
     # Cap the detail probes: Linux accounts can own dozens of groups, and a
     # sequential group.info per row would turn a list call into a timeout.
-    optional = ("remark", "created_time", "description", "question", "announcement")
+    optional = ("remark", "create_time", "description", "question", "announcement")
     pending = [row for row in result
                if not all(row.get(key) not in (None, "") for key in optional)]
     for row in pending[:12]:
