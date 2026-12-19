@@ -268,3 +268,8 @@ tests/testaccount.json
 # Locally developed message-fetch plugin and its test; not part of the published tree.
 /plugins/gotmsginfo/
 /tests/test_gotmsginfo_plugin.py
+/plugins/gotmsginfo.zip
+
+# Local native rkey trace and probe scratch files.
+/native/inithook/inithook-rkey-trace
+/probes/
