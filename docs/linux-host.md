@@ -147,13 +147,24 @@ It produces `src/qsick/inithook.node`. `prepare_linux_qq.py` and
 `runtime_fetch` copy it next to `headless_host.js`; `headless_groupfile.cjs`
 loads it only when a binary OIDB/group-file operation needs it.
 
-`initHook(send, recv)`:
+Starting a Linux session also refreshes the shared `headless_*.cjs` / offsets
+files from `src/qsick` into the prepared client's `resources/app`; otherwise
+an existing LinuxQQ tree would keep running the action layer it was originally
+prepared with after a source update. Native artifacts are refreshed only when
+the source file is an ELF; build the Linux addons with the two `build.sh`
+scripts before starting the session.
+
+`initHook(send, recv[, pattern])`:
 
 - resolves `wrapper.node` through `dl_iterate_phdr`;
 - verifies the exact entry prologues before patching;
 - patches the NAPI converter so a Buffer becomes raw `InternalString` bytes;
 - patches the completion callback to add `rspbuffer` (raw Buffer) to
   `{result, errMsg, rsp}`.
+
+The optional third `pattern` argument is accepted for API compatibility with
+the shared JS caller; the Linux addon does not scan for a string allocator and
+ignores it.
 
 `headless_groupfile.cjs` selects the host platform's table entry, so Windows
 continues to use its NAPI2NATIVE/inithook coordinates while Linux uses the

@@ -277,8 +277,12 @@ void HookRecv(void* result) {
 }
 
 napi_value InitHook(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2] = {nullptr, nullptr};
+    // The shared JS caller passes the Windows allocator pattern as a third
+    // argument. Linux's converter uses the fixed libc++/malloc layout below
+    // and does not need a scan, but accepting the argument keeps one call
+    // shape for both platforms.
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr, nullptr, nullptr};
     if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
         napi_throw_error(env, nullptr, "initHook needs send_rva and recv_rva");
         return nullptr;

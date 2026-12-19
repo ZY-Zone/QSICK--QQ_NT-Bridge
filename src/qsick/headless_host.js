@@ -873,6 +873,11 @@ try {
   server.listen(config.port, "127.0.0.1");
   // Keep the phase emitted by connect()/login callbacks, including synchronous ones.
   setInterval(() => publish({}), 3000);
+  // Independent full-state refresh. The change-triggered path above can race with a
+  // transition (the frame is compared before it is written, while the transition lands
+  // in between); repeating the current facts every 10 seconds lets a receiver that
+  // missed a change recover without changing the existing state channel contract.
+  setInterval(() => broadcastState({}, true), 10000);
   if (config.parentPid) {
     setInterval(function () {
       try {

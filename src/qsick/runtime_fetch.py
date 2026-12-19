@@ -89,6 +89,64 @@ LINUX_HOST_MODULES = (
 )
 
 
+def refresh_linux_host(root: Path) -> list[str]:
+    """Refresh the JavaScript host modules in an already-prepared Linux client.
+
+    ``prepare_linux_qq.py``/the runtime downloader copy these files when the
+    client tree is first built, but an existing tree otherwise keeps the
+    versions it was prepared with.  A normal source update must not leave an
+    installed Linux client running the previous action layer, so copy the
+    shared modules before each Linux session starts.
+
+    Native addons are copied only when the source artifact is an ELF.  A
+    Windows checkout has a PE ``inithook.node`` in ``src/qsick``; copying that
+    over a Linux-built addon would break the hook.  Native source changes still
+    require rebuilding with ``native/linux-inithook/build.sh`` (and the packet
+    observer equivalent).
+    """
+    app = Path(root) / "resources" / "app"
+    if not app.is_dir():
+        return []
+    changed: list[str] = []
+    for name in LINUX_HOST_MODULES:
+        source = Path(__file__).with_name(name)
+        if not source.is_file():
+            continue
+        if name.endswith(".node"):
+            try:
+                if source.read_bytes()[:4] != b"\x7fELF":
+                    continue
+            except OSError:
+                continue
+        target = app / name
+        try:
+            if target.is_file() and target.read_bytes() == source.read_bytes():
+                continue
+            shutil.copy2(source, target)
+            changed.append(name)
+        except OSError as exc:
+            _log().warn(
+                "could not refresh Linux host module",
+                module=name,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+    offsets = Path(__file__).resolve().parents[2] / "native" / "qsick-payload" / OFFSETS_NAME
+    if offsets.is_file():
+        for target in (app / OFFSETS_NAME, Path(root) / OFFSETS_NAME):
+            try:
+                if target.is_file() and target.read_bytes() == offsets.read_bytes():
+                    continue
+                shutil.copy2(offsets, target)
+                changed.append(str(target))
+            except OSError as exc:
+                _log().warn(
+                    "could not refresh Linux offsets",
+                    path=str(target),
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+    return changed
+
+
 def _prepare_linux_tree(extracted: Path, destination: Path) -> None:
     """Copy one squashfs-root and install the QSICK host modules into it."""
     if destination.exists():

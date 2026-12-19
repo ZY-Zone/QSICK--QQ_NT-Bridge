@@ -1964,6 +1964,11 @@ class HeadlessManager:
             raise RuntimeError(
                 "Linux QQ client is not prepared. Set QSICK_LINUX_QQ_ROOT to the "
                 "extracted package root, or prepare headlessClient/LinuxQQ.")
+        # A prepared Linux client is copied once.  The action layer lives in
+        # these JS modules and must follow source updates on the next session;
+        # otherwise a git pull leaves Linux running the previous rkey/action
+        # implementation until someone re-prepares the whole client.
+        runtime_fetch.refresh_linux_host(root)
         chosen = int(port or 0)
         if chosen <= 0:
             chosen = allocate_pipe_port(self._reserved_ports())
