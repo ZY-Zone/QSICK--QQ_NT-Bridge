@@ -266,5 +266,5 @@ tests/testaccount.json
 /tests/test_like_me_plugin.py
 
 # Locally developed message-fetch plugin and its test; not part of the published tree.
-/plugins/gitignore/
-/tests/test_gitignore_plugin.py
+/plugins/gotmsginfo/
+/tests/test_gotmsginfo_plugin.py
