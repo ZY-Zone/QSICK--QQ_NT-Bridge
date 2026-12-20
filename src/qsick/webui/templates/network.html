@@ -382,7 +382,15 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
-      var body = await response.json();
+      // Read the text first: a server-side failure (for example a listener
+      // port that could not be bound) arrives as plain text, not JSON.
+      var text = await response.text();
+      var body;
+      try {
+        body = text ? JSON.parse(text) : {};
+      } catch (_) {
+        throw new Error(text.trim().slice(0, 200) || ("HTTP " + response.status));
+      }
       if (!response.ok || body.ok === false) throw new Error(body.error || response.statusText);
       return body;
     }

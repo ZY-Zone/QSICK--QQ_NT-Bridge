@@ -1,7 +1,9 @@
 ﻿from __future__ import annotations
 
 import asyncio
+import copy
 import json
+import socket
 from pathlib import Path
 
 import pytest
@@ -168,4 +170,29 @@ async def test_onebot_listener_hot_restart(tmp_path: Path):
         assert await runtime.restart_onebot() is False
         assert runtime._onebot_server is None
     finally:
+        await runtime.stop()
+
+
+async def test_failed_onebot_bind_is_reported_instead_of_cancelling(tmp_path: Path):
+    config = make_config(tmp_path)
+    config.headless_root = str(tmp_path / "headless")
+    runtime = Runtime(config)
+    await runtime.start(serve=False)
+    occupied = socket.socket()
+    occupied.bind(("127.0.0.1", 0))
+    occupied.listen()
+    occupied_port = occupied.getsockname()[1]
+    listener = copy.deepcopy(config.onebot)
+    listener.host = "127.0.0.1"
+    listener.port = occupied_port
+    listener.enable_http = False
+    listener.enable_ws = True
+    listener.enable_sse = False
+    try:
+        assert await runtime.restart_onebot([listener]) is False
+        assert any(str(occupied_port) in error for error in runtime.last_onebot_errors)
+        # A failed listener must not cancel the next management call.
+        assert await runtime.restart_onebot([]) is False
+    finally:
+        occupied.close()
         await runtime.stop()

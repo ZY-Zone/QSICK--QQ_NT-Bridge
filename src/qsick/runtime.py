@@ -334,6 +334,9 @@ class Runtime:
         self._tasks: list[asyncio.Task[Any]] = []
         self._servers: list[uvicorn.Server] = []
         self._server_tasks: dict[uvicorn.Server, asyncio.Task[None]] = {}
+        #: Last startup failure per server. uvicorn reports a bind problem via SystemExit inside its
+        #: task; left uncaught, that would cancel the request task that happened to await it.
+        self._server_task_errors: dict[uvicorn.Server, str] = {}
         self._onebot_server: uvicorn.Server | None = None
         #: All protocol listeners, one per enabled `(host, port)`. `_onebot_server` remains the
         #: first entry for legacy status callers; lifecycle operations use this complete list.
@@ -343,6 +346,7 @@ class Runtime:
         #: *our* cache; posting to a port nobody here owns would be somebody else's process.
         self._cache_started = False
         self.last_network_apply: dict[str, Any] | None = None
+        self.last_onebot_errors: list[str] = []
         # Which accounts the network listeners are currently serving.
         #
         # Kept as state rather than recomputed per event so a login transition is a *change* and can be acted
@@ -958,7 +962,26 @@ class Runtime:
                 access_log=False,
             )
         )
-        task = asyncio.create_task(server.serve(), name=f"qsick-uvicorn-{label}-{port}")
+        async def serve() -> None:
+            try:
+                await server.serve()
+            except SystemExit as exc:
+                # A failed bind (commonly "port already in use") makes uvicorn call sys.exit() in
+                # its own task. If that SystemExit is left in the task, asyncio may cancel the
+                # unrelated request task currently awaiting the listener, and the WebUI turns a
+                # simple profile toggle into a bare 500 response. Catch it here and remember why.
+                self._server_task_errors[server] = (
+                    f"启动失败（退出码 {getattr(exc, 'code', '?')}，端口可能已被占用）"
+                )
+                log.warn("server exited during startup", kind=label, host=host, port=port,
+                         code=getattr(exc, "code", None))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - an unexpected server failure must stay in its task
+                self._server_task_errors[server] = f"{type(exc).__name__}: {exc}"
+                log.warn("server task failed", kind=label, host=host, port=port,
+                         error=f"{type(exc).__name__}: {exc}")
+        task = asyncio.create_task(serve(), name=f"qsick-uvicorn-{label}-{port}")
         self._tasks.append(task)
         self._server_tasks[server] = task
         self._servers.append(server)
@@ -1005,6 +1028,7 @@ class Runtime:
         previous = list(self._onebot_servers)
         if self._onebot_server is not None and self._onebot_server not in previous:
             previous.append(self._onebot_server)
+        self.last_onebot_errors = []
         for server in previous:
             task = self._server_tasks.pop(server, None)
             server.should_exit = True
@@ -1015,6 +1039,7 @@ class Runtime:
                     task.cancel()
                 if task in self._tasks:
                     self._tasks.remove(task)
+            self._server_task_errors.pop(server, None)
             if server in self._servers:
                 self._servers.remove(server)
         self._onebot_server = None
@@ -1039,8 +1064,11 @@ class Runtime:
             server = self._spawn_server(
                 create_onebot_app(self, listener), listener.host, listener.port, "onebot"
             )
+            task = self._server_tasks.get(server)
             for _ in range(30):
                 if getattr(server, "started", False):
+                    break
+                if task is not None and task.done():
                     break
                 await asyncio.sleep(0.1)
             self._onebot_servers.append(server)
@@ -1055,9 +1083,13 @@ class Runtime:
                               endpoints=",".join(endpoints), http_protocol=listener.http_protocol,
                               ws_protocol=listener.ws_protocol)
             else:
-                log.warn("onebot listener did not start", host=listener.host, port=listener.port)
+                reason = self._server_task_errors.get(server) or "启动超时或端口被占用"
+                message = f"{detail} 无法监听：{reason}"
+                self.last_onebot_errors.append(message)
+                log.warn("onebot listener did not start", host=listener.host, port=listener.port,
+                         error=reason)
                 http_log.error("onebot listener failed to bind", address=detail,
-                               endpoints=",".join(endpoints))
+                               endpoints=",".join(endpoints), error=reason)
         return started_count == len(self._onebot_servers) and started_count > 0
 
     def _server_protocol(self, kind: str, path: str = "") -> str:
@@ -1514,6 +1546,8 @@ class Runtime:
             # is an outbound connection, so it has nothing to do with whether a local port is bound -- gating
             # it on `_serving` would leave embedded runs unable to reach their consumer at all.
             onebot = await self.restart_onebot(listeners) if self._serving else False
+            if self._serving and self.last_onebot_errors:
+                warnings = list(warnings) + list(self.last_onebot_errors)
             reverse = await self.reload_reverse()
             enabled = any(listener.enable_http or listener.enable_ws or listener.enable_sse
                           for listener in listeners)

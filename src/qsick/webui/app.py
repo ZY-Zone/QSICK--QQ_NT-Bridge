@@ -1684,6 +1684,8 @@ def create_app(runtime: "Runtime") -> FastAPI:
         # Here the operator has clicked save on an account that is already serving, so delaying the effect would
         # only look like the save did nothing.
         applied = await runtime.sync_account_network(force=True, reason="settings saved", settle=False)
+        if isinstance(applied, dict) and isinstance(applied.get("warnings"), list):
+            warnings = applied["warnings"]
         return JSONResponse({"ok": True, "profiles": profiles, "warnings": warnings,
                              "applied": applied})
 
