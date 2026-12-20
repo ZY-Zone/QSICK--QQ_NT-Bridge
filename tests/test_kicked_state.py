@@ -173,3 +173,120 @@ def test_the_footer_shows_the_kick_rather_than_a_bare_logged_out():
 
     # The old top-bar pill is gone; nothing may put it back.
     assert 'class="pill' not in kicked and 'class="pill' not in plain
+
+
+def test_a_session_state_frame_carries_a_kick_to_the_account_page():
+    """The session list polls the link state, so kick information must live in that state."""
+    from qsick.transport.session_link import SessionLink
+
+    link = SessionLink(port=7540, token="tok", name="abcd")
+    link.state.connected = True
+    link._consume(json.dumps({
+        "type": "state", "answered": False, "uin": "10001",
+        "kicked": True, "kick_reason": "账号已在其他设备登录", "security_kicked": True,
+    }))
+    row = link.state.as_row()
+    assert row["running"] is True
+    assert row["logged_in"] is False
+    assert row["kicked"] is True
+    assert row["kick_reason"] == "账号已在其他设备登录"
+    assert row["security_kicked"] is True
+    assert row["phase"] == "kicked"
+
+    link._consume(json.dumps({"type": "state", "answered": True, "uin": "10001"}))
+    assert link.state.as_row()["kicked"] is False
+    assert link.state.as_row()["logged_in"] is True
+
+
+async def test_a_disconnect_after_a_kick_does_not_erase_it():
+    from qsick.transport.headless import HeadlessTransport
+
+    transport = HeadlessTransport()
+    transport.push({"kind": "login", "payload": {
+        "logged_in": False, "online": False, "uin": "10001",
+        "kicked": True, "reason": "账号已在其他设备登录", "security_kicked_type": 2,
+    }})
+    transport.push({"kind": "login", "payload": {
+        "logged_in": False, "online": False, "uin": "10001", "disconnected": True,
+    }})
+    login = transport._login
+    assert login.kicked is True
+    assert login.kick_reason == "账号已在其他设备登录"
+    assert login.security_kicked is True
+
+
+async def test_runtime_login_event_keeps_the_kick_for_the_webui(tmp_path):
+    from qsick.config import RuntimeConfig
+    from qsick.runtime import Runtime
+    from qsick.transport.base import PacketEvent
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    config.transport.mode = "mock"
+    config.headless_root = str(tmp_path / "headless")
+    config.plugins.dirs = []
+    runtime = Runtime(config)
+    await runtime.start(serve=False)
+    try:
+        await runtime._handle(PacketEvent(
+            cmd="login", kind="login", instance="C0", account="10001",
+            body=json.dumps({"logged_in": False, "online": False, "uin": "10001",
+                             "kicked": True, "reason": "账号已在其他设备登录",
+                             "security_kicked_type": 2}).encode()))
+        assert runtime.login.kicked is True
+        assert runtime.login.kick_reason == "账号已在其他设备登录"
+        assert runtime.login.security_kicked is True
+        assert runtime.info()["kicked"] is True
+    finally:
+        await runtime.stop()
+
+
+async def test_runtime_session_link_state_propagates_a_kick(tmp_path):
+    from types import SimpleNamespace
+
+    from qsick.config import RuntimeConfig
+    from qsick.runtime import Runtime
+    from qsick.transport.session_link import SessionState
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    config.transport.mode = "mock"
+    config.headless_root = str(tmp_path / "headless")
+    config.plugins.dirs = []
+    runtime = Runtime(config)
+    await runtime.start(serve=False)
+    try:
+        link = SimpleNamespace(state=SessionState(
+            uin="10001", connected=True, kicked=True,
+            kick_reason="登录被安全策略强制下线", security_kicked=True,
+        ))
+        await runtime._apply_link_state(link)
+        state = runtime._logins["10001"]
+        assert state.kicked is True
+        assert state.logged_in is False
+        assert state.kick_reason == "登录被安全策略强制下线"
+        assert state.security_kicked is True
+    finally:
+        await runtime.stop()
+
+
+def test_accounts_page_uses_red_kick_and_orange_unlogged_badges():
+    html = (ROOT / "src" / "qsick" / "webui" / "templates" / "accounts.html").read_text(encoding="utf-8")
+    assert 'badge.className = "badge err"' in html
+    assert 'badge.className = "badge warn"' in html
+    assert "被踢出" in html
+
+
+def test_windows_injection_caches_kick_for_the_login_state_push():
+    source = (ROOT / "native" / "qsick-pipe" / "src" / "ipc_probe.cpp").read_text(encoding="utf-8")
+    assert "__lb.kicked=true" in source
+    assert "kicked:__kicked" in source
+    ws = (ROOT / "native" / "qsick-pipe" / "src" / "qsick_ws.cpp").read_text(encoding="utf-8")
+    http = (ROOT / "native" / "qsick-pipe" / "src" / "qsick_http.cpp").read_text(encoding="utf-8")
+    assert "kick_reason" in ws
+    assert "ExtractString(payload, \"reason\"" in http
+
+
+def test_linux_host_puts_kick_into_the_state_frame():
+    host = (ROOT / "src" / "qsick" / "headless_host.js").read_text(encoding="utf-8")
+    assert "kicked: kicked" in host
+    assert "kick_reason: kicked ? String(status.error" in host
+    assert "security_kicked: kicked && Number(status.security_kicked_type" in host

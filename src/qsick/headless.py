@@ -781,8 +781,17 @@ def probe_session_login(port: int, timeout: float = 5.0) -> dict[str, Any]:
     if not (uin.isdigit() and uin != "0" and len(uin) <= 20):
         return {"running": True, "closed": False, "logged_in": False, "answered": True,
                 "uin": "", "nickname": "", "detail": "登录信息里没有 uin"}
+    kicked = bool(data.get("kicked", False))
+    kick_reason = str(data.get("kick_reason") or "") if kicked else ""
+    if kicked:
+        return {"running": True, "closed": False, "logged_in": False, "answered": True,
+                "uin": uin, "nickname": str(data.get("nickname") or ""),
+                "kicked": True, "kick_reason": kick_reason,
+                "security_kicked": bool(data.get("security_kicked", False)),
+                "detail": kick_reason or "账号已被踢下线"}
     return {"running": True, "closed": False, "logged_in": True, "answered": True, "uin": uin,
-            "nickname": str(data.get("nickname") or ""), "detail": ""}
+            "nickname": str(data.get("nickname") or ""), "kicked": False, "kick_reason": "",
+            "security_kicked": False, "detail": ""}
 
 
 def kill_session_process(root: Path | str, tmp_id: str) -> bool:

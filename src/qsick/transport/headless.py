@@ -103,19 +103,31 @@ class HeadlessTransport(Transport):
         # X-QSICK-Instance）。网络配置按实例过滤事件时依赖它。
         instance = str(event.get("instance") or "").strip()
         if kind == "login":
+            key = instance or "C0"
+            previous = self._logins.get(key)
+            kicked = bool(payload.get("kicked", False))
+            kick_reason = str(payload.get("reason") or payload.get("kick_reason") or "")
+            security_kicked = bool(payload.get("security_kicked_type")
+                                   or payload.get("security_kicked", False))
+            # A kick is followed by a disconnect frame on the host. Older
+            # hosts omit the kick fields from that second frame; do not let
+            # it wipe out the reason the operator needs to see.
+            if (not kicked and payload.get("disconnected") and "kicked" not in payload
+                    and previous is not None and previous.kicked):
+                kicked = True
+                kick_reason = kick_reason or previous.kick_reason
+                security_kicked = security_kicked or previous.security_kicked
             # 宿主在踢下线事件里带上了 kicked / reason（见 headless_host.js 的
             # onKickedOffline）。早先这里只挑 logged_in/uin/nickname/online，
             # 把"为什么掉线"丢在了传输层，于是顶栏只剩一句"未登录"。
-            state = LoginState(logged_in=bool(payload.get("logged_in", False)),
+            state = LoginState(logged_in=bool(payload.get("logged_in", False)) and not kicked,
                                uin=str(payload.get("uin") or "0"), nickname=str(payload.get("nickname") or ""),
-                               online=bool(payload.get("online", payload.get("logged_in", False))),
-                               kicked=bool(payload.get("kicked", False)),
-                               kick_reason=str(payload.get("reason") or payload.get("kick_reason") or ""),
-                               security_kicked=bool(payload.get("security_kicked_type")
-                                                   or payload.get("security_kicked", False)))
+                               online=bool(payload.get("online", payload.get("logged_in", False))) and not kicked,
+                               kicked=kicked,
+                               kick_reason=kick_reason if kicked else "",
+                               security_kicked=security_kicked if kicked else False)
             # 登录状态按实例保存：每个实例是独立会话，共用一份会让 C1 的登录
             # 覆盖掉 C0 的状态，界面上"哪个号在线"就无从判断。
-            key = instance or "C0"
             self._logins[key] = state
             if state.logged_in:
                 self._active_instance = key

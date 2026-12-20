@@ -29,7 +29,10 @@ const rejects = (promise, code) => assert.rejects(promise, e => e instanceof Act
 
 test('login returns OneBot fields and Python uin alias without requiring a session', async () => {
   const d = fixture({}, { getSession: () => null });
-  assert.deepEqual(await d.execute('get_login_info'), { user_id: 123, uin: 123, nickname: 'Alice' });
+  assert.deepEqual(await d.execute('get_login_info'), {
+    user_id: 123, uin: 123, nickname: 'Alice',
+    kicked: false, kick_reason: '', security_kicked: false,
+  });
   await rejects(fixture({}, { getIdentity: () => ({ uin: '0' }) }).execute('login.info'), 'NOT_READY');
   await rejects(fixture({}, { getIdentity: () => ({ uin: 9007199254740992 }) }).execute('login.info'), 'INVALID_RESULT');
 });
@@ -905,6 +908,18 @@ test('audited unsupported permission, model, online and non-member queries never
 
 test('parent login readiness guard survives dispatcher extensions', async () => {
   await rejects(fixture({}, { getIdentity: () => ({ uin: '123', logged_in: false }) }).execute('login.info'), 'NOT_READY');
+});
+
+test('login.info reports a kicked identity instead of hiding it as logged out', async () => {
+  const d = fixture({}, { getIdentity: () => ({
+    uin: '123', logged_in: false, kicked: true,
+    kick_reason: '账号已在其他设备登录', security_kicked: true,
+  }) });
+  const answer = await d.execute('login.info');
+  assert.equal(answer.user_id, 123);
+  assert.equal(answer.kicked, true);
+  assert.equal(answer.kick_reason, '账号已在其他设备登录');
+  assert.equal(answer.security_kicked, true);
 });
 
 test('capabilities expose unavailable contracts and aliases without invoking action methods', { skip: '已知失败（2026-12-02 实测，与本次媒体发送改动无关；先跳过以免噪声掩盖回归，待单独排查后再摘掉 skip）' }, async () => {

@@ -76,7 +76,11 @@ function stateSignature() {
   return JSON.stringify([
     String(status.uin || ""),
     String(status.nickname || ""),
-    status.phase === "ready" || status.phase === "initializing" || status.phase === "logged_in"
+    status.phase === "ready" || status.phase === "initializing" || status.phase === "logged_in",
+    status.phase === "kicked",
+    status.phase === "kicked" ? String(status.error || "") : "",
+    Number(status.security_kicked_type || 0),
+    Number(status.kicked_type || 0)
   ]);
 }
 
@@ -90,12 +94,16 @@ function broadcastState(extra, force) {
     if (!force && key === lastStateKey) return;
     lastStateKey = key;
   }
+  const kicked = status.phase === "kicked";
   const frame = wsFrame(Object.assign({
     type: "state",
     sessionid: String(config.id || ""),
     uin: String(status.uin || ""),
     nickname: String(status.nickname || ""),
-    answered: status.phase === "ready" || status.phase === "initializing" || status.phase === "logged_in"
+    answered: status.phase === "ready" || status.phase === "initializing" || status.phase === "logged_in",
+    kicked: kicked,
+    kick_reason: kicked ? String(status.error || "") : "",
+    security_kicked: kicked && Number(status.security_kicked_type || 0) > 0
   }, patch));
   for (const socket of wsClients) {
     if (socket.destroyed || socket.writable === false) { wsClients.delete(socket); continue; }
@@ -676,7 +684,10 @@ function loadWrapper() {
       // 只补一句连接已断开，等下次真正登录成功再翻篇。
       if (status.phase === "kicked") {
         debug("disconnect after kick: keeping the kicked phase");
-        postCore("login", { logged_in: false, online: false, uin: activeUin, nickname: "", disconnected: true });
+        postCore("login", { logged_in: false, online: false, uin: activeUin, nickname: "", disconnected: true,
+          kicked: true, reason: String(status.error || ""),
+          kicked_type: Number(status.kicked_type || 0),
+          security_kicked_type: Number(status.security_kicked_type || 0) });
         return;
       }
       publish({ phase: "offline", qr: "", error: "登录连接已断开" });
@@ -735,7 +746,12 @@ function readJson(request) {
 }
 const actions = createActionDispatcher({
   getSession: () => status.phase === "ready" ? activeSession : null,
-  getIdentity: () => ({ uin: activeUin, uid: activeUid, nickname: status.nickname || "", logged_in: status.phase === "ready" }),
+  getIdentity: () => ({ uin: activeUin, uid: activeUid, nickname: status.nickname || "",
+                        logged_in: status.phase === "ready",
+                        kicked: status.phase === "kicked",
+                        kick_reason: status.phase === "kicked" ? String(status.error || "") : "",
+                        security_kicked: status.phase === "kicked"
+                          && Number(status.security_kicked_type || 0) > 0 }),
   resolveUid: uin => uidByUin.get(String(uin)),
   messageRefs, codec,
   sendMessage: params => sender.send(params)

@@ -83,3 +83,27 @@ async def test_pipe_session_qr_button_and_page(runtime: Runtime, tmp_path):
     assert qr_page.status_code == 200
     assert '"/api/sessions/"' in qr_page.text
     assert "/qrcode" in qr_page.text
+
+
+async def test_sessions_api_exposes_the_kicked_badge_state(runtime: Runtime, monkeypatch):
+    from qsick import headless as headless_mod
+    from qsick.transport.session_link import SessionLink
+
+    item = {"tmp_id": "abcd", "port": 7540, "nowport": 7540}
+    monkeypatch.setattr(headless_mod, "read_session_dirs", lambda *a, **k: [item])
+    runtime._session_list = [item]
+    link = SessionLink(7540, "tok", name="abcd")
+    link.state.connected = True
+    link.state.uin = "10001"
+    link.state.kicked = True
+    link.state.kick_reason = "账号已在其他设备登录"
+    link.state.security_kicked = True
+    runtime._links["abcd"] = link
+
+    async with _client(runtime) as web:
+        response = await web.get("/api/sessions")
+
+    row = response.json()["sessions"][0]
+    assert row["kicked"] is True
+    assert row["kick_reason"] == "账号已在其他设备登录"
+    assert row["security_kicked"] is True

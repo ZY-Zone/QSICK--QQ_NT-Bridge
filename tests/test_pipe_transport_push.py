@@ -125,3 +125,15 @@ async def test_a_login_event_updates_the_transport_state(transport):
     assert transport.login.uin == ACCOUNTS.account
     assert packets[0].cmd == "login"
     assert transport._login_frame_seen.is_set()
+
+
+async def test_a_pipe_login_event_carries_kick_fields(transport):
+    transport.push({"kind": "login", "instance": ACCOUNTS.account, "payload": {
+        "logged_in": False, "uin": ACCOUNTS.account, "kicked": True,
+        "reason": "账号已在其他设备登录", "security_kicked_type": 2,
+    }})
+    await drain(transport)
+    assert transport.login.logged_in is False
+    assert transport.login.kicked is True
+    assert transport.login.kick_reason == "账号已在其他设备登录"
+    assert transport.login.security_kicked is True

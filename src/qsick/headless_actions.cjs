@@ -1217,7 +1217,8 @@ function createActionDispatcher(options = {}) {
     if (own(UNRESOLVED, op)) fail('UNSUPPORTED', UNRESOLVED[op], { op });
     if (op === 'login.info') {
       const identity = await options.getIdentity();
-      if (!object(identity) || identity.logged_in === false || !identity.uin || String(identity.uin) === '0') fail('NOT_READY', 'Login identity is not available');
+      const kicked = object(identity) && identity.kicked === true;
+      if (!object(identity) || (identity.logged_in === false && !kicked) || !identity.uin || String(identity.uin) === '0') fail('NOT_READY', 'Login identity is not available');
       // An account is the confirmation. `stage` is reported alongside it and is not a gate.
       //
       // An earlier version also required the injected side to report `ready` (its message listener attached).
@@ -1233,7 +1234,12 @@ function createActionDispatcher(options = {}) {
       // QSICK 的状态行（WebUI 账号页与 get_status 共用）要显示昵称，就得由会话自己回答，
       // 而不是让上游去猜或再查一次。
       const nickname = await resolveSelfNickname(userId, identity);
-      return { user_id: userId, uin: userId, nickname };
+      return {
+        user_id: userId, uin: userId, nickname,
+        kicked,
+        kick_reason: kicked ? String(identity.kick_reason || '') : '',
+        security_kicked: kicked && identity.security_kicked === true,
+      };
     }
     const friendListOp = ['friend.list', 'friend.categories', 'friend.statuses', 'friend.relations'].includes(op);
     if (!own(REQUIREMENTS, op) && !friendListOp && op !== 'message.send') fail('UNSUPPORTED', `Unsupported operation: ${op}`, { op });

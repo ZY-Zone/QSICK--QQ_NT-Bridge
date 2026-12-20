@@ -2011,7 +2011,8 @@ def create_app(runtime: "Runtime") -> FastAPI:
                 if row is not None:
                     item.update({key: row[key] for key in
                                  ("running", "logged_in", "closed", "detail", "account", "probed",
-                                  "stage", "ready", "phase")
+                                  "stage", "ready", "phase", "kicked", "kick_reason",
+                                  "security_kicked")
                                  if key in row})
                 else:
                     # Never polled yet: say so instead of implying 已停止.

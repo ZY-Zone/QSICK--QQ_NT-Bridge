@@ -253,10 +253,15 @@ class PipeTransport(Transport):
                 payload = json.loads(frame.body.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 payload = {}
+        kicked = bool(payload.get("kicked", False))
         self._login = LoginState(
-            logged_in=bool(payload.get("logged_in", True)),
+            logged_in=bool(payload.get("logged_in", True)) and not kicked,
             uin=str(payload.get("uin", frame.value or "0")),
             nickname=str(payload.get("nickname", "")),
+            kicked=kicked,
+            kick_reason=str(payload.get("reason") or payload.get("kick_reason") or "") if kicked else "",
+            security_kicked=bool(payload.get("security_kicked_type")
+                                 or payload.get("security_kicked", False)) if kicked else False,
         )
         self._login_frame_seen.set()
         self._publish(PacketEvent(cmd="login", kind="login", body=frame.body))
@@ -295,12 +300,22 @@ class PipeTransport(Transport):
         instance = str(event.get("instance") or "").strip()
 
         if kind == "login":
-            state = LoginState(logged_in=bool(payload.get("logged_in", False)),
+            kicked = bool(payload.get("kicked", False))
+            kick_reason = str(payload.get("reason") or payload.get("kick_reason") or "")
+            security_kicked = bool(payload.get("security_kicked_type")
+                                   or payload.get("security_kicked", False))
+            if (not kicked and payload.get("disconnected") and "kicked" not in payload
+                    and self._login.kicked):
+                kicked = True
+                kick_reason = kick_reason or self._login.kick_reason
+                security_kicked = security_kicked or self._login.security_kicked
+            state = LoginState(logged_in=bool(payload.get("logged_in", False)) and not kicked,
                                uin=str(payload.get("uin") or "0"),
                                nickname=str(payload.get("nickname") or ""),
-                               online=bool(payload.get("online", payload.get("logged_in", False))),
-                               kicked=bool(payload.get("kicked", False)),
-                               kick_reason=str(payload.get("reason") or payload.get("kick_reason") or ""))
+                               online=bool(payload.get("online", payload.get("logged_in", False))) and not kicked,
+                               kicked=kicked,
+                               kick_reason=kick_reason if kicked else "",
+                               security_kicked=security_kicked if kicked else False)
             self._login = state
             self._login_frame_seen.set()
             body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")

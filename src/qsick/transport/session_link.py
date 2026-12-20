@@ -56,6 +56,12 @@ class SessionState:
     ready: bool = False
     connected: bool = False
     closing: bool = False
+    #: A kick is information the operator must keep seeing. It is reported in
+    #: the same state frames as the login state, so every session-list poll
+    #: carries it without waiting for a one-off event to be replayed.
+    kicked: bool = False
+    kick_reason: str = ""
+    security_kicked: bool = False
     detail: str = ""
     heartbeats: int = 0
     #: The account's display name, when the session has told us one.
@@ -82,6 +88,8 @@ class SessionState:
             return "unstarted"
         if not self.connected and not self.heard_from:
             return "connecting"
+        if self.kicked:
+            return "kicked"
         if not self.uin or self.uin == "0":
             return "unlogged"
         # The account is known but the API has not answered: logged in, not yet exporting.
@@ -93,7 +101,7 @@ class SessionState:
         # `"0"` is this codebase's sentinel for "no account" -- the injected side reports it before a session
         # exists, and treating it as a uin would show a row for account zero.
         has_account = bool(self.uin) and self.uin != "0"
-        logged_in = has_account and not self.closing
+        logged_in = has_account and not self.closing and not self.kicked
         return {
             "running": bool(self.connected and not self.closing and not self.failed),
             "logged_in": logged_in,
@@ -108,6 +116,9 @@ class SessionState:
             "ready": self.ready,
             "phase": self.phase(),
             "probed": self.heard_from,
+            "kicked": bool(self.kicked),
+            "kick_reason": self.kick_reason,
+            "security_kicked": bool(self.security_kicked),
         }
 
 
@@ -278,13 +289,19 @@ class SessionLink:
             # account. No stage, no shared file -- naming the phase is this side's job.
             self.state.answered = bool(payload.get("answered", True))
             self.state.uin = str(payload.get("uin") or "")
+            self.state.kicked = bool(payload.get("kicked", False))
+            kick_reason = payload.get("kick_reason")
+            if not isinstance(kick_reason, str):
+                kick_reason = payload.get("reason") if isinstance(payload.get("reason"), str) else ""
+            self.state.kick_reason = kick_reason if self.state.kicked else ""
+            self.state.security_kicked = bool(payload.get("security_kicked", False))
             # A nickname is an enrichment: an empty one must not erase a value we already have, because the
             # session reports it only once it has resolved it.
             reported_nickname = payload.get("nickname")
             if isinstance(reported_nickname, str) and reported_nickname:
                 self.state.nickname = reported_nickname
             self.state.stage = ""
-            self.state.ready = self.state.answered and bool(self.state.uin)
+            self.state.ready = self.state.answered and bool(self.state.uin) and not self.state.kicked
             self.state.detail = ""
             log.debug("state packet", session=self.name, port=self.port,
                       uin=self.state.uin, answered=self.state.answered,

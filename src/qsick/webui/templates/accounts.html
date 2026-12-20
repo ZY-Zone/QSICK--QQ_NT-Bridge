@@ -164,20 +164,24 @@
       var state = document.createElement("div");
       state.className = "session-state";
       var badge = document.createElement("span");
-      // Three states, because they mean different things to the operator.
+      // Four states, because they mean different things to the operator.
       //
       // "运行中" alone was not enough: a session sitting at a QR code is running but has no account, and
-      // calling that 运行中 made it look ready to route messages when it is not. "已停止" is the DLL not
+      // calling that 运行中 made it look ready to route messages when it is not. "未运行" is the DLL not
       // answering at all, which is what closing a session produces.
-      if (!item.running) {
+      if (item.kicked) {
+        badge.className = "badge err";
+        badge.textContent = "被踢出";
+        if (item.kick_reason) badge.title = item.kick_reason;
+      } else if (!item.running) {
         badge.className = "badge off";
-        badge.textContent = "已停止";
+        badge.textContent = "未运行";
       } else if (item.logged_in) {
         badge.className = "badge ok";
         badge.textContent = "已登录";
       } else {
-        badge.className = "badge";
-        badge.textContent = "运行中 · 未登录";
+        badge.className = "badge warn";
+        badge.textContent = "已运行 · 未登录";
         if (item.detail) badge.title = item.detail;
       }
       state.appendChild(badge);

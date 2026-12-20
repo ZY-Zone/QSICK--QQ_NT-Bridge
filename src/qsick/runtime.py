@@ -1705,11 +1705,28 @@ class Runtime:
         account = str(link.state.uin or "").strip()
         if account and account != "0" and not link.state.closing:
             state = self._logins.get(account)
-            if state is None or not state.logged_in:
+            kicked = bool(getattr(link.state, "kicked", False))
+            if kicked:
+                reason = str(getattr(link.state, "kick_reason", "") or "")
+                security = bool(getattr(link.state, "security_kicked", False))
+                # A kick must replace a stale logged-in state and must not be
+                # mistaken for a normal login on the next state frame.
+                if (state is None or state.logged_in or not state.kicked
+                        or state.kick_reason != reason or state.security_kicked != security):
+                    self._logins[account] = LoginState(
+                        logged_in=False, uin=account,
+                        nickname=str(link.state.nickname or ("" if state is None else state.nickname)),
+                        online=False, kicked=True, kick_reason=reason,
+                        security_kicked=security)
+                    if self._primary_instance is None:
+                        self._primary_instance = account
+                    self.instances.refresh_accounts()
+                    log.info("account is kicked offline", account=account, reason=reason)
+            elif state is None or not state.logged_in:
                 self._logins[account] = LoginState(
                     logged_in=True, uin=account,
                     nickname=str(link.state.nickname or ("" if state is None else state.nickname)),
-                    online=True)
+                    online=True, kicked=False, kick_reason="", security_kicked=False)
                 if self._primary_instance is None or self.self_id == 0:
                     self._primary_instance = account
                 self.instances.refresh_accounts()
@@ -1717,7 +1734,7 @@ class Runtime:
                 await self.sync_account_network(reason="session state link")
             # 昵称是"补"出来的：状态帧里没有它（登录回调只给 uin/uid），所以每账号问一次会话自己。
             # 拿到后同时写进 link 状态与 _logins——WebUI 的行与 get_status 因此读到同一个值。
-            if not link.state.nickname and getattr(link, "_nickname_pulled_for", "") != account:
+            if not kicked and not link.state.nickname and getattr(link, "_nickname_pulled_for", "") != account:
                 link._nickname_pulled_for = account
                 nickname = await link.fetch_nickname()
                 if nickname:
@@ -1733,7 +1750,8 @@ class Runtime:
         found: set[str] = set()
         for link in self._links.values():
             account = str(link.state.uin or "").strip()
-            if account and account != "0" and not link.state.closing:
+            if (account and account != "0" and not link.state.closing
+                    and not getattr(link.state, "kicked", False)):
                 found.add(account)
         return found
 
@@ -1763,7 +1781,7 @@ class Runtime:
             # session is serving account X" while the session was demonstrably serving.
             if not uin or uin == "0":
                 continue
-            if getattr(state, "closing", False):
+            if getattr(state, "closing", False) or getattr(state, "kicked", False):
                 continue
             ports[uin] = tmp_id
         try:
@@ -2153,11 +2171,26 @@ class Runtime:
             payload = event.json()
             instance = getattr(event, "instance", "") or "C0"
             previous = self._logins.get(instance) or LoginState()
+            kicked = bool(payload.get("kicked", False))
+            kick_reason = str(payload.get("reason") or payload.get("kick_reason") or "")
+            security_kicked = bool(payload.get("security_kicked_type")
+                                   or payload.get("security_kicked", False))
+            # Older Linux hosts send a bare `disconnected` login frame after
+            # the kick frame. Do not let that second frame erase why the
+            # session went away.
+            if (not kicked and payload.get("disconnected") and "kicked" not in payload
+                    and previous.kicked):
+                kicked = True
+                kick_reason = kick_reason or previous.kick_reason
+                security_kicked = security_kicked or previous.security_kicked
             state = LoginState(
-                logged_in=bool(payload.get("logged_in", True)),
+                logged_in=bool(payload.get("logged_in", True)) and not kicked,
                 uin=str(payload.get("uin", previous.uin)),
                 nickname=str(payload.get("nickname", previous.nickname)),
-                online=bool(payload.get("online", payload.get("logged_in", False))),
+                online=bool(payload.get("online", payload.get("logged_in", False))) and not kicked,
+                kicked=kicked,
+                kick_reason=kick_reason if kicked else "",
+                security_kicked=security_kicked if kicked else False,
             )
             # 登录状态按实例保存：两个号同时在线时，后一个登录不该覆盖前一个。
             self._logins[instance] = state

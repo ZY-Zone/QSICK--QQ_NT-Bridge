@@ -48,7 +48,7 @@ core 会上报 `retcode = 1502`。
 
 | op | params | 结果 |
 | --- | --- | --- |
-| `login.info` | — | `{uin, nickname}` |
+| `login.info` | — | `{uin, nickname, kicked?, kick_reason?, security_kicked?}` |
 | `status` | — | `{online, good, uin}` |
 | `message.send` | `{chat:{type,id}, elements:[...]}` | `{message_id, seq, time}` |
 | `message.get` | `{message_id}` | 消息信封 |

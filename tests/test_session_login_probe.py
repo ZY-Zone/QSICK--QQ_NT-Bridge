@@ -96,6 +96,21 @@ def test_a_logged_in_session_reports_its_own_uin(fake_dll):
     assert _FakeDll.seen and _FakeDll.seen[0].get("op") == "login.info"
 
 
+def test_a_kicked_session_is_running_but_not_logged_in(fake_dll):
+    """The poll must return the kick status alongside the identity."""
+    _FakeDll.reply = {"ok": True, "data": {
+        "uin": ACCOUNTS.account, "nickname": "号主",
+        "kicked": True, "kick_reason": "账号已在其他设备登录", "security_kicked": True,
+    }}
+    result = headless_module.probe_session_login(fake_dll)
+
+    assert result["running"] is True
+    assert result["logged_in"] is False
+    assert result["kicked"] is True
+    assert result["kick_reason"] == "账号已在其他设备登录"
+    assert result["security_kicked"] is True
+
+
 def test_a_refused_connection_is_reported_as_closed(fake_dll_unused=None):
     """The explicit requirement: connection refused -> closed, not an error.
 

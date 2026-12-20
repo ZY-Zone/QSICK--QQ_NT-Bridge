@@ -450,6 +450,11 @@ QQ 通过 `onKickedOffLine(KickedOffLineInfo)` 明确告知会话为何终止，
 界面会显示「被安全策略踢下线」或「已被踢下线」及 QQ 给出的原因，而不是笼统的「登录异常」。
 手机 QQ 仍显示 Windows 在线、而 QSICK 显示未登录，通常是会话已被服务端回收但本地尚未感知。
 
+踢下线状态会并入会话状态帧和 `login.info` 的登录状态轮询：`kicked`、`kick_reason`、
+`security_kicked` 随每次状态推送/查询返回，账户管理页的会话状态因此能在下一次轮询时显示为
+红色的「被踢出」。Windows 注入侧会把一次性 `onKickedOffLine` 回调结果缓存到登录状态中，
+Linux host 则直接读取 `status.phase=kicked`。
+
 **自动重连已移除。** 原来的「自动重新登陆」开关、退避账本与 `watch_kicked` 轮询随本功能一并删除；
 被踢后只保留状态展示，由用户决定是否重新启动实例或扫码。
 
