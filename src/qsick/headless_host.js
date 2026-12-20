@@ -119,7 +119,11 @@ function appendPipeEvent(kind, payload) {
   }
   try {
     fs.mkdirSync(path.dirname(config.eventsPath), { recursive: true });
-    fs.appendFileSync(config.eventsPath, JSON.stringify(codec.toJsonSafe(line)) + "\n", "utf8");
+    // `line.protocol` already comes out of the codec JSON-safe. Sanitizing the
+    // whole envelope again walks one extra level and turns every element's
+    // `data` into `{ "$depth": true }` -- the exact bug the Windows bridge hit
+    // when its events envelope was passed through toJsonSafe a second time.
+    fs.appendFileSync(config.eventsPath, JSON.stringify(line) + "\n", "utf8");
   } catch (error) {
     debug("pipe event append failed: " + String(error && error.message ? error.message : error));
   }
@@ -132,7 +136,9 @@ function postCore(kind, payload) {
     method: "POST",
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + config.bridgeToken,
       "X-QSICK-Instance": config.id },
-    body: JSON.stringify(codec.toJsonSafe({ kind: kind, cmd: kind === "notice" ? payload.cmd : undefined, payload: payload }))
+    // Same reason as appendPipeEvent: only the native message snapshot needs
+    // sanitising, and normalizeMessage() has already done that for protocol.
+    body: JSON.stringify({ kind: kind, cmd: kind === "notice" ? payload.cmd : undefined, payload: payload })
   }).then(function (response) {
     if (!response.ok) debug("core rejected " + kind + ": " + response.status);
   }).catch(function (error) {

@@ -9,7 +9,7 @@ const { EventEmitter } = require('node:events');
 const source = fs.readFileSync(path.join(__dirname,'../src/qsick/headless_host.js'),'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function fixture({ready=true}={}) {
-  const config={id:'C0',runtime:'/fake/runtime',dataDir:'/fake/C0/data',port:9100,corePort:5754,bridgeToken:'secret',version:'test',appid:'test',qua:'test'};
+  const config={id:'C0',runtime:'/fake/runtime',dataDir:'/fake/C0/data',port:9100,corePort:5754,bridgeToken:'secret',version:'test',appid:'test',qua:'test',eventsPath:'/fake/C0/data/events.jsonl'};
   const files=new Map([['/fake/C0/config.json',JSON.stringify(config)]]), events=[];
   let loginListener,msgListener,handler;
   const msg={ addKernelMsgListener(listener){ msgListener=listener;return 'listener'; },removeKernelMsgListener(){},
@@ -28,17 +28,17 @@ function fixture({ready=true}={}) {
     NodeQQNTWrapperUtil:{getNTUserDataInfoConfig:()=>'/fake/qq'},NodeIQQNTWrapperEngine:{get:()=>({initWithDeskTopConfig(cfg){wrapperCalls.globalPaths.push(cfg.global_path_config.desktopGlobalPath);}})},
     NodeIKernelLoginService:{get:()=>({initConfig(cfg){Object.assign(wrapperCalls.loginConfig,cfg);},getMachineGuid:()=> '',quickLoginWithUin:async uin=>({result:uin==='10001'?'0':'3'}),getQRCodePicture:()=>{qrRequests++;return true;},setRemerberPwd(){},addKernelLoginListener(listener){loginListener=listener;return 1;},connect:()=>true})}
   };
-  const process=new EventEmitter();process.argv=['node','host.js','--config','/fake/C0/config.json'];process.pid=123;process.platform='win32';process.chdir=()=>{};process.kill=()=>{};process.exit=()=>{};
+  const process=new EventEmitter();process.env={};process.argv=['node','host.js','--config','/fake/C0/config.json'];process.pid=123;process.platform='win32';process.chdir=()=>{};process.kill=()=>{};process.exit=()=>{};
   const context={console,Buffer,Map,Set,JSON,Date,Promise,Object,String,Number,Boolean,Array,BigInt,Error,URL,process,
     setTimeout:(fn,ms)=>{pendingTimers.push({fn,ms:ms||0});return pendingTimers.length;},
     clearTimeout:(id)=>{if(id)pendingTimers[id-1]=null;},
     setInterval:()=>0,
     fetch:async(url,options)=>{events.push(JSON.parse(options.body));return {ok:true};},
     require(name){
-      if(name==='fs')return {mkdirSync(){},readFileSync(name){if(!files.has(name))throw new Error('missing');return files.get(name);},writeFileSync(name,value){files.set(name,value);},appendFileSync(){},createReadStream(){throw new Error('not used');}};
+      if(name==='fs')return {mkdirSync(){},readFileSync(name){if(!files.has(name))throw new Error('missing');return files.get(name);},writeFileSync(name,value){files.set(name,value);},appendFileSync(name,value){files.set(name,(files.get(name)||'')+value);},createReadStream(){throw new Error('not used');}};
       if(name==='path')return path.posix;
       if(name==='os')return {release:()=> 'test',hostname:()=> 'fixture',platform:()=> 'win32'};
-      if(name==='http')return {createServer(fn){handler=fn;return {listen(){},close(){}};}};
+      if(name==='http')return {createServer(fn){handler=fn;return {listen(){},close(){},on(){},once(){}};}};
       if(name.endsWith('wrapper.node'))return wrapper;
       if(name.startsWith('./headless_'))return require(path.join(__dirname,'../src/qsick',name));
       return require(name);
@@ -99,6 +99,23 @@ test('incoming nontext media is forwarded and no ID precision is lost',async()=>
   f.receive({chatType:2,peerUid:'123',peerUin:'123',senderUid:'u_peer',senderUin:'234',msgId:'9007199254740997',msgTime:'1700000000',msgSeq:'2',elements:[{elementType:2,picElement:{md5HexStr:'abc',fileName:'test.png',fileSize:'123'}}]});
   await flush();const event=f.events.find(e=>e.kind==='message');
   assert.equal(event.payload.message_id,'9007199254740997');assert.equal(event.payload.elements[0].type,'image');
+});
+
+test('incoming text element data survives both event envelopes',async()=>{
+  // Regression: the host used to call toJsonSafe() on the whole event envelope
+  // after normalizeMessage() had already sanitized element data. Its depth cap
+  // is 4 levels, so message -> elements -> element -> data arrived as
+  // { "$depth": true } and the cache displayed every incoming message as empty.
+  const f=fixture();await f.login();
+  f.receive({chatType:2,peerUid:'123',peerUin:'123',senderUid:'u_peer',senderUin:'234',msgId:'9007199254740998',msgTime:'1700000000',msgSeq:'3',elements:[{elementType:1,textElement:{content:'hello from linux'}}]});
+  await flush();
+  const event=f.events.find(e=>e.kind==='message');
+  assert.equal(event.payload.elements[0].data.text,'hello from linux');
+  assert.equal(event.payload.elements[0].raw.textElement.content,'hello from linux');
+  const lines=f.files.get('/fake/C0/data/events.jsonl').trim().split('\n').map(line=>JSON.parse(line));
+  const fileEvent=lines.find(line=>line.type==='message');
+  assert.equal(fileEvent.protocol.elements[0].data.text,'hello from linux');
+  assert.equal(fileEvent.protocol.elements[0].raw.textElement.content,'hello from linux');
 });
 
 
