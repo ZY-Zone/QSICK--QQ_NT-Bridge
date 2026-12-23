@@ -25,7 +25,8 @@
     "port": 5754,
     "access_token": "",
     "log_buffer": 2000,
-    "chat_enabled": false
+    "chat_enabled": false,
+    "record_download_format": "mp3"
   },
   "transport": {
     "mode": "headless",

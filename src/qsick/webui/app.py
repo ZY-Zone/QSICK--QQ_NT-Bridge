@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 from urllib.parse import quote, unquote
 from pathlib import Path
@@ -38,6 +39,7 @@ from .cursor_types import CURSOR_STATES
 
 log = logmod.get_logger("WebUI")
 from .. import downloads
+from ..onebot import audio as audio_mod
 from ..headless import REPO_ROOT as _QSICK_ROOT
 from ..headless import HeadlessManager
 from .. import network_profiles as netprofiles
@@ -70,6 +72,21 @@ def _asset_version(static_dir: Path) -> str:
 
 #: Injected into every template so `base.html` can stamp the real version onto its <link>/<script> URLs.
 ASSET_VERSION = _asset_version(BASE / "static")
+
+#: `silk` is the native input format, not an encoder target; a config asking
+#: for it (or for any unknown value) falls back to mp3.
+RECORD_DOWNLOAD_FORMATS = frozenset(
+    fmt for fmt in audio_mod.SUPPORTED_FORMATS if fmt != "silk"
+)
+RECORD_DOWNLOAD_FALLBACK = "mp3"
+
+
+def _record_download_format(runtime: "Runtime") -> str:
+    """Resolve the configured message-page voice format, falling back to mp3."""
+    configured = str(getattr(
+        getattr(runtime.config, "webui", None), "record_download_format", ""
+    ) or "").strip().lower().lstrip(".")
+    return configured if configured in RECORD_DOWNLOAD_FORMATS else RECORD_DOWNLOAD_FALLBACK
 
 #: The settings page's sub-sections. Validated on the way in so an unknown ?tab= falls back instead of rendering a
 #: page with no panels at all.
@@ -2611,11 +2628,15 @@ tick(); setInterval(tick, 2000);
         kind = str(getattr(element, "type", "") or "").lower()
 
         local = data.get("path") or data.get("local_path")
+        local_path: Path | None = None
         if local:
             try:
                 path = Path(str(local))
                 if path.is_file():
-                    return FileResponse(path)
+                    if kind == "record":
+                        local_path = path
+                    else:
+                        return FileResponse(path)
             except OSError:
                 pass
 
@@ -2625,6 +2646,75 @@ tick(); setInterval(tick, 2000);
         if isinstance(stored_url, str) and stored_url.startswith("/"):
             stored_url = "https://gchat.qpic.cn" + stored_url
         stored_usable = isinstance(stored_url, str) and stored_url.startswith(("http://", "https://"))
+
+        if kind == "record":
+            # QQ's voice files are normally SILK or AMR named .amr, but the
+            # message page is expected to hand over a playable file in the
+            # configured format with a stable name. Resolve the original bytes
+            # here, transcode once, and let /downloads serve the named result.
+            raw: bytes | None = None
+            if local_path is not None:
+                try:
+                    raw = await asyncio.to_thread(local_path.read_bytes)
+                except OSError:
+                    raw = None
+            if not raw:
+                remote = stored_url if stored_usable else ""
+                if not remote:
+                    scope = "group" if target.is_group else "private"
+                    try:
+                        remote = await runtime.media.url_for(
+                            element, scope=scope,
+                            account=str(getattr(target, "account", "") or ""),
+                            peer=getattr(target, "chat_id", None),
+                            message_id=wanted)
+                    except Exception as exc:  # noqa: BLE001 - report the real reason
+                        return PlainTextResponse(f"could not build the voice URL: {exc}", status_code=502)
+                if not remote:
+                    return PlainTextResponse("this voice message has nothing to download", status_code=404)
+                with tempfile.TemporaryDirectory(prefix="qsick-record-") as temp_dir:
+                    fetched = await downloads.save_remote(
+                        remote, Path(temp_dir), f"{wanted}.source")
+                    if not fetched.get("ok"):
+                        return PlainTextResponse(
+                            f"voice download failed: {fetched.get('error') or 'no output'}",
+                            status_code=502)
+                    try:
+                        raw = await asyncio.to_thread(Path(str(fetched["path"])).read_bytes)
+                    except OSError as exc:
+                        return PlainTextResponse(f"could not read the downloaded voice: {exc}",
+                                                 status_code=502)
+            if not raw:
+                return PlainTextResponse("this voice message has no audio data", status_code=404)
+            fmt = _record_download_format(runtime)
+            try:
+                converted = await asyncio.to_thread(audio_mod.transcode, raw, fmt)
+            except Exception as exc:  # noqa: BLE001 - missing encoder / bad input must be reported
+                if fmt != RECORD_DOWNLOAD_FALLBACK:
+                    logmod.get_logger("WebUI.Messages").warn(
+                        "voice transcode format unavailable; falling back",
+                        message_id=wanted, requested=fmt, fallback=RECORD_DOWNLOAD_FALLBACK,
+                        error=str(exc))
+                    try:
+                        converted = await asyncio.to_thread(
+                            audio_mod.transcode, raw, RECORD_DOWNLOAD_FALLBACK)
+                        fmt = RECORD_DOWNLOAD_FALLBACK
+                    except Exception as fallback_exc:  # noqa: BLE001
+                        return PlainTextResponse(
+                            f"voice transcode failed: {fallback_exc}", status_code=502)
+                else:
+                    return PlainTextResponse(f"voice transcode failed: {exc}", status_code=502)
+            directory = downloads.export_dir(_QSICK_ROOT)
+            destination = directory / f"{wanted}.{fmt}"
+            try:
+                await asyncio.to_thread(destination.write_bytes, converted)
+            except OSError as exc:
+                return PlainTextResponse(f"could not save the voice file: {exc}", status_code=500)
+            logmod.get_logger("WebUI.Messages").debug(
+                "transcoded a voice for the cache page", message_id=wanted,
+                name=destination.name, size=len(converted))
+            return RedirectResponse(f"/downloads/{quote(destination.name)}")
+
         if stored_usable and str(getattr(element, "type", "") or "").lower() not in (
                 "image", "mface", "video", "record"):
             # Non-image kinds have no builder of their own; the stored URL is all there is.
@@ -2867,6 +2957,7 @@ tick(); setInterval(tick, 2000);
                 element = elements[index]
                 data = getattr(element, "data", {}) or {}
                 suggested = str(data.get("file_name") or data.get("name") or "")
+                kind = str(getattr(element, "type", "") or "").lower()
                 response = await message_media(str(wanted), index, request)
                 source: Path | None = None
                 if isinstance(response, FileResponse):
@@ -2888,7 +2979,12 @@ tick(); setInterval(tick, 2000);
                     detail = bytes(body).decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else ""
                     errors.append(f"元素 {index}: {detail or '没有可下载内容'}")
                     continue
-                name = downloads.name_for(wanted, index, suggested, str(source))
+                if kind == "record":
+                    # Keep the exact `{message_id}.{format}` name message_media
+                    # produced, even when the configured output format is not mp3.
+                    name = source.name
+                else:
+                    name = downloads.name_for(wanted, index, suggested, str(source))
                 if (staging / name).exists():
                     name = f"{index}_{name}"
                 try:

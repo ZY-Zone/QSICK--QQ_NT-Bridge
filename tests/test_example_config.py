@@ -32,6 +32,7 @@ def test_the_shipped_example_config_loads(tmp_path):
         os.chdir(previous)
 
     assert config.webui.port > 0
+    assert config.webui.record_download_format == "mp3"
     assert config.onebot.port > 0
     # 示例给的是真实可用的默认值，不是占位符。
     assert config.transport.mode in ("headless", "pipe", "mock")

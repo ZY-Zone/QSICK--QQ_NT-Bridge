@@ -163,6 +163,8 @@ EXTemotions 聊天协议）和一整套 `/api/chat/*` 账户级接口，现在�
 登录的号说话，默认关闭。
 
 消息内容的查看仍在 **消息** 页，图片等媒体由 `/messages/media/{id}/{index}` 提供。
+语音（`record`）下载会按 `webui.record_download_format` 转码，文件名为
+`{message_id}.{format}`；配置值不受支持时回退为 `mp3`。
 
 ## 相关接口
 

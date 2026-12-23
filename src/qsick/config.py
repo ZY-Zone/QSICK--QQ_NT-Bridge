@@ -99,6 +99,9 @@ class WebUIConfig:
     # Gates the retained `/api/chat/send` endpoint (the chat page itself is gone). Off by default because it
     # lets any caller that can reach the port make the logged-in account speak.
     chat_enabled: bool = False
+    #: Message-page voice downloads are transcoded to this format. Unknown or
+    #: non-encodable values fall back to mp3.
+    record_download_format: str = "mp3"
 
 
 @dataclass(slots=True)
