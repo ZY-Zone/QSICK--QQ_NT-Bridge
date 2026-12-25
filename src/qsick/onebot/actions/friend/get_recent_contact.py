@@ -19,10 +19,16 @@ from qsick.onebot.actions.base import (
     send_message,
 )
 from qsick.protocol import elements as E
+from qsick.onebot.recent_fallback import build_recent_contacts
 
 
 async def _handle(ctx: Any, count: int = 10, **_: Any) -> list[dict[str, Any]]:
-    data = await call(ctx, "recent.contacts", {"count": count}, "recent contacts")
+    try:
+        data = await call(ctx, "recent.contacts", {"count": count}, "recent contacts")
+    except ActionError as exc:
+        if "does not implement recent.contacts" not in str(exc):
+            raise
+        return await build_recent_contacts(ctx, count)
     contacts = data if isinstance(data, list) else data.get("contacts", [])
     return list(contacts)
 

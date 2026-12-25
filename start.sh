@@ -5,6 +5,7 @@
 #   ./start.sh          WebUI with the default (headless/pipe) transport
 #   ./start.sh real     attach to a running QQ through the native pipe path
 #   ./start.sh mock     synthetic runtime (no QQ)
+#   ./start.sh signature pure-protocol signature transport (no QQ client needed)
 #   ./start.sh --check  verify uv / node / Python dependencies and exit
 set -u
 
@@ -15,6 +16,7 @@ MODE=""
 case "${1:-}" in
   real|pipe) MODE="--pipe" ;;
   mock) MODE="--mock" ;;
+  signature) MODE="--signature" ;;
 esac
 
 say() { printf '[QSICK] %s\n' "$*"; }

@@ -33,6 +33,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import log as logmod
+from ..config import ConfigError
 from .auth import COOKIE_NAME as AUTH_COOKIE, SESSION_SECONDS, AuthStore
 from . import caches as cachmod
 from .cursor_types import CURSOR_STATES
@@ -1483,6 +1484,15 @@ def create_app(runtime: "Runtime") -> FastAPI:
         seen_accounts: set[str] = set()
 
         try:
+            # The signature transport is not a pipe session; its single live
+            # account comes from the manager rather than from dll/<id>.
+            signature_row = runtime.signature.online_row()
+            if signature_row:
+                sig_uin = str(signature_row.get("qq") or "").strip()
+                if sig_uin and sig_uin not in seen_accounts:
+                    seen_accounts.add(sig_uin)
+                    accounts.append(signature_row)
+
             # Pipe sessions: the same source the accounts page reads.
             #
             # `session_rows()` is the state the three-second poll last observed -- no probing here, so rendering
@@ -1980,7 +1990,12 @@ def create_app(runtime: "Runtime") -> FastAPI:
         return templates.TemplateResponse(
             request,
             "accounts.html",
-            {"page": "accounts", "info": await _info(), "config": runtime.config},
+            {
+                "page": "accounts",
+                "info": await _info(),
+                "config": runtime.config,
+                "signature_mode": str(runtime.config.transport.mode).lower() == "signature",
+            },
         )
 
     @app.get("/api/sessions")
@@ -2479,6 +2494,197 @@ tick(); setInterval(tick, 2000);
                  "error": "session 的 dll 仍被占用，目录没删掉。稍等几秒再点一次删除。"},
                 status_code=409)
         return JSONResponse({"ok": True, "deleted": tmp_id})
+
+    # ------------------------------------------------------- signature instance
+    #
+    # One pure-protocol instance, deliberately under its own API namespace:
+    # the single-instance API must never be mistaken for the removed
+    # per-account endpoints (/api/accounts*) that older clients may still try.
+
+    @app.get("/api/signature-instance")
+    async def signature_instance_api(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        return JSONResponse({"ok": True, "status": runtime.signature.status()})
+
+    @app.post("/api/signature-instance/config")
+    async def signature_instance_config(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JSONResponse({"ok": False, "error": "invalid JSON"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"ok": False, "error": "config must be an object"}, status_code=400)
+        try:
+            await runtime.signature.save_config(payload)
+        except ConfigError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "status": runtime.signature.status()})
+
+    @app.post("/api/signature-instance/start")
+    async def signature_instance_start(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            await runtime.signature.start()
+        except ConfigError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "status": runtime.signature.status()})
+
+    @app.post("/api/signature-instance/close")
+    async def signature_instance_close(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            await runtime.signature.stop()
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "status": runtime.signature.status()})
+
+    @app.post("/api/signature-instance/delete")
+    async def signature_instance_delete(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            removed = await runtime.signature.delete()
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "deleted": removed, "status": runtime.signature.status()})
+
+    @app.post("/api/signature-instance/status-command")
+    async def signature_instance_status_command(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        try:
+            runtime.signature.set_status_command(bool(payload.get("enabled")))
+        except ConfigError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return JSONResponse({"ok": True, "status": runtime.signature.status()})
+
+    @app.post("/api/signature-instance/auto-login")
+    async def signature_instance_auto_login(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        try:
+            runtime.signature.set_auto_login(bool(payload.get("enabled")))
+        except ConfigError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return JSONResponse({"ok": True, "status": runtime.signature.status()})
+
+    @app.post("/api/signature-instance/qr/refresh")
+    async def signature_instance_refresh_qr(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        try:
+            await runtime.signature.refresh_qr()
+        except ConfigError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "status": runtime.signature.status()})
+
+    @app.get("/api/signature-instance/qrcode")
+    async def signature_instance_qrcode(request: Request) -> JSONResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        result = runtime.signature.qrcode()
+        return JSONResponse({"ok": True, **result})
+
+    @app.get("/signature-instance/qr", response_class=HTMLResponse)
+    async def signature_instance_qr_page(request: Request) -> HTMLResponse:
+        denied = guard(request)
+        if denied:
+            return denied
+        page = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>QQ 登录二维码 · 签名实例</title>
+<style>html{color-scheme:light}body{font-family:system-ui,sans-serif;background:#fff;color:#0f172a;
+display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0}
+#qr{width:280px;height:280px;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:8px;
+object-fit:contain}
+#msg{margin-top:14px;font-size:13px;color:#64748b;text-align:center;white-space:pre-wrap}
+#qrurl{font-size:11px;max-width:520px;word-break:break-all;text-align:center}
+html[data-theme="dark"] body{background:#111827;color:#e5e7eb}
+html[data-theme="dark"] #msg{color:#9ca3af}
+html[data-theme="dark"] #qr{border-color:#334155}
+@media (prefers-color-scheme: dark){
+  html:not([data-theme="light"]) body{background:#111827;color:#e5e7eb}
+  html:not([data-theme="light"]) #msg{color:#9ca3af}
+  html:not([data-theme="light"]) #qr{border-color:#334155}
+}</style>
+</head><body>
+<h2>QQ 扫码登录 · 签名实例</h2>
+<img id="qr" alt="等待二维码">
+<div id="msg">等待二维码…</div>
+<a id="qrurl" target="_blank" rel="noopener"></a>
+<script>
+try {
+  var parentTheme = window.parent.document.documentElement.dataset.theme;
+  if (parentTheme === "light" || parentTheme === "dark") {
+    document.documentElement.dataset.theme = parentTheme;
+  }
+} catch (_) {}
+let last = "";
+const stageText = {
+  starting: "正在连接签名协议…", waiting_qr: "请使用手机 QQ 扫码",
+  auto_login: "正在使用已保存会话登录…", waiting_scan: "请使用手机 QQ 扫码",
+  qr_ready: "请使用手机 QQ 扫码", scanned: "已扫码，等待确认…",
+  confirmed: "已确认，正在登录…", online: "已登录：", ready: "已登录：",
+  stopped: "签名实例未启动", offline: "签名实例已离线", reconnecting: "连接已断开，正在自动重连…",
+  error: "登录失败",
+  expired: "二维码已过期，请重新启动签名实例", cancelled: "扫码已取消",
+  idle: "签名实例未启动"
+};
+async function tick() {
+  try {
+    const r = await fetch("/api/signature-instance/qrcode", {cache:"no-store"});
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+    if (d.qr && d.qr !== last) { last = d.qr; document.getElementById("qr").src = d.qr; }
+    const link = document.getElementById("qrurl");
+    if (d.qr_url) { link.href = d.qr_url; link.textContent = d.qr_url; }
+    var loginText = d.logged_in
+      ? (d.online ? "已登录：" + d.uin
+        : ("已登录·离线" + (d.uin ? "：" + d.uin : "")))
+      : "";
+    document.getElementById("msg").textContent = d.error
+      || loginText
+      || (d.uin && (d.stage === "online" || d.stage === "ready") ? "已登录：" + d.uin
+      : (stageText[d.stage] || "等待二维码…"));
+  } catch (e) {
+    document.getElementById("msg").textContent = "等待签名实例… " + e.message;
+  }
+}
+tick(); setInterval(tick, 2000);
+</script></body></html>"""
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     # 聊天栏（/chat 页面与 /api/chat/* 的账户级接口）已移除。
     #

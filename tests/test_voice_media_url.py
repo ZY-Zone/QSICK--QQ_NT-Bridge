@@ -505,3 +505,32 @@ def test_an_ntv2_image_still_prefers_the_rkey_route():
                                        scope="group", account="3905548034"))
     assert url == f"https://gchat.qpic.cn/download?appid=1407&fileid={ntv2}&rkey=FRESH&spec=0"
     assert rkey.scopes == ["group"]
+
+
+def test_a_stored_ntv2_url_survives_when_no_fresh_rkey_is_available():
+    """A failed rkey refresh must not replace a received NTV2 URL with the old MD5 route.
+
+    Signature mode gets NTV2 ``commonElem`` images straight from the push.  If
+    its OIDB rkey request fails transiently, the resolver should leave the
+    freshly received URL in place instead of rewriting it to
+    ``gchatpic_new/<md5>``, which is a 404 for those file ids.
+    """
+
+    import asyncio
+
+    from qsick.protocol import elements as E
+    from qsick.protocol.elements import Element
+    from qsick.protocol.media import MediaResolver
+
+    ntv2 = (
+        "EhSiJMS6ssbGco3xp0GaEFNXjUclqBiVEiD_Ciif5ZSSjLSYAzIEcHJvZFCAvaMB"
+        "WhACs0Kg9rKz7KDuVMWUImJKegJDHIIBAm5q"
+    )
+    stored = f"https://gchat.qpic.cn/download?appid=1407&fileid={ntv2}&rkey=KEEP&spec=0"
+    element = Element(type="image", data={"file_id": ntv2, "url": stored})
+    resolver = MediaResolver(_NoPayload(), _RecordingRKey(token=None))
+    asyncio.run(E.resolve_media(
+        [element],
+        lambda item: resolver.url_for(item, scope="group", account="3905548034"),
+    ))
+    assert element.data["url"] == stored

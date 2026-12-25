@@ -11,13 +11,31 @@
    QQ 客户端本身允许重复打开，所以 pipe 不是一个"实例"而是一组 session：每个 session 一个进程、
    一份数据目录、一个 DLL 端口。把它们和 headless 实例混在一张表里会让"删除实例"和"关闭 session"
    看起来是同一件事，而它们的后果不同——前者删目录，后者只结束进程。 #}
+<section class="card" id="signature-instance" style="margin-top:14px"
+         data-signature-mode="{{ '1' if signature_mode else '0' }}">
+  <div class="card-head">
+    <h2>签名协议</h2>
+    <div class="actions">
+      <button type="button" id="signature-create">新建签名实例</button>
+    </div>
+  </div>
+  <p class="muted" id="signature-hint" style="margin-top:-4px">
+    纯协议签名实例不依赖 QQNT/pipe，签名模式启动时会跳过 QQ 检查并只运行签名传输。
+    常规模式下可与注入实例同时运行；开启“自动登录”会在 QSICK 启动时拉起并优先使用已保存会话。仅允许一个实例。
+  </p>
+  <div id="signature-status">
+    <p class="muted">正在读取签名实例状态…</p>
+  </div>
+</section>
+
 <section class="card" id="pipe-sessions" style="margin-top:14px"
+         data-signature-mode="{{ '1' if signature_mode else '0' }}"
          data-auto-start="{{ '1' if config.pipe_auto_start else '0' }}"
          data-auto-session="{{ config.pipe_auto_start_session }}">
   <div class="card-head">
     <h2>pipe session</h2>
     <div class="actions">
-      <button type="button" id="pipe-start">新增 session</button>
+      <button type="button" id="pipe-start" {% if signature_mode %}disabled{% endif %}>新增 session</button>
     </div>
   </div>
   {# 自启动：开关 + 选哪个 session。
@@ -28,17 +46,17 @@
        `.switch i` 画。少了它就只剩一个看不见的复选框。文字放在 label 外面。 #}
     <label class="switch" title="随 QSICK 启动时拉起所选 session">
       <input type="checkbox" id="pipe-autostart-enabled"
-             {% if config.pipe_auto_start %}checked{% endif %}>
+             {% if config.pipe_auto_start %}checked{% endif %} {% if signature_mode %}disabled{% endif %}>
       <i></i>
     </label>
     <span class="pipe-autostart-label">随 QSICK 启动</span>
     <label class="pipe-autostart-pick">
       <span class="faint">自启动的 session</span>
-      <select id="pipe-autostart-session">
+      <select id="pipe-autostart-session" {% if signature_mode %}disabled{% endif %}>
         <option value="">（未选择）</option>
       </select>
     </label>
-    <span class="faint" id="pipe-autostart-hint">关闭时不拉起任何 session。</span>
+    <span class="faint" id="pipe-autostart-hint">{% if signature_mode %}签名模式下 pipe session 控件已禁用。{% else %}关闭时不拉起任何 session。{% endif %}</span>
   </div>
   <div id="pipe-session-list" data-poll="5000">
     <p class="muted">还没有 session。点「新增 session」新开一个。</p>
@@ -47,6 +65,70 @@
 
 <!-- QR 在页面内用小窗口展示；不要再用 window.open：Manager 的 WebView2
      会把弹窗交给外部浏览器，登录二维码就跑出 Manager 了。 -->
+<div class="modal-backdrop" id="signature-modal" hidden>
+  <section class="modal profile-modal" role="dialog" aria-modal="true" aria-labelledby="signature-modal-title">
+    <div class="card-head" style="margin-bottom:10px">
+      <h2 id="signature-modal-title">新建签名实例</h2>
+      <button type="button" class="ghost sm" id="signature-modal-close">关闭</button>
+    </div>
+    <form id="signature-form" class="stack">
+      <label>签名平台
+        <select id="signature-platform">
+          <option value="linux">Linux（默认）</option>
+          <option value="windows">Windows</option>
+        </select>
+      </label>
+      <label>签名协议
+        <select id="signature-protocol">
+          <option value="lagrange_v1">Lagrangev1</option>
+          <option value="lagrange_v2" selected>Lagrangev2</option>
+          <option value="onebot">onebot</option>
+        </select>
+      </label>
+      <label>authorizekey（qskey）
+        <input id="signature-key" type="text" autocomplete="off" spellcheck="false"
+               placeholder="qskey或者你所填写的签名服务器的秘钥">
+        <small class="hint">qskey 只在保存时提交，不会回显到页面；编辑时留空会保留已保存的 qskey。</small>
+      </label>
+      <label>签名服务器（可选）
+        <input id="signature-server" type="text" autocomplete="off" spellcheck="false"
+               placeholder="为空则使用默认签名服务器">
+        <small class="hint">留空使用我的签名服务器；填写时包含 http:// 或 https:// 与端口。</small>
+      </label>
+      <p class="faint" style="margin:0">
+        还没有 qskey？<a href="https://qm.qq.com/q/ZeL9PtqDcs" target="_blank"
+                         rel="noopener">点我加群申请qskey</a>
+      </p>
+      <details id="signature-advanced">
+        <summary>高级选项</summary>
+        <div class="stack" style="margin-top:10px">
+          <label>QQ 版本
+            <input id="signature-qq-version" type="text" autocomplete="off"
+                   placeholder="留空使用平台默认值">
+          </label>
+          <label>QUA
+            <input id="signature-qua" type="text" autocomplete="off"
+                   placeholder="留空按平台/版本生成">
+          </label>
+          <label>代理
+            <input id="signature-proxy" type="text" autocomplete="off"
+                   placeholder="可选，例如 http://127.0.0.1:7890">
+          </label>
+          <label>实例显示名
+            <input id="signature-display-name" type="text" autocomplete="off"
+                   placeholder="可选，仅用于账户页显示">
+          </label>
+        </div>
+      </details>
+      <p class="faint" id="signature-form-error" hidden></p>
+      <div class="actions" style="justify-content:flex-end">
+        <button type="button" class="ghost" id="signature-cancel">取消</button>
+        <button type="submit" id="signature-save">保存</button>
+      </div>
+    </form>
+  </section>
+</div>
+
 <div class="qr-modal" id="qr-modal" hidden>
   <div class="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="qr-title">
     <div class="qr-dialog-head">
@@ -85,22 +167,40 @@
     // the server, where it can also be used by anything else.
 
     var qrCurrentId = "";
+    var qrCurrentKind = "pipe";
 
     function openQR(tmpId) {
       var modal = document.getElementById("qr-modal");
       var frame = document.getElementById("qr-frame");
       var title = document.getElementById("qr-title");
       if (!modal || !frame) return;
+      qrCurrentKind = "pipe";
       qrCurrentId = tmpId;
       if (title) title.textContent = "QQ 登录二维码 · " + tmpId;
       frame.src = "/sessions/" + encodeURIComponent(tmpId) + "/qr";
       modal.hidden = false;
     }
 
+    function openSignatureQR() {
+      var modal = document.getElementById("qr-modal");
+      var frame = document.getElementById("qr-frame");
+      var title = document.getElementById("qr-title");
+      if (!modal || !frame) return;
+      qrCurrentKind = "signature";
+      qrCurrentId = "";
+      if (title) title.textContent = "QQ 登录二维码 · 签名实例";
+      frame.src = "/signature-instance/qr";
+      modal.hidden = false;
+    }
+
     function refreshQR() {
       var frame = document.getElementById("qr-frame");
-      if (!qrCurrentId || !frame) return;
-      frame.src = "/sessions/" + encodeURIComponent(qrCurrentId) + "/qr?refresh=" + Date.now();
+      if (!frame) return;
+      if (qrCurrentKind === "signature") {
+        frame.src = "/signature-instance/qr?refresh=" + Date.now();
+      } else if (qrCurrentId) {
+        frame.src = "/sessions/" + encodeURIComponent(qrCurrentId) + "/qr?refresh=" + Date.now();
+      }
     }
 
     function closeQR() {
@@ -127,6 +227,8 @@
     })();
 
       var sessionBox = document.getElementById("pipe-session-list");
+      var pipeSection = document.getElementById("pipe-sessions");
+      var pipeDisabled = !!(pipeSection && pipeSection.dataset.signatureMode === "1");
 
     function sessionRow(item) {
       var row = document.createElement("div");
@@ -328,6 +430,11 @@
       row.appendChild(port);
       row.appendChild(commandWrap);
       row.appendChild(actions);
+      if (pipeDisabled) {
+        row.querySelectorAll("button, input, select").forEach(function (el) {
+          el.disabled = true;
+        });
+      }
       return row;
     }
 
@@ -449,7 +556,7 @@
     }
 
     var startBtn = document.getElementById("pipe-start");
-    if (startBtn) {
+    if (startBtn && !pipeDisabled) {
       startBtn.addEventListener("click", async function () {
         startBtn.disabled = true;
         try {
@@ -461,6 +568,368 @@
         } finally {
           startBtn.disabled = false;
         }
+      });
+    }
+
+    // ---------------------------------------------------------------- signature instance
+    var signatureSection = document.getElementById("signature-instance");
+    var signatureBox = document.getElementById("signature-status");
+    var signatureMode = !!(signatureSection && signatureSection.dataset.signatureMode === "1");
+    var signatureCreate = document.getElementById("signature-create");
+    var signatureModal = document.getElementById("signature-modal");
+    var signatureCurrent = null;
+
+    function closeSignatureModal() {
+      if (signatureModal) signatureModal.hidden = true;
+    }
+
+    function showSignatureError(message) {
+      var box = document.getElementById("signature-form-error");
+      if (!box) return;
+      box.hidden = !message;
+      box.textContent = message || "";
+    }
+
+    function signatureTitle(status) {
+      var cfg = status.config || {};
+      var custom = cfg.advanced && cfg.advanced.display_name;
+      return custom || "签名实例";
+    }
+
+    function signatureSubtitle(status) {
+      var cfg = status.config || {};
+      var parts = [];
+      if (cfg.platform_label) parts.push(cfg.platform_label);
+      if (cfg.protocol_label) parts.push(cfg.protocol_label);
+      parts.push(cfg.effective_server_url || "默认签名服务器");
+      return parts.join(" · ");
+    }
+
+    function signatureBadge(status) {
+      var badge = document.createElement("span");
+      if (status.kicked) {
+        badge.className = "badge err";
+        badge.textContent = "被踢出";
+        if (status.kick_reason) badge.title = status.kick_reason;
+      } else if (status.error && !status.running) {
+        badge.className = "badge err";
+        badge.textContent = "错误";
+        badge.title = status.error;
+      } else if (!status.running) {
+        badge.className = "badge off";
+        badge.textContent = "未运行";
+      } else if (status.logged_in && !status.online) {
+        badge.className = "badge warn";
+        badge.textContent = "已登录·离线";
+        badge.title = "连接已断开，网络恢复后会自动重连；登录态保留";
+      } else if (status.logged_in) {
+        badge.className = "badge ok";
+        badge.textContent = "已登录";
+      } else {
+        badge.className = "badge warn";
+        badge.textContent = "运行中 · 未登录";
+        if (status.detail) badge.title = status.detail;
+      }
+      return badge;
+    }
+
+    function signatureInfoText(status) {
+      var account = status.account || {};
+      if (status.logged_in && account.uin) {
+        return "账号 " + account.uin + (account.nickname ? " · " + account.nickname : "");
+      }
+      if (status.error) return status.error;
+      if (status.running) {
+        var phase = status.phase || "";
+        var labels = { starting: "正在启动", auto_login: "正在自动登录", waiting_qr: "等待扫码",
+                       qr_ready: "等待扫码", scanned: "已扫码", confirmed: "已确认",
+                       online: "已登录", offline: "已离线", error: "错误",
+                       expired: "二维码已过期", cancelled: "已取消", idle: "等待启动" };
+        return labels[phase] || phase || "等待登录";
+      }
+      return "未启动";
+    }
+
+    function makeSignatureButton(label, disabled, title) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.disabled = !!disabled;
+      if (title) button.title = title;
+      return button;
+    }
+
+    function signatureRow(status) {
+      var row = document.createElement("div");
+      row.className = "session-row signature-row";
+
+      var name = document.createElement("div");
+      name.className = "session-name";
+      var title = document.createElement("strong");
+      title.textContent = signatureTitle(status);
+      var sub = document.createElement("span");
+      sub.className = "faint";
+      sub.textContent = signatureSubtitle(status);
+      name.appendChild(title);
+      name.appendChild(sub);
+
+      var state = document.createElement("div");
+      state.className = "session-state";
+      state.appendChild(signatureBadge(status));
+
+      var info = document.createElement("div");
+      info.className = "signature-info";
+      info.textContent = signatureInfoText(status);
+
+      var switches = document.createElement("div");
+      switches.className = "signature-switches";
+
+      var qsLabel = document.createElement("label");
+      qsLabel.className = "switch-inline";
+      qsLabel.title = "收到内容为 #QS 的消息时，用这个账号回复 QSICK 状态";
+      var qsInput = document.createElement("input");
+      qsInput.type = "checkbox";
+      qsInput.checked = Boolean(status.status_command);
+      qsInput.disabled = !status.logged_in;
+      qsLabel.appendChild(qsInput);
+      qsLabel.appendChild(document.createTextNode(" #QS"));
+      qsInput.addEventListener("change", async function () {
+        qsInput.disabled = true;
+        try {
+          await call("/api/signature-instance/status-command", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: qsInput.checked })
+          });
+        } catch (error) {
+          qsInput.checked = !qsInput.checked;
+          alert("设置 #QS 开关失败：" + error.message);
+        } finally {
+          qsInput.disabled = !status.logged_in;
+        }
+        loadSignature();
+      });
+      switches.appendChild(qsLabel);
+
+      var autoLabel = document.createElement("label");
+      autoLabel.className = "switch-inline";
+      autoLabel.title = "开启后，启动 QSICK 会自动拉起签名实例并优先用已保存会话；关闭时需手动启动并扫码";
+      var autoInput = document.createElement("input");
+      autoInput.type = "checkbox";
+      autoInput.checked = Boolean(status.auto_login);
+      autoInput.disabled = false;
+      autoLabel.appendChild(autoInput);
+      autoLabel.appendChild(document.createTextNode(" 自动登录"));
+      autoInput.addEventListener("change", async function () {
+        autoInput.disabled = true;
+        try {
+          await call("/api/signature-instance/auto-login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: autoInput.checked })
+          });
+        } catch (error) {
+          autoInput.checked = !autoInput.checked;
+          alert("设置自动登录失败：" + error.message);
+        } finally {
+          autoInput.disabled = false;
+        }
+        loadSignature();
+      });
+      switches.appendChild(autoLabel);
+
+      var actions = document.createElement("div");
+      actions.className = "session-actions";
+
+      var startOne = makeSignatureButton(
+        "启动", status.running,
+        status.running ? "签名实例已在运行" : "启动签名实例"
+      );
+      startOne.addEventListener("click", async function () {
+        startOne.disabled = true;
+        try {
+          await call("/api/signature-instance/start", { method: "POST" });
+          loadSignature();
+        } catch (error) {
+          alert("启动签名实例失败：" + error.message);
+        } finally {
+          startOne.disabled = status.running;
+        }
+      });
+      actions.appendChild(startOne);
+
+      var qrBtn = makeSignatureButton(
+        "登录二维码", !status.running,
+        !status.running ? "请先启动签名实例" : "显示签名实例的 QQ 登录二维码"
+      );
+      qrBtn.addEventListener("click", openSignatureQR);
+      actions.appendChild(qrBtn);
+
+      var closeBtn = makeSignatureButton("关闭", !status.running, "关闭签名实例（保留配置）");
+      closeBtn.addEventListener("click", async function () {
+        if (!confirm("关闭签名实例？")) return;
+        try {
+          await call("/api/signature-instance/close", { method: "POST" });
+          loadSignature();
+        } catch (error) {
+          alert("关闭签名实例失败：" + error.message);
+        }
+      });
+      actions.appendChild(closeBtn);
+
+      var editBtn = makeSignatureButton(
+        "更改配置", status.running, "签名实例运行中时请先关闭"
+      );
+      editBtn.addEventListener("click", function () { openSignatureModal(true); });
+      actions.appendChild(editBtn);
+
+      var deleteBtn = makeSignatureButton("删除", false, "删除签名配置和已保存会话");
+      deleteBtn.className = "danger";
+      deleteBtn.addEventListener("click", async function () {
+        if (!confirm("删除签名实例配置和已保存会话？")) return;
+        try {
+          await call("/api/signature-instance/delete", { method: "POST" });
+          loadSignature();
+        } catch (error) {
+          alert("删除签名实例失败：" + error.message);
+        }
+      });
+      actions.appendChild(deleteBtn);
+
+      row.appendChild(name);
+      row.appendChild(state);
+      row.appendChild(info);
+      row.appendChild(switches);
+      row.appendChild(actions);
+      return row;
+    }
+
+    function renderSignature(status) {
+      if (!signatureBox) return;
+      signatureBox.textContent = "";
+      if (!status || !status.configured) {
+        var empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = signatureMode
+          ? "还没有签名实例。点击「新建签名实例」配置。"
+          : "还没有签名实例。点击「新建签名实例」配置；常规模式下可与注入实例同时运行。";
+        signatureBox.appendChild(empty);
+      } else {
+        signatureBox.appendChild(signatureRow(status));
+      }
+      if (signatureCreate) {
+        signatureCreate.disabled = Boolean(status && status.configured);
+        signatureCreate.title = status && status.configured ? "仅允许一个签名实例，请使用更改配置" : "";
+      }
+      var hint = document.getElementById("signature-hint");
+      if (hint) {
+        hint.textContent = signatureMode
+          ? "当前为签名模式：不依赖 QQNT/pipe，仅运行纯协议签名实例。仅允许一个实例；运行中请先关闭再更改配置。"
+          : "当前为常规模式：签名实例可与注入实例同时运行。仅允许一个实例；运行中请先关闭再更改配置。";
+      }
+    }
+
+    async function loadSignature() {
+      if (!signatureSection) return;
+      try {
+        var body = await call("/api/signature-instance");
+        signatureCurrent = body.status;
+        renderSignature(body.status);
+      } catch (error) {
+        if (signatureBox) {
+          signatureBox.textContent = "";
+          var failed = document.createElement("p");
+          failed.className = "muted";
+          failed.textContent = "读取签名实例状态失败：" + error.message;
+          signatureBox.appendChild(failed);
+        }
+      }
+    }
+
+    function openSignatureModal(edit) {
+      if (!signatureModal) return;
+      var cfg = (signatureCurrent && signatureCurrent.config) || null;
+      document.getElementById("signature-modal-title").textContent =
+        edit ? "更改签名配置" : "新建签名实例";
+      document.getElementById("signature-platform").value = (cfg && cfg.platform) || "linux";
+      document.getElementById("signature-protocol").value = (cfg && cfg.protocol) || "lagrange_v2";
+      var key = document.getElementById("signature-key");
+      key.value = "";
+      key.placeholder = "qskey或者你所填写的签名服务器的秘钥";
+      document.getElementById("signature-server").value = (cfg && cfg.server_url) || "";
+      var adv = (cfg && cfg.advanced) || {};
+      document.getElementById("signature-qq-version").value = adv.qq_version || "";
+      document.getElementById("signature-qua").value = adv.qua || "";
+      document.getElementById("signature-proxy").value = adv.proxy || "";
+      document.getElementById("signature-display-name").value = adv.display_name || "";
+      document.getElementById("signature-advanced").open = false;
+      showSignatureError("");
+      signatureModal.hidden = false;
+      key.focus();
+    }
+
+    if (signatureCreate) {
+      signatureCreate.addEventListener("click", function () {
+        if (signatureCurrent && signatureCurrent.configured) return;
+        openSignatureModal(false);
+      });
+    }
+    if (signatureModal) {
+      document.getElementById("signature-modal-close").addEventListener("click", closeSignatureModal);
+      document.getElementById("signature-cancel").addEventListener("click", closeSignatureModal);
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && !signatureModal.hidden) closeSignatureModal();
+      });
+    }
+    var signatureForm = document.getElementById("signature-form");
+    if (signatureForm) {
+      signatureForm.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        showSignatureError("");
+        var key = document.getElementById("signature-key").value.trim();
+        var creating = !(signatureCurrent && signatureCurrent.configured);
+        if (creating && !key) {
+          showSignatureError("请填写 authorizekey（qskey）。");
+          return;
+        }
+        var payload = {
+          platform: document.getElementById("signature-platform").value,
+          protocol: document.getElementById("signature-protocol").value,
+          server_url: document.getElementById("signature-server").value.trim(),
+          auto_login: signatureCurrent ? Boolean(signatureCurrent.auto_login) : true,
+          status_command: signatureCurrent ? Boolean(signatureCurrent.status_command) : true,
+          advanced: {
+            qq_version: document.getElementById("signature-qq-version").value.trim(),
+            qua: document.getElementById("signature-qua").value.trim(),
+            proxy: document.getElementById("signature-proxy").value.trim(),
+            display_name: document.getElementById("signature-display-name").value.trim()
+          }
+        };
+        if (key) payload.authorizekey = key;
+        var save = document.getElementById("signature-save");
+        save.disabled = true;
+        try {
+          await call("/api/signature-instance/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          closeSignatureModal();
+          await loadSignature();
+        } catch (error) {
+          showSignatureError(error.message);
+        } finally {
+          save.disabled = false;
+        }
+      });
+    }
+
+    if (signatureSection) {
+      loadSignature();
+      var signaturePoll = setInterval(loadSignature, 5000);
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) { clearInterval(signaturePoll); }
+        else { loadSignature(); signaturePoll = setInterval(loadSignature, 5000); }
       });
     }
   })();

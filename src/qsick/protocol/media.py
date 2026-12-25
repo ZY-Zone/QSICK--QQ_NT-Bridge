@@ -104,6 +104,7 @@ class MediaResolver:
 
     async def _image_url(self, element: Element, scope: str, account: str = "") -> str | None:
         appid, file_id = self._image_target(element, scope)
+        stored = str(element.data.get("url") or "")
         if appid and file_id and _MD5_HEX.match(file_id):
             # `fileid` 本身是 md5（32 位 hex）时，`/download` **一律** 400——同一枚新取的
             # rkey 配上带 `spec=0` 的地址也一样。这类图片只能走 md5 直链。
@@ -127,6 +128,17 @@ class MediaResolver:
                 # 少了它，所有重铸出来的图片地址都会 400——看起来像"图片过期"，
                 # 其实是地址不完整。
                 return f"{IMAGE_HOST}/download?appid={appid}&fileid={file_id}&rkey={rkey}&spec=0"
+            if image_identity(stored) is not None:
+                # Keep a freshly received NTV2 URL when a new rkey cannot be
+                # minted (e.g. the signature transport's rkey call failed). A
+                # stale token is still closer to the content than replacing
+                # the URL with a legacy MD5 link that is often 404 for NTV2
+                # file ids.
+                log.debug(
+                    "image has no fresh rkey; keeping the stored NTV2 url",
+                    file_id=str(file_id)[:16],
+                )
+                return None
             log.debug("image has no rkey yet; trying the md5 route", file_id=str(file_id)[:16])
         # 没有 file_id（或没有 rkey 可用）时，md5 是最后的兜底：不需要 rkey。
         md5 = self._image_md5(element)

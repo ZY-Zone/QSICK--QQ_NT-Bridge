@@ -61,6 +61,7 @@ core 会上报 `retcode = 1502`。
 | `friend.info` | `{user_id}` | `{uin, nickname, sex, age}` |
 | `friend.remark` | `{user_id, remark}` | `{}` |
 | `friend.delete` | `{user_id}` | `{}` |
+| `friend.delete.oidb` | `{user_id, block?}` | `{user_id, uid, removed, blocked, via}` |
 | `friend.like` | `{user_id, times}` | `{}` |
 | `group.list` | — | `[{group_id, group_name, member_count, max_member_count}]` |
 | `group.info` | `{group_id}` | `{group_id, group_name, member_count, max_member_count}` |

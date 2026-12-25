@@ -27,6 +27,7 @@ from typing import Any
 from qsick import tempdir
 from qsick.onebot import audio
 from qsick.onebot.actions.base import Action, ActionError, call, media_info
+from qsick.onebot.actions.media_descriptor import cached_media_descriptor
 from qsick.onebot import media_lookup
 from qsick.onebot.media_fetch import (MediaFetchError, download_target,
                                      download_to_temp, read_base64)
@@ -124,19 +125,18 @@ async def _handle(
     # 一、已知消息元素：让宿主把它下载到本地，这条路径能确认下载完成。
     if (message_id not in (None, "") and element_id and chat_type in ("group", "private")
             and chat_id not in (None, "")):
-        data = await call(
-            ctx,
-            "media.download",
-            {
-                "message_id": str(message_id),
-                "element_id": element_id,
-                "chat": {"type": chat_type, "id": str(chat_id)},
-                # 注入端的 `media.download` 要求非空路径（`text(p.file_path, 'file_path', false)`），
-                # 传空串会被拒：`file_path must be a non-empty string without NUL`。
-                "file_path": download_target("record-", ".amr"),
-            },
-            WHERE,
-        )
+        payload = {
+            "message_id": str(message_id),
+            "element_id": element_id,
+            "chat": {"type": chat_type, "id": str(chat_id)},
+            # 注入端的 `media.download` 要求非空路径（`text(p.file_path, 'file_path', false)`），
+            # 传空串会被拒：`file_path must be a non-empty string without NUL`。
+            "file_path": download_target("record-", ".amr"),
+        }
+        descriptor = cached_media_descriptor(ctx, message_id, element_id)
+        if descriptor is not None:
+            payload["element"] = descriptor
+        data = await call(ctx, "media.download", payload, WHERE)
         path = str(data["file_path"])
         result: dict[str, Any] = {
             "file": path,

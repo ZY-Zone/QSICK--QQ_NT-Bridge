@@ -185,6 +185,11 @@ FETCH_FLAG = "--fetch-runtime"
 #: `qsick.__main__`, which does not know the flag.
 NO_BROWSER_FLAG = "--no-browser"
 
+#: Run the pure-protocol signature transport.  Unlike the hook transports this
+#: needs no QQNT client on disk, so the frozen launcher must not gate it behind
+#: the runtime download/readiness check.
+SIGNATURE_FLAG = "--signature"
+
 #: Arguments that must never wait on the client download.
 #:
 #: `--version` / `--help` answer immediately and have nothing to do with the QQ client; `--no-serve`
@@ -212,6 +217,8 @@ def runtime_gate_needed(config: object, arguments: list[str]) -> bool:
         mode = "mock"
     if "--pipe" in arguments:
         mode = "pipe"
+    if SIGNATURE_FLAG in arguments:
+        mode = "signature"
     return mode in ("headless", "pipe")
 
 

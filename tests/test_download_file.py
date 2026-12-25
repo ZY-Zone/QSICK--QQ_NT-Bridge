@@ -231,3 +231,52 @@ def test_images_and_records_carry_it_as_well():
 def test_no_element_id_is_never_invented():
     segment = to_onebot(normalize({"type": "file", "data": {"file_id": "x"}}))
     assert "element_id" not in segment["data"]
+
+
+async def test_signature_synthetic_element_carries_a_cache_descriptor():
+    cached = cached_message(
+        [
+            {
+                "type": "image",
+                "data": {
+                    "file_id": "signature-image-uuid",
+                    "url": "https://example.invalid/signature.png",
+                    "element_id": "sig:0",
+                },
+            }
+        ],
+        chat_type="group",
+        chat_id=123456789,
+        message_id=9001,
+    )
+    ctx = Ctx(cached)
+    seen, _ = await run(ctx, message_id="9001", element_id="sig:0")
+    payload = seen[0][1]
+    assert payload["element"] == {
+        "type": "image",
+        "data": {
+            "file_id": "signature-image-uuid",
+            "url": "https://example.invalid/signature.png",
+            "element_id": "sig:0",
+        },
+    }
+
+
+async def test_native_numeric_element_ids_do_not_carry_a_descriptor():
+    cached = cached_message(
+        [
+            {
+                "type": "image",
+                "data": {
+                    "file_id": "native-image-uuid",
+                    "element_id": "123456789",
+                },
+            }
+        ],
+        chat_type="group",
+        chat_id=123456789,
+        message_id=9002,
+    )
+    ctx = Ctx(cached)
+    seen, _ = await run(ctx, message_id="9002", element_id="123456789")
+    assert "element" not in seen[0][1]

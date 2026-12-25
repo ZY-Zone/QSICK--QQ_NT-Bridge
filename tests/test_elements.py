@@ -29,6 +29,34 @@ def test_known_element_roundtrip():
         assert out["type"] == segment["type"]
 
 
+def test_image_send_keeps_sticker_summary_and_subtype():
+    """A MaiBot/Yunzai animated image must not turn into a plain picture.
+
+    The OneBot adapter sends ``sub_type: 1`` plus ``summary: "[动画表情]"``
+    inline.  Both fields have to survive QSICK's from-OneBot normalization so
+    the signature layer can build the NTV2 image element with the same
+    presentation.
+    """
+
+    element = E.from_onebot(
+        {
+            "type": "image",
+            "data": {
+                "file": "base64://iVBORw0KGgo=",
+                "sub_type": 1,
+                "summary": "[动画表情]",
+            },
+        }
+    )
+    assert element.type == "image"
+    assert element.data["file_id"] == "base64://iVBORw0KGgo="
+    assert element.data["sub_type"] == 1
+    assert element.data["summary"] == "[动画表情]"
+    out = E.to_onebot(element)
+    assert out["data"]["sub_type"] == 1
+    assert out["data"]["summary"] == "[动画表情]"
+
+
 def test_flash_file_keeps_identity_fields():
     element = E.normalize(
         {"type": "flash_file", "data": {"title": "打包", "file_set_id": "FS1", "scene_type": 2, "thumb": "u"}}

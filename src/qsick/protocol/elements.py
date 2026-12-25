@@ -692,6 +692,17 @@ def _media_in(data: dict[str, Any]) -> dict[str, Any]:
             out["sub_type"] = int(sub_type)
         except (TypeError, ValueError):
             raise ValueError(f"sub_type must be an integer, got {sub_type!r}") from None
+    # Animated emoji need the client-provided summary as well as the subtype:
+    # QQ treats sub_type=1 plus summary "[动画表情]" as a market/sticker image
+    # and renders it differently from a normal picture.
+    if data.get("summary") is not None:
+        out["summary"] = str(data["summary"])
+    # Video metadata is accepted from clients that already probed/captured
+    # the media.  Keeping it here lets the signature uploader honour a
+    # caller-supplied cover and dimensions instead of discarding them.
+    for key in ("duration", "width", "height", "thumb", "sha1"):
+        if data.get(key) is not None:
+            out[key] = data[key]
     return out
 
 

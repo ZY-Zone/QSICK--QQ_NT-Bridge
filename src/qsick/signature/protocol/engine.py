@@ -1,0 +1,1594 @@
+"""Async QR-login engine for QSICK's pure-protocol signature mode.
+
+``QrLoginEngine`` is the integration surface:
+
+* ``start()`` schedules login work and returns immediately;
+* ``stop()`` cancels the work and closes the QQ connection cleanly;
+* ``snapshot()`` / ``status`` is a synchronous, JSON-friendly view containing
+  ``running``, ``phase``, QR URL/token/image, account fields and error state;
+* ``on_state(snapshot)`` fires whenever that view changes;
+* ``on_event(event)`` receives lifecycle meta events and canonical QSICK
+  message envelopes (``{"qsick_cmd": "message.group"|"message.private"|
+  "message.sent", "payload": ...}``); non-message pushes also fire
+  ``signature_push``.
+
+After login, the engine keeps the QQ session alive with ``Heartbeat.Alive``
+and ``StatusService.SsoHeartBeat``.  A network drop keeps the verified login
+state in an offline phase while the saved session is retried until the network
+returns.  A ticket rejection first tries the persisted A1 through the PC
+NTLogin key-exchange/easy-login path; only a missing/dead A1, or a kick, ends
+the logged-in state.  An invalid session then clears the stored credentials and
+either falls back to QR (once) or reports an error.  The same online connection
+is used by ``MessageLayer`` for MsgPush decoding and ``MessageSvc.PbSendMsg``
+sends.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import dataclasses
+import inspect
+import logging
+import secrets
+import threading
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from . import sso
+from . import oidb
+from .capabilities import service_methods
+from .directory import Directory
+from .forward import MessageForwarder
+from .forward_send import FORWARD_OPS, ForwardSender
+from .history import MessageHistory
+from .media_download import SignatureMediaDownloader
+from .errors import (
+    A1RefreshError,
+    LoginRejected,
+    MessageSendError,
+    OnlineRejected,
+    ProtocolError,
+    SessionError,
+    SignerError,
+    SignerUnavailable,
+    TransportError,
+    WtLoginError,
+)
+from .session import SessionCredentials, SessionData, SessionStore
+from .messaging import MSG_PUSH_COMMAND, PUSH_PARAMS_COMMAND, MessageLayer
+from .qzone import QzoneCredentials
+from .signer import DEFAULT_QQ_VERSION, DEFAULT_QUA, DEFAULT_SIGN_SERVER, SignerClient
+from .signer import normalize_platform, normalize_protocol
+from .sso import AppProfile, SsoResponse
+from .transport import QqSsoClient, TransportClosed
+from .wtlogin import SERVER_PUBLIC_KEY, LoginCredentials, QrStateInfo
+
+logger = logging.getLogger(__name__)
+
+
+@dataclasses.dataclass(slots=True)
+class EngineConfig:
+    platform: str = "linux"
+    protocol: str = "lagrange_v2"
+    qskey: str = ""
+    server_url: str = DEFAULT_SIGN_SERVER
+    qq_version: str = ""
+    qua: str = ""
+    proxy: str = ""
+    auto_login: bool = True
+    sign_mode: str = "auto"  # auto | required | off
+    enable_signer: bool = True
+    host: str = "msfwifi.3g.qq.com"
+    port: int = 8080
+    connect_timeout: float = 10.0
+    request_timeout: float = 30.0
+    qr_poll_interval: float = 2.0
+    qr_timeout: float = 300.0
+    qr_ttl: float = 120.0
+    alive_interval: float = 10.0
+    heartbeat_interval: float = 270.0
+    #: Fast retries after a network-level loss, then one every offline interval.
+    reconnect_attempts: int = 3
+    reconnect_delay: float = 2.0
+    offline_retry_interval: float = 15.0
+    device_name: str = ""
+    guid: bytes | None = None
+    server_public_key: bytes | None = None
+
+    @classmethod
+    def from_source(cls, source: Any = None) -> "EngineConfig":
+        """Accept an EngineConfig, QSICK's SignatureConfig, or a mapping."""
+
+        if source is None:
+            return cls()
+        if isinstance(source, EngineConfig):
+            return source
+        if isinstance(source, Mapping):
+            raw = source
+            advanced = raw.get("advanced") or {}
+            if not isinstance(advanced, Mapping):
+                advanced = {}
+            platform = normalize_platform(raw.get("platform", "linux"))
+            protocol = normalize_protocol(raw.get("protocol", "lagrange_v2"))
+            qskey = str(
+                raw.get("qskey", raw.get("authorizekey", raw.get("key", ""))) or ""
+            ).strip()
+            server_url = str(
+                raw.get("server_url", raw.get("base_url", "")) or DEFAULT_SIGN_SERVER
+            ).strip()
+            qq_version = str(raw.get("qq_version") or advanced.get("qq_version") or "").strip()
+            qua = str(raw.get("qua") or advanced.get("qua") or "").strip()
+            proxy = str(raw.get("proxy") or advanced.get("proxy") or "").strip()
+            kwargs: dict[str, Any] = {
+                "platform": platform,
+                "protocol": protocol,
+                "qskey": qskey,
+                "server_url": server_url,
+                "qq_version": qq_version,
+                "qua": qua,
+                "proxy": proxy,
+                "auto_login": bool(raw.get("auto_login", True)),
+            }
+            optional_fields = (
+                "sign_mode",
+                "enable_signer",
+                "host",
+                "port",
+                "connect_timeout",
+                "request_timeout",
+                "qr_poll_interval",
+                "qr_timeout",
+                "qr_ttl",
+                "alive_interval",
+                "heartbeat_interval",
+                "reconnect_attempts",
+                "reconnect_delay",
+                "offline_retry_interval",
+                "device_name",
+            )
+            for name in optional_fields:
+                if name in raw:
+                    kwargs[name] = raw[name]
+            guid = raw.get("guid")
+            if isinstance(guid, str) and guid.strip():
+                try:
+                    kwargs["guid"] = bytes.fromhex(guid.strip())
+                except ValueError:
+                    kwargs["guid"] = None
+            elif isinstance(guid, (bytes, bytearray)):
+                kwargs["guid"] = bytes(guid)
+            server_key = raw.get("server_public_key")
+            if isinstance(server_key, str) and server_key.strip():
+                kwargs["server_public_key"] = bytes.fromhex(server_key.strip())
+            elif isinstance(server_key, (bytes, bytearray)):
+                kwargs["server_public_key"] = bytes(server_key)
+            return cls(**kwargs).normalized()
+
+        # SignatureConfig-like object (duck typed to avoid a hard dependency on
+        # the manager-owned configuration module).
+        platform = normalize_platform(getattr(source, "platform", "linux"))
+        protocol = normalize_protocol(getattr(source, "protocol", "lagrange_v2"))
+        qq_version = ""
+        qua = ""
+        proxy = ""
+        advanced = getattr(source, "advanced", None)
+        if advanced is not None:
+            getter = getattr(advanced, "effective_qq_version", None)
+            try:
+                qq_version = getter(platform) if callable(getter) else getattr(advanced, "qq_version", "")
+            except Exception:  # noqa: BLE001 - optional UI field
+                qq_version = getattr(advanced, "qq_version", "")
+            getter = getattr(advanced, "effective_qua", None)
+            try:
+                qua = getter(platform) if callable(getter) else getattr(advanced, "qua", "")
+            except Exception:  # noqa: BLE001
+                qua = getattr(advanced, "qua", "")
+            proxy = getattr(advanced, "proxy", "") or ""
+        qskey = str(
+            getattr(source, "authorizekey", getattr(source, "qskey", "")) or ""
+        ).strip()
+        server_url = ""
+        try:
+            server_url = source.sign_server_base()
+        except Exception:  # noqa: BLE001
+            server_url = getattr(source, "server_url", "") or ""
+        return cls(
+            platform=platform,
+            protocol=protocol,
+            qskey=qskey,
+            server_url=str(server_url or DEFAULT_SIGN_SERVER).rstrip("/"),
+            qq_version=str(qq_version or ""),
+            qua=str(qua or ""),
+            proxy=str(proxy or ""),
+            auto_login=bool(getattr(source, "auto_login", True)),
+        ).normalized()
+
+    def normalized(self) -> "EngineConfig":
+        platform = normalize_platform(self.platform)
+        if platform not in ("linux", "windows"):
+            raise ValueError(f"unsupported platform: {self.platform!r}")
+        protocol = normalize_protocol(self.protocol)
+        if protocol not in ("lagrange_v1", "lagrange_v2", "onebot"):
+            raise ValueError(f"unsupported signing protocol: {self.protocol!r}")
+        sign_mode = str(self.sign_mode or "auto").strip().lower()
+        if sign_mode not in ("auto", "required", "off"):
+            raise ValueError(f"unsupported sign mode: {self.sign_mode!r}")
+        qq_version = (self.qq_version or "").strip() or DEFAULT_QQ_VERSION[platform]
+        qua = (self.qua or "").strip() or DEFAULT_QUA[platform]
+        server_url = (self.server_url or DEFAULT_SIGN_SERVER).strip()
+        if not self.guid or len(self.guid) != 16:
+            self.guid = None
+        self.platform = platform
+        self.protocol = protocol
+        self.sign_mode = sign_mode
+        self.qq_version = qq_version
+        self.qua = qua
+        self.server_url = server_url
+        self.auto_login = bool(self.auto_login)
+        self.enable_signer = bool(self.enable_signer)
+        self.port = int(self.port)
+        self.qr_poll_interval = max(0.01, float(self.qr_poll_interval))
+        self.qr_timeout = max(1.0, float(self.qr_timeout))
+        self.qr_ttl = max(1.0, float(self.qr_ttl))
+        self.alive_interval = max(0.1, float(self.alive_interval))
+        self.heartbeat_interval = max(1.0, float(self.heartbeat_interval))
+        self.reconnect_attempts = max(0, int(self.reconnect_attempts))
+        self.reconnect_delay = max(0.0, float(self.reconnect_delay))
+        self.offline_retry_interval = max(0.0, float(self.offline_retry_interval))
+        return self
+
+
+class _QrEnded(Exception):
+    """Internal: a QR state change ended the login attempt."""
+
+
+class _Kicked(Exception):
+    def __init__(self, title: str, info: str) -> None:
+        super().__init__(f"{title}: {info}")
+        self.title = title
+        self.info = info
+
+
+class _InvalidSession(Exception):
+    pass
+
+
+class _ConnectionLost(Exception):
+    pass
+
+
+_QR_CLEARED = {
+    "qr_url": None,
+    "qr_data": None,
+    "qr_token": None,
+    "qr_string": None,
+    "qr_image_png_b64": None,
+    "qr_created_at": None,
+    "qr_expires_at": None,
+}
+
+
+class QrLoginEngine:
+    """Non-blocking QR login, session persistence and online keepalive."""
+
+    def __init__(
+        self,
+        config: Any = None,
+        session_path: str | Path | None = None,
+        on_state: Callable[[dict[str, Any]], Any] | None = None,
+        on_event: Callable[[dict[str, Any]], Any] | None = None,
+        *,
+        signer: SignerClient | None = None,
+    ) -> None:
+        if session_path is None:
+            raise ValueError("session_path is required")
+        self.config = EngineConfig.from_source(config).normalized()
+        self.profile = AppProfile.for_platform(
+            self.config.platform,
+            self.config.qq_version or None,
+            self.config.qua or None,
+        )
+        self.session_path = Path(session_path)
+        self.store = SessionStore(self.session_path)
+        self._on_state = on_state
+        self._on_event = on_event
+        self._provided_signer = signer
+        self._active_signer: SignerClient | None = None
+
+        guid = self.config.guid
+        if not guid or len(guid) != 16:
+            guid = secrets.token_bytes(16)
+        self._identity_guid = guid
+        self._identity_device_name = (
+            self.config.device_name.strip() or f"QSICK-{secrets.token_hex(3).upper()}"
+        )
+
+        self._lock = threading.RLock()
+        self._state: dict[str, Any] = {
+            "running": False,
+            "phase": "idle",
+            "stage": None,
+            "logged_in": False,
+            "online": False,
+            "uin": 0,
+            "uid": "",
+            "nickname": None,
+            "error": None,
+            "error_code": None,
+            "qr_url": None,
+            "qr_data": None,
+            "qr_token": None,
+            "qr_string": None,
+            "qr_image_png_b64": None,
+            "qr_created_at": None,
+            "qr_expires_at": None,
+            "qr_ttl": self.config.qr_ttl,
+            "auto_login": self.config.auto_login,
+            "platform": self.config.platform,
+            "protocol": self.config.protocol,
+            "qq_version": self.profile.qq_version,
+            "started_at": None,
+            "updated_at": int(time.time()),
+            "starts": 0,
+        }
+        self._task: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._run_owner: asyncio.Task[Any] | None = None
+        self._generation = 0
+        self._stop_requested = False
+        self._client: QqSsoClient | None = None
+        self._session_data: SessionData | None = None
+        self._callback_tasks: set[asyncio.Task[Any]] = set()
+        self._incoming: asyncio.Queue[SsoResponse] = asyncio.Queue()
+        self._closed_for_good = False
+        self._messages = MessageLayer(self.profile, self._emit_message_event)
+        self._directory = Directory(self.profile, uid_lookup=self._messages.uid_by_uin.get)
+        self._messages.uid_resolver = self._directory.resolve_uid
+        self._history = MessageHistory(self._messages, self._directory)
+        self._forward = MessageForwarder(self._messages)
+        self._forward_sender = ForwardSender(self._messages)
+        self._media_downloader = SignatureMediaDownloader(
+            self._messages, self._directory
+        )
+        self._qzone = QzoneCredentials()
+
+    # ------------------------------------------------------------------ state
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state)
+
+    @property
+    def status(self) -> dict[str, Any]:
+        return self.snapshot()
+
+    @property
+    def state(self) -> dict[str, Any]:
+        return self.snapshot()
+
+    @property
+    def running(self) -> bool:
+        return bool(self._state.get("running"))
+
+    @property
+    def logged_in(self) -> bool:
+        return bool(self._state.get("logged_in"))
+
+    @property
+    def phase(self) -> str:
+        return str(self._state.get("phase") or "idle")
+
+    @property
+    def uin(self) -> int:
+        return int(self._state.get("uin") or 0)
+
+    @property
+    def nickname(self) -> str | None:
+        return self._state.get("nickname")
+
+    @property
+    def qr_url(self) -> str | None:
+        return self._state.get("qr_url")
+
+    @property
+    def qr_data(self) -> str | None:
+        return self._state.get("qr_data")
+
+    @property
+    def qr_token(self) -> str | None:
+        return self._state.get("qr_token")
+
+    @property
+    def qr_png(self) -> bytes | None:
+        encoded = self._state.get("qr_image_png_b64")
+        if not encoded:
+            return None
+        try:
+            return base64.b64decode(encoded)
+        except (ValueError, TypeError):
+            return None
+
+    @property
+    def account(self) -> dict[str, Any]:
+        snapshot = self.snapshot()
+        return {
+            "uin": snapshot.get("uin") or 0,
+            "uid": snapshot.get("uid") or "",
+            "nickname": snapshot.get("nickname"),
+            "logged_in": bool(snapshot.get("logged_in")),
+        }
+
+    @property
+    def client(self) -> QqSsoClient | None:
+        """Current online client, for a later message/event layer."""
+
+        return self._client
+
+    @property
+    def messages(self) -> MessageLayer:
+        """Message layer cache/parser (sent+received IDs, UIN->UID map)."""
+
+        return self._messages
+
+    @property
+    def message_cache(self) -> dict[int, Any]:
+        """Snapshot of the message cache keyed by message_id."""
+
+        return dict(self._messages.records)
+
+    @property
+    def message_ids(self) -> list[int]:
+        """IDs of cached received and self-sent messages (oldest first)."""
+
+        return self._messages.ids
+
+    @property
+    def incoming(self) -> asyncio.Queue[SsoResponse]:
+        """Raw non-login, non-message server pushes for future consumers."""
+
+        return self._incoming
+
+    def _guard(self) -> bool:
+        """Only the task owning this run may mutate run state."""
+
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            return False
+        return current is not None and current is self._run_owner
+
+    def _set_state(self, **changes: Any) -> dict[str, Any]:
+        if not self._guard():
+            return self.snapshot()
+        # Keep the derived flag coherent everywhere.  Offline mode is the one
+        # deliberate case where logged_in stays true while online is false.
+        if "logged_in" in changes and "online" not in changes:
+            changes["online"] = bool(changes["logged_in"])
+        return self._update_state(changes)
+
+    def _update_state(self, changes: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            old_phase = self._state.get("phase")
+            changed = False
+            for key, value in changes.items():
+                if key not in self._state or self._state[key] != value:
+                    self._state[key] = value
+                    changed = True
+            if changed:
+                self._state["updated_at"] = int(time.time())
+            snapshot = dict(self._state)
+            phase_changed = snapshot.get("phase") != old_phase
+        if changed:
+            self._dispatch(self._on_state, snapshot)
+            if phase_changed:
+                self._dispatch(self._on_event, self._make_event(snapshot))
+        return snapshot
+
+    def _make_event(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        phase = str(snapshot.get("phase") or "idle")
+        uin = int(snapshot.get("uin") or 0)
+        base: dict[str, Any] = {
+            "time": int(time.time()),
+            "self_id": uin,
+            "post_type": "meta_event",
+        }
+        if phase == "online":
+            base.update(meta_event_type="lifecycle", sub_type="connect")
+        elif phase == "offline":
+            base.update(meta_event_type="lifecycle", sub_type="disconnect")
+        else:
+            base.update(meta_event_type="signature_login", sub_type=phase)
+        base["login"] = snapshot
+        return base
+
+    def _push_event(self, response: SsoResponse) -> dict[str, Any]:
+        return {
+            "post_type": "meta_event",
+            "meta_event_type": "signature_push",
+            "time": int(time.time()),
+            "self_id": int(self._state.get("uin") or 0),
+            "command": response.command,
+            "sequence": response.sequence,
+            "ret_code": response.ret_code,
+            "payload_b64": base64.b64encode(response.payload).decode("ascii"),
+        }
+
+    def _dispatch(self, callback: Callable[..., Any] | None, payload: dict[str, Any]) -> None:
+        if callback is None:
+            return
+        loop = self._loop
+        try:
+            current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if loop is not None and loop.is_running() and current_loop is not loop:
+            try:
+                loop.call_soon_threadsafe(self._invoke, callback, payload)
+                return
+            except RuntimeError:
+                pass
+        self._invoke(callback, payload)
+
+    def _invoke(self, callback: Callable[..., Any], payload: dict[str, Any]) -> None:
+        try:
+            result = callback(payload)
+        except Exception:  # noqa: BLE001 - user callback must not break login
+            logger.exception("signature login callback failed")
+            return
+        if inspect.isawaitable(result):
+            loop = self._loop
+            if loop is None or not loop.is_running():
+                return
+
+            async def runner() -> None:
+                try:
+                    await result
+                except Exception:  # noqa: BLE001
+                    logger.exception("async signature login callback failed")
+
+            task = loop.create_task(runner())
+            self._callback_tasks.add(task)
+            task.add_done_callback(self._callback_tasks.discard)
+
+    # ------------------------------------------------------------- lifecycle
+    def start(self) -> bool:
+        """Schedule login work without blocking; returns False if already active."""
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError as exc:
+            raise RuntimeError(
+                "QrLoginEngine.start() must be called from a running asyncio event loop"
+            ) from exc
+        with self._lock:
+            if (
+                self._task is not None
+                and not self._task.done()
+                and not self._stop_requested
+            ):
+                return False
+            old_task = self._task
+            self._generation += 1
+            generation = self._generation
+            self._loop = loop
+            self._stop_requested = False
+            now = int(time.time())
+            self._state.update(
+                {
+                    "running": True,
+                    "phase": "starting",
+                    "stage": "starting",
+                    "logged_in": False,
+                    "online": False,
+                    "uin": 0,
+                    "uid": "",
+                    "nickname": None,
+                    "error": None,
+                    "error_code": None,
+                    "started_at": now,
+                    "updated_at": now,
+                    "starts": int(self._state.get("starts") or 0) + 1,
+                    "qr_created_at": None,
+                    "qr_expires_at": None,
+                    "qr_ttl": self.config.qr_ttl,
+                }
+            )
+            self._state.update(_QR_CLEARED)
+            snapshot = dict(self._state)
+            task = loop.create_task(
+                self._run_wrapper(generation, old_task),
+                name=f"qsick-signature-login-{generation}",
+            )
+            self._task = task
+            self._run_owner = task
+        self._dispatch(self._on_state, snapshot)
+        self._dispatch(self._on_event, self._make_event(snapshot))
+        return True
+
+    def stop(self) -> None:
+        """Synchronously cancel login/keepalive and mark the engine offline."""
+
+        with self._lock:
+            task = self._task
+            loop = self._loop
+            if task is None or task.done():
+                self._stop_requested = True
+                return
+            self._stop_requested = True
+            self._generation += 1
+            self._run_owner = None
+            self._state.update(
+                {
+                    "running": False,
+                    "phase": "offline",
+                    "stage": "offline",
+                    "logged_in": False,
+                    "online": False,
+                    "error": None,
+                    "error_code": "stopped",
+                    "updated_at": int(time.time()),
+                }
+            )
+            self._state.update(_QR_CLEARED)
+            snapshot = dict(self._state)
+        self._dispatch(self._on_state, snapshot)
+        self._dispatch(self._on_event, self._make_event(snapshot))
+        if task is not None and not task.done():
+            if loop is not None and loop.is_running():
+                try:
+                    current_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    current_loop = None
+                if current_loop is loop:
+                    task.cancel()
+                else:
+                    loop.call_soon_threadsafe(task.cancel)
+            else:
+                task.cancel()
+
+    def cancel(self) -> None:
+        """Alias for :meth:`stop` (cancels the current login attempt)."""
+
+        self.stop()
+
+    async def wait_done(self, timeout: float | None = None) -> None:
+        task = self._task
+        if task is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout)
+        except asyncio.CancelledError:
+            # stop() cancels the run task; awaiting that cancelled task raises
+            # CancelledError.  That is a successful, requested completion.
+            if task.cancelled():
+                return
+            raise
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError("login engine did not stop in time") from exc
+
+    async def aclose(self, timeout: float | None = 10.0) -> None:
+        self.stop()
+        try:
+            await self.wait_done(timeout)
+        except TimeoutError:
+            logger.warning("signature login engine did not finish cleanup in time")
+
+    async def wait_for(
+        self,
+        predicate: Callable[[dict[str, Any]], bool],
+        *,
+        timeout: float | None = None,
+        interval: float = 0.02,
+    ) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout if timeout is not None else None
+        while True:
+            snapshot = self.snapshot()
+            if predicate(snapshot):
+                return snapshot
+            if deadline is not None and loop.time() >= deadline:
+                raise TimeoutError(
+                    f"timed out waiting for login state (phase={snapshot.get('phase')!r})"
+                )
+            await asyncio.sleep(interval)
+
+    async def wait_phase(self, *phases: str, timeout: float | None = None) -> dict[str, Any]:
+        wanted = set(phases)
+        return await self.wait_for(lambda snap: snap.get("phase") in wanted, timeout=timeout)
+
+    async def wait_online(self, timeout: float | None = None) -> dict[str, Any]:
+        return await self.wait_for(
+            lambda snap: bool(snap.get("logged_in")) and snap.get("phase") == "online",
+            timeout=timeout,
+        )
+
+    # --------------------------------------------------------------- messages
+    def _emit_message_event(self, event: dict[str, Any]) -> None:
+        self._dispatch(self._on_event, event)
+
+    async def send(self, op: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """QSICK send bridge for message sending and directory reads."""
+
+        if op == "service.methods":
+            return service_methods(params or {})
+        if op == "oidb.call":
+            return await self._oidb_call(params or {})
+        if op == "qzone.credentials":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            uin = int(self._state.get("uin") or 0)
+            if uin <= 0:
+                raise MessageSendError("signature account identity is not available")
+            return await self._qzone.fetch(client, uin)
+        if op in ("history.group", "history.private"):
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._history.send(client, op, params or {})
+        if op in ("forward.get", "forward.get.by_resid"):
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._forward.send(client, op, params or {})
+        if op == "online.clients":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            snapshot = self._messages.online_devices
+            if snapshot is None:
+                raise MessageSendError(
+                    "online-device snapshot has not been observed in this session"
+                )
+            labels = {
+                "computer": "电脑",
+                "pad": "Pad",
+                "phone": "手机",
+                "unknown": "未知设备",
+            }
+            return {
+                "clients": [
+                    {
+                        "app_id": device["app_id"],
+                        "device_name": device["device_name"],
+                        "device_kind": labels.get(device["device_kind"], "未知设备"),
+                    }
+                    for device in snapshot
+                ],
+            }
+        if op == "message.recall":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._messages.recall(client, params or {})
+        if op == "message.emoji_like":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            payload = dict(params or {})
+            self._fill_reaction_anchor(payload)
+            return await self._directory.send(client, op, payload)
+        if op == "media.download":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._media_downloader.download(client, params or {})
+        if op not in ("message.send", "upload_private_file") and op not in FORWARD_OPS:
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._directory.send(client, op, params or {})
+        client = self._client
+        if client is None or not client.connected or not self.logged_in:
+            raise MessageSendError("signature account is not online")
+        snapshot = self.snapshot()
+        self._messages.bind_identity(
+            int(snapshot.get("uin") or 0),
+            str(snapshot.get("uid") or client.uid or ""),
+            str(snapshot.get("nickname") or ""),
+        )
+        if op == "upload_private_file":
+            return await self._messages.upload_private_file(client, params or {})
+        if op in FORWARD_OPS:
+            return await self._forward_sender.send(client, op, params or {})
+        return await self._messages.send(client, params or {})
+
+    def _fill_reaction_anchor(self, params: dict[str, Any]) -> None:
+        """Use the signature message cache for group reaction anchors when given."""
+
+        try:
+            message_id = int(params.get("message_id") or 0)
+        except (TypeError, ValueError):
+            return
+        record = self._messages.get(message_id)
+        if record is None:
+            return
+        if record.chat_type == "group":
+            params["group_id"] = int(record.chat_id)
+            params.pop("user_id", None)
+            if params.get("message_seq") in (None, "", 0, "0"):
+                sequence = int(record.seq or record.server_sequence or 0)
+                if sequence:
+                    params["message_seq"] = str(sequence)
+        else:
+            params["user_id"] = int(record.chat_id)
+            params.pop("group_id", None)
+
+    async def _oidb_call(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            command = int(params.get("command") or 0)
+            service = int(params.get("sub_command") or 0)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("oidb.call command and sub_command must be integers") from exc
+        if command <= 0 or service < 0:
+            raise MessageSendError("oidb.call requires a positive command")
+        style = str(params.get("style") or "plain").strip().lower()
+        if style not in ("plain", "trpc", "lower"):
+            raise MessageSendError("oidb.call style must be plain, trpc or lower")
+        reserved_value = params.get("reserved")
+        try:
+            reserved = 1 if reserved_value is None else int(reserved_value)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("oidb.call reserved must be 0 or 1") from exc
+        if reserved not in (0, 1):
+            raise MessageSendError("oidb.call reserved must be 0 or 1")
+        try:
+            body = bytes.fromhex(str(params.get("body_hex") or ""))
+        except ValueError as exc:
+            raise MessageSendError("oidb.call body_hex must be hexadecimal") from exc
+        timeout: float | None = None
+        try:
+            timeout_ms = int(params.get("timeout_ms") or 0)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("oidb.call timeout_ms must be an integer") from exc
+        if timeout_ms > 0:
+            timeout = timeout_ms / 1000.0
+        client = self._client
+        if client is None or not client.connected or not self.logged_in:
+            raise MessageSendError("signature account is not online")
+        return await oidb.send_raw(
+            client,
+            command,
+            service,
+            body,
+            reserved=reserved,
+            style=style,
+            timeout=timeout,
+        )
+
+    # ------------------------------------------------------------- task runner
+    async def _run_wrapper(
+        self, generation: int, old_task: asyncio.Task[Any] | None
+    ) -> None:
+        if old_task is not None and not old_task.done():
+            try:
+                await old_task
+            except BaseException:  # noqa: BLE001 - old run is already cancelled
+                pass
+        if generation != self._generation or self._stop_requested:
+            return
+        current = asyncio.current_task()
+        with self._lock:
+            if generation != self._generation:
+                return
+            self._run_owner = current
+        await self._run(generation)
+
+    async def _run(self, generation: int) -> None:
+        client: QqSsoClient | None = None
+        signer: SignerClient | None = None
+        owned_signer: SignerClient | None = None
+        try:
+            if self._provided_signer is not None:
+                signer = self._provided_signer
+            elif self.config.enable_signer and self.config.sign_mode != "off":
+                if not self.config.qskey:
+                    if self.config.sign_mode == "required":
+                        raise SignerError("signing is required but no qskey is configured")
+                    signer = None
+                else:
+                    signer = SignerClient(
+                        qskey=self.config.qskey,
+                        server_url=self.config.server_url,
+                        protocol=self.config.protocol,
+                        platform=self.config.platform,
+                        qq_version=self.profile.qq_version,
+                        qua=self.profile.qua,
+                        proxy=self.config.proxy or None,
+                    )
+                    owned_signer = signer
+            else:
+                signer = None
+            self._active_signer = signer
+            if self.config.sign_mode == "required" and signer is None:
+                raise SignerError("signing is required but no signer is available")
+
+            mode = "auto" if self.config.auto_login else "qr"
+            qr_attempts = 0
+            while True:
+                client = None
+                try:
+                    if mode == "auto":
+                        session = await self._load_usable_session()
+                        if session is None:
+                            mode = "qr"
+                            continue
+                        self._session_data = session
+                        self._identity_guid = session.guid
+                        self._identity_device_name = session.device_name
+                        self._set_state(
+                            phase="auto_login",
+                            stage="auto_login",
+                            uin=session.uin,
+                            uid=session.uid,
+                            nickname=session.nickname,
+                            logged_in=False,
+                            error=None,
+                            error_code=None,
+                        )
+                        client = await self._open_client(session)
+                        self._client = client
+                        try:
+                            await self._register_with_refresh(client, session)
+                        except LoginRejected as exc:
+                            logger.info("stored QQ session was rejected: %s", exc)
+                            await self._discard_session()
+                            await self._close_client(client)
+                            client = None
+                            self._client = None
+                            mode = "qr"
+                            continue
+                        await self._mark_online(client, session.nickname)
+                    else:
+                        qr_attempts += 1
+                        client = await self._open_client(None)
+                        self._client = client
+                        try:
+                            credentials = await self._qr_login(client)
+                        except _QrEnded:
+                            return
+                        await self._mark_online(client, credentials.nickname)
+
+                    outcome = await self._online_loop(client)
+                    if outcome == "relogin":
+                        await self._discard_session()
+                        if qr_attempts == 0:
+                            mode = "qr"
+                            continue
+                        self._fail(
+                            "session_invalid",
+                            "QQ rejected the session after QR login; refusing to loop",
+                        )
+                        return
+                    if outcome == "kicked":
+                        return
+                    return
+                finally:
+                    await self._close_client(client)
+                    current_client = self._client
+                    if current_client is not None and current_client is not client:
+                        await self._close_client(current_client)
+                        self._client = None
+                    if self._client is client:
+                        self._client = None
+        except asyncio.CancelledError:
+            if self._guard() and not self._stop_requested:
+                self._update_state(
+                    {
+                        "phase": "offline",
+                        "stage": "offline",
+                        "running": False,
+                        "logged_in": False,
+                        "online": False,
+                        "error_code": "cancelled",
+                        "error": "login engine task was cancelled",
+                    }
+                )
+            raise
+        except LoginRejected as exc:
+            await self._discard_session()
+            self._fail("online_rejected", str(exc))
+        except A1RefreshError as exc:
+            self._fail("a1_refresh_failed", str(exc))
+        except WtLoginError as exc:
+            await self._discard_session()
+            self._fail("login_failed", str(exc))
+        except SignerError as exc:
+            self._fail("signer_error", str(exc))
+        except TransportError as exc:
+            self._fail("transport_error", str(exc))
+        except ProtocolError as exc:
+            self._fail("protocol_error", str(exc))
+        except SessionError as exc:
+            self._fail("session_error", str(exc))
+        except Exception as exc:  # noqa: BLE001 - never leave a silent crashed task
+            logger.exception("signature login engine failed")
+            self._fail("internal_error", f"{type(exc).__name__}: {exc}")
+        finally:
+            if self._client is not None:
+                await self._close_client(self._client)
+                self._client = None
+            if self._active_signer is signer:
+                self._active_signer = None
+            if owned_signer is not None:
+                try:
+                    await owned_signer.aclose()
+                except Exception:  # noqa: BLE001
+                    logger.exception("closing signing client failed")
+            if self._guard():
+                self._update_state({"running": False})
+            with self._lock:
+                if generation == self._generation:
+                    self._run_owner = None
+                    self._task = None
+
+    # --------------------------------------------------------------- helpers
+    async def _open_client(self, session: SessionData | None) -> QqSsoClient:
+        if session is not None:
+            guid = session.guid if len(session.guid) == 16 else self._identity_guid
+            device_name = session.device_name or self._identity_device_name
+            uid = session.uid
+            uin = session.uin
+            a2 = session.credentials.a2
+            d2 = session.credentials.d2
+            d2_key = session.credentials.d2_key
+        else:
+            guid = self._identity_guid
+            device_name = self._identity_device_name
+            uid = ""
+            uin = 0
+            a2 = b""
+            d2 = b""
+            d2_key = b""
+        client = QqSsoClient(
+            self.profile,
+            signer=self._active_signer,
+            sign_mode=self.config.sign_mode,
+            host=self.config.host,
+            port=self.config.port,
+            guid=guid,
+            device_name=device_name,
+            uid=uid,
+            uin=uin,
+            a2=a2,
+            d2=d2,
+            d2_key=d2_key,
+            connect_timeout=self.config.connect_timeout,
+            request_timeout=self.config.request_timeout,
+            server_public_key=self.config.server_public_key or SERVER_PUBLIC_KEY,
+        )
+        await client.connect()
+        return client
+
+    async def _close_client(self, client: QqSsoClient | None) -> None:
+        if client is None:
+            return
+        try:
+            await client.close("engine closed")
+        except Exception:  # noqa: BLE001
+            logger.debug("closing QQ connection failed", exc_info=True)
+
+    async def _load_usable_session(self) -> SessionData | None:
+        try:
+            session = await asyncio.to_thread(self.store.load)
+        except SessionError as exc:
+            logger.warning("clearing unreadable signature session: %s", exc)
+            await self._discard_session()
+            return None
+        if session is None:
+            return None
+        if session.platform.lower() != self.profile.platform:
+            logger.warning(
+                "clearing signature session for platform %s (configured %s)",
+                session.platform,
+                self.profile.platform,
+            )
+            await self._discard_session()
+            return None
+        if not (session.credentials.has_online or session.credentials.has_a1):
+            logger.warning("clearing signature session without A2/D2/D2-key or A1")
+            await self._discard_session()
+            return None
+        if len(session.guid) != 16:
+            logger.warning("clearing signature session with invalid guid")
+            await self._discard_session()
+            return None
+        if not session.device_name:
+            session.device_name = self._identity_device_name
+        return session
+
+    async def _discard_session(self) -> None:
+        self._session_data = None
+        if self._client is not None:
+            self._client.clear_credentials()
+        try:
+            await asyncio.to_thread(self.store.clear)
+        except SessionError as exc:
+            logger.warning("could not remove signature session: %s", exc)
+
+    #: Register/InfoSync rejections that specifically mean the online tickets
+    #: are dead.  Only these justify spending the long-lived A1 on a refresh.
+    _TICKET_REFRESH_CODES = frozenset({
+        140022014,  # expired ticket
+        140022015,  # kicked ticket
+        140022016,  # illegal ticket
+    })
+
+    def _can_refresh_with_a1(
+        self, error: LoginRejected, session: SessionData
+    ) -> bool:
+        return (
+            session.credentials.has_a1
+            and error.code in self._TICKET_REFRESH_CODES
+        )
+
+    async def _refresh_with_a1(
+        self, client: QqSsoClient, session: SessionData
+    ) -> None:
+        """Replace the online tickets in *session* from its A1.
+
+        The new session is persisted before the caller retries registration so
+        a crash cannot leave the engine holding a refreshed ticket that was
+        never written to disk.
+        """
+
+        if not session.credentials.has_a1:
+            raise LoginRejected("A1 is not available for ticket refresh")
+        result = await client.refresh_a1(session.credentials.a1)
+        credentials = session.credentials
+        if result.a1:
+            credentials.a1 = result.a1
+        credentials.a2 = result.a2
+        credentials.d2 = result.d2
+        credentials.d2_key = result.d2_key
+        if result.no_pic_sig:
+            credentials.no_pic_sig = result.no_pic_sig
+        self._session_data = session
+        await asyncio.to_thread(self.store.save, session)
+        logger.info("signature online tickets refreshed from A1")
+
+    async def _register_with_refresh(
+        self, client: QqSsoClient, session: SessionData
+    ) -> None:
+        """Register online, using A1 exactly once when tickets need repair."""
+
+        refreshed = False
+        if not session.credentials.has_online:
+            await self._refresh_with_a1(client, session)
+            refreshed = True
+        try:
+            await self._register_online(client)
+        except LoginRejected as exc:
+            signer_error = getattr(client, "last_signer_error", None)
+            if signer_error is not None:
+                raise signer_error from exc
+            if refreshed or not self._can_refresh_with_a1(exc, session):
+                raise
+            logger.info("stored online ticket rejected; refreshing from A1: %s", exc)
+            await self._refresh_with_a1(client, session)
+            try:
+                await self._register_online(client)
+            except LoginRejected as second:
+                signer_error = getattr(client, "last_signer_error", None)
+                if signer_error is not None:
+                    raise signer_error from second
+                raise
+
+    async def _register_online(self, client: QqSsoClient) -> None:
+        info_error = ""
+        try:
+            info = await client.info_sync()
+        except TransportError:
+            raise
+        if info.ret_code == 0:
+            message = sso.parse_info_sync_message(info.payload)
+            if message == "register success":
+                return
+            info_error = message or "empty InfoSync response"
+        else:
+            info_error = info.extra or f"retCode {info.ret_code}"
+
+        register = await client.register_online()
+        if register.ret_code != 0:
+            raise OnlineRejected(
+                f"online registration rejected ({register.extra or register.ret_code}); "
+                f"InfoSync: {info_error}",
+                code=register.ret_code,
+            )
+        message = sso.parse_register_message(register.payload)
+        if message == "register success":
+            return
+        raise OnlineRejected(
+            f"online registration failed: {message or 'empty Register response'}; "
+            f"InfoSync: {info_error}",
+            code=register.ret_code,
+        )
+
+    async def _mark_online(self, client: QqSsoClient, nickname: str | None) -> None:
+        session = self._session_data
+        if session is not None:
+            if nickname:
+                session.nickname = nickname
+            await asyncio.to_thread(self.store.save, session)
+            uin, uid = session.uin, session.uid
+            nickname = session.nickname
+        else:
+            uin, uid = client.uin, client.uid
+        self._set_state(
+            phase="online",
+            stage="online",
+            running=True,
+            logged_in=True,
+            online=True,
+            error=None,
+            error_code=None,
+            uin=uin,
+            uid=uid,
+            nickname=nickname,
+            **_QR_CLEARED,
+        )
+        self._messages.bind_identity(int(uin or 0), str(uid or ""), str(nickname or ""))
+        self._directory.clear()
+        self._qzone.clear()
+
+    # ------------------------------------------------------------------ QR
+    async def _qr_login(self, client: QqSsoClient) -> LoginCredentials:
+        info = await client.fetch_qr()
+        now = time.time()
+        expires_at = now + self.config.qr_ttl
+        token_hex = info.token.hex()
+        self._set_state(
+            phase="qr_ready",
+            stage="waiting_scan",
+            logged_in=False,
+            error=None,
+            error_code=None,
+            uin=0,
+            uid="",
+            nickname=None,
+            qr_url=info.url,
+            qr_data=info.url,
+            qr_token=token_hex,
+            qr_string=info.qr_string,
+            qr_image_png_b64=(
+                base64.b64encode(info.image_png).decode("ascii") if info.image_png else None
+            ),
+            qr_created_at=int(now),
+            qr_expires_at=int(expires_at),
+            qr_ttl=self.config.qr_ttl,
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.config.qr_timeout
+        confirmed: QrStateInfo | None = None
+        while confirmed is None:
+            if loop.time() >= deadline:
+                self._end_qr("expired", "qr_timeout", "QR login timed out")
+                raise _QrEnded()
+            wait = min(self.config.qr_poll_interval, max(0.0, deadline - loop.time()))
+            await asyncio.sleep(max(0.0, wait))
+            state = await client.query_qr(info.token)
+            if state.state in ("waiting_scan", "unknown"):
+                continue
+            if state.state == "waiting_confirm":
+                if self._state.get("phase") != "scanned":
+                    self._set_state(
+                        phase="scanned",
+                        stage="waiting_confirm",
+                        error=None,
+                        error_code=None,
+                    )
+                continue
+            if state.state == "confirmed":
+                confirmed = state
+                break
+            if state.state == "expired":
+                self._end_qr("expired", "qr_expired", "QR code expired")
+                raise _QrEnded()
+            if state.state == "cancelled":
+                self._end_qr("cancelled", "qr_cancelled", "QR login was cancelled on the phone")
+                raise _QrEnded()
+            if state.state == "invalid":
+                self._end_qr("error", "qr_invalid", "QQ rejected the QR code")
+                raise _QrEnded()
+            # Unknown numeric states are treated as transient.
+
+        if not (confirmed.uin and confirmed.temp_password and confirmed.tgtgt_key):
+            raise WtLoginError("QR confirmation did not include login material", stage="qr_confirm")
+        uin = confirmed.uin
+        self._set_state(
+            phase="confirmed",
+            stage="authenticating",
+            uin=uin,
+            uid="",
+            nickname=None,
+            logged_in=False,
+            error=None,
+            error_code=None,
+            **_QR_CLEARED,
+        )
+        try:
+            credentials = await client.login_tgtgt(
+                uin=uin,
+                temp_password=confirmed.temp_password,
+                tgtgt_key=confirmed.tgtgt_key,
+                no_pic_sig=confirmed.no_pic_sig,
+            )
+        except LoginRejected:
+            raise
+        session = SessionData(
+            platform=self.profile.platform,
+            qq_version=self.profile.qq_version,
+            qua=self.profile.qua,
+            uin=credentials.uin or uin,
+            uid=credentials.uid,
+            nickname=credentials.nickname,
+            guid=client.guid,
+            device_name=client.device_name,
+            credentials=SessionCredentials(
+                a2=credentials.a2,
+                d2=credentials.d2,
+                d2_key=credentials.d2_key,
+                a1=credentials.a1 or confirmed.temp_password,
+                tgtgt_key=credentials.tgtgt_key,
+                no_pic_sig=credentials.no_pic_sig or confirmed.no_pic_sig,
+            ),
+        )
+        await asyncio.to_thread(self.store.save, session)
+        self._session_data = session
+        self._identity_guid = session.guid
+        self._identity_device_name = session.device_name
+        self._set_state(
+            uin=session.uin,
+            uid=session.uid,
+            nickname=session.nickname,
+            stage="registering",
+            logged_in=False,
+        )
+        await self._register_online(client)
+        return credentials
+
+    def _end_qr(self, phase: str, code: str, message: str) -> None:
+        self._set_state(
+            phase=phase,
+            stage=phase,
+            running=False,
+            logged_in=False,
+            error=message,
+            error_code=code,
+            **_QR_CLEARED,
+        )
+
+    def _fail(self, code: str, message: str) -> None:
+        self._set_state(
+            phase="error",
+            stage="error",
+            running=False,
+            logged_in=False,
+            error=message,
+            error_code=code,
+            **_QR_CLEARED,
+        )
+
+    # -------------------------------------------------------------- online
+    async def _online_loop(self, client: QqSsoClient) -> str:
+        current = client
+        while True:
+            keepalive = asyncio.create_task(self._keepalive(current))
+            monitor = asyncio.create_task(self._monitor(current))
+            tasks = [keepalive, monitor]
+            try:
+                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                outcome: BaseException | None = None
+                priority = {"kicked": 0, "invalid": 1, "lost": 2}
+                choice = 99
+                for task in done:
+                    if task.cancelled():
+                        continue
+                    exc = task.exception()
+                    if exc is None:
+                        candidate: BaseException = _ConnectionLost("online background task ended")
+                        key = "lost"
+                    elif isinstance(exc, _Kicked):
+                        candidate = exc
+                        key = "kicked"
+                    elif isinstance(exc, _InvalidSession):
+                        candidate = exc
+                        key = "invalid"
+                    elif isinstance(exc, (_ConnectionLost, TransportError)):
+                        candidate = (
+                            exc
+                            if isinstance(exc, _ConnectionLost)
+                            else _ConnectionLost(str(exc))
+                        )
+                        key = "lost"
+                    else:
+                        raise exc
+                    if priority[key] < choice:
+                        choice = priority[key]
+                        outcome = candidate
+                if outcome is None:
+                    outcome = _ConnectionLost("online loop ended unexpectedly")
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+            if isinstance(outcome, _Kicked):
+                reason = ": ".join(part for part in (outcome.title, outcome.info) if part) or "kicked"
+                self._set_state(
+                    phase="offline",
+                    stage="kicked",
+                    running=False,
+                    logged_in=False,
+                    online=False,
+                    error=reason,
+                    error_code="kicked",
+                    **_QR_CLEARED,
+                )
+                await self._discard_session()
+                return "kicked"
+            if isinstance(outcome, _InvalidSession):
+                session = self._session_data
+                if session is not None and session.credentials.has_a1:
+                    try:
+                        await self._register_with_refresh(current, session)
+                    except LoginRejected as exc:
+                        logger.info(
+                            "heartbeat rejected and A1 refresh could not restore the session: %s",
+                            exc,
+                        )
+                    except A1RefreshError as exc:
+                        self._fail("a1_refresh_failed", str(exc))
+                        return "error"
+                    except SignerError as exc:
+                        self._fail("signer_error", str(exc))
+                        return "error"
+                    else:
+                        logger.info("heartbeat session restored from A1")
+                        continue
+                self._set_state(
+                    phase="offline",
+                    stage="offline",
+                    running=False,
+                    logged_in=False,
+                    online=False,
+                    error=str(outcome),
+                    error_code="session_invalid",
+                    **_QR_CLEARED,
+                )
+                await self._discard_session()
+                return "relogin"
+
+            # Network-level loss: keep the verified login state and retry until
+            # the network returns.  The instance is "logged in, offline"; only a
+            # rejected session or a kick can leave this state.
+            reason = str(outcome) or "connection lost"
+            self._set_state(
+                phase="offline",
+                stage="reconnecting",
+                running=True,
+                logged_in=True,
+                online=False,
+                error=None,
+                error_code="connection_lost",
+                **_QR_CLEARED,
+            )
+            logger.warning(
+                "signature connection lost; staying logged in offline: %s", reason
+            )
+            # The old socket is unusable, and leaving it on the engine would
+            # make online-only calls look as if they still had a client.
+            self._client = None
+            await self._close_client(current)
+            attempt = 0
+            while True:
+                attempt += 1
+                if attempt <= self.config.reconnect_attempts:
+                    delay = self.config.reconnect_delay * attempt
+                else:
+                    delay = self.config.offline_retry_interval
+                await asyncio.sleep(delay)
+                new_client: QqSsoClient | None = None
+                try:
+                    new_client = await self._open_client(self._session_data)
+                    session = self._session_data
+                    if session is None:
+                        raise LoginRejected("signature session disappeared while reconnecting")
+                    await self._register_with_refresh(new_client, session)
+                except (TransportError, SignerUnavailable) as exc:
+                    logger.warning(
+                        "signature reconnect attempt %s failed while offline: %s",
+                        attempt,
+                        exc,
+                    )
+                    await self._close_client(new_client)
+                    new_client = None
+                    continue
+                except LoginRejected:
+                    await self._close_client(new_client)
+                    new_client = None
+                    self._set_state(
+                        phase="offline",
+                        stage="offline",
+                        running=False,
+                        logged_in=False,
+                        online=False,
+                        error="stored session was rejected while reconnecting",
+                        error_code="session_invalid",
+                    )
+                    await self._discard_session()
+                    return "relogin"
+                except asyncio.CancelledError:
+                    await self._close_client(new_client)
+                    raise
+                except Exception:
+                    await self._close_client(new_client)
+                    raise
+                current = new_client
+                self._client = current
+                new_client = None
+                await self._mark_online(
+                    current, self._session_data.nickname if self._session_data else None
+                )
+                logger.info(
+                    "signature connection restored after %s reconnect attempt(s)", attempt
+                )
+                break
+
+    async def _keepalive(self, client: QqSsoClient) -> None:
+        loop = asyncio.get_running_loop()
+        alive_interval = self.config.alive_interval
+        status_interval = self.config.heartbeat_interval
+        next_alive = loop.time() + alive_interval
+        next_status = loop.time() + status_interval
+        while True:
+            wait = min(next_alive, next_status) - loop.time()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            now = loop.time()
+            if now >= next_alive:
+                response = await client.heartbeat_alive()
+                if response.ret_code != 0:
+                    raise _InvalidSession(
+                        f"Heartbeat.Alive rejected: {response.extra or response.ret_code}"
+                    )
+                next_alive = loop.time() + alive_interval
+            if loop.time() >= next_status:
+                response = await client.heartbeat_status()
+                if response.ret_code != 0:
+                    raise _InvalidSession(
+                        f"SsoHeartBeat rejected: {response.extra or response.ret_code}"
+                    )
+                interval = sso.parse_heartbeat_interval(response.payload)
+                if interval and interval > 0:
+                    status_interval = max(15.0, float(interval))
+                next_status = loop.time() + status_interval
+
+    async def _monitor(self, client: QqSsoClient) -> None:
+        while True:
+            event = await client.events.get()
+            if isinstance(event, TransportClosed):
+                raise _ConnectionLost(event.error or event.reason)
+            if not isinstance(event, SsoResponse):
+                continue
+            if event.command == "trpc.qq_new_tech.status_svc.StatusService.KickNT":
+                details = sso.parse_kick(event.payload)
+                raise _Kicked(str(details.get("title") or ""), str(details.get("info") or ""))
+            if event.command == PUSH_PARAMS_COMMAND:
+                if self._messages.handle_push_params(event.payload):
+                    continue
+            if event.command == MSG_PUSH_COMMAND:
+                if self._messages.handle_push(event):
+                    continue
+            self._incoming.put_nowait(event)
+            self._dispatch(self._on_event, self._push_event(event))
+
+
+__all__ = ["EngineConfig", "QrLoginEngine"]

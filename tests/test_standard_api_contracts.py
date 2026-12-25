@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from qsick.onebot.actions.base import ActionError, member_json
+from qsick.onebot.actions.friend.delete_friend import _handle as delete_friend_handle
 from qsick.onebot.actions.message.get_forward_msg import _handle as forward_handle
 from qsick.onebot.actions.system.get_image import _handle as image_handle
 from qsick.onebot.actions.system.get_record import _handle as record_handle
@@ -117,3 +118,35 @@ async def test_get_image_without_element_falls_back_to_url_and_says_so():
         await image_handle(SimpleNamespace(call=None), file_id="abc",
                            chat_type="group", chat_id=1)
     assert "media resolver" in str(caught.value)
+
+
+async def test_delete_friend_routes_block_through_oidb_and_falls_back():
+    calls: list[tuple[str, dict]] = []
+
+    async def fallback_call(op, params, *, timeout=None):
+        calls.append((op, dict(params)))
+        if op == "friend.delete":
+            return SendResult.failure("native delete unavailable")
+        return SendResult(ok=True, data={})
+
+    await delete_friend_handle(
+        SimpleNamespace(account="10000", call=fallback_call),
+        user_id=20002,
+    )
+    assert [op for op, _ in calls] == ["friend.delete", "friend.delete.oidb"]
+    assert calls[1][1]["block"] is False
+    assert calls[1][1]["account"] == "10000"
+
+    calls.clear()
+
+    async def block_call(op, params, *, timeout=None):
+        calls.append((op, dict(params)))
+        return SendResult(ok=True, data={})
+
+    await delete_friend_handle(
+        SimpleNamespace(account="10000", call=block_call),
+        user_id=20002,
+        block=True,
+    )
+    assert [op for op, _ in calls] == ["friend.delete.oidb"]
+    assert calls[0][1]["block"] is True

@@ -30,6 +30,7 @@ protobuf 解码是纯计算，放在 Python 里可以直接用合成帧测试；
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -77,9 +78,11 @@ SUB_FRIEND_REQUEST = 35
 SUB_PROFILE_LIKE = 39
 
 #: `Event0x2DC` 的 `subType`。
+SUB_GROUP_MUTE = 12
 SUB_GROUP_REACTION = 16
 SUB_GROUP_RECALL = 17
 SUB_GROUP_NUDGE = 20
+SUB_GROUP_ESSENCE = 21
 
 #: 732 内层 NotifyMessageBody.sub_type。与外层 contentHead.subType 不是一回事：外层只是
 #: 群提示这个分类，真正的类型在内层。
@@ -88,6 +91,12 @@ NOTIFY_SUB_GROUP_REACTION = 35
 
 #: GeneralGrayTip.busiType。12 = 戳一戳。
 BUSI_POKE_GRAYTIP = 12
+
+#: `Event0x210` subTypes beyond the request/profile-like ones.
+SUB_FRIEND_RECALL_SELF = 139
+SUB_FRIEND_POKE = 290
+SUB_FRIEND_ADD = 179
+SUB_FRIEND_ADD_ALT = 226
 
 
 class DecodeError(ValueError):
@@ -297,6 +306,9 @@ class NotifyMessageBody:
     reaction: "GroupReaction | None" = None
     nudge_params: dict[str, str] = field(default_factory=dict)
     nudge_busi_type: int = 0
+    event_param: bytes = b""
+    recall: "GroupRecall | None" = None
+    essence: "GroupEssence | None" = None
 
 
 def unwrap_0x2dc(data: bytes) -> bytes:
@@ -318,6 +330,7 @@ def decode_notify_message_body(data: bytes) -> NotifyMessageBody:
         operator_uid=_text(fields, 21),
         msg_sequence=_int(fields, 37),
         tips_seq_id=_int(fields, 50),
+        event_param=_bytes(fields, 5),
     )
     reaction_bytes = _bytes(fields, 44)
     if reaction_bytes:
@@ -334,16 +347,64 @@ def decode_notify_message_body(data: bytes) -> NotifyMessageBody:
             if name:
                 params[name] = _text(pair, 2)
         body.nudge_params = params
+    recall_bytes = _bytes(fields, 11)
+    if recall_bytes:
+        body.recall = decode_group_recall(recall_bytes)
+        body.recall.group_uin = body.group_uin
+    essence_bytes = _bytes(fields, 33)
+    if essence_bytes:
+        body.essence = decode_group_essence(essence_bytes)
     return body
 
 
 @dataclass(slots=True)
 class GroupRecall:
-    """`GroupRecall`：`Event0x2DC` subType 17 的内层。"""
+    """`NotifyMessageBody.recall` (field 11)."""
 
     group_uin: int = 0
     sequence: int = 0
     operator_uid: str = ""
+    author_uid: str = ""
+    time: int = 0
+
+
+@dataclass(slots=True)
+class GroupMute:
+    """Direct body of Event0x2DC subType 12."""
+
+    group_uin: int = 0
+    sub_type: int = 0
+    field3: int = 0
+    operator_uid: str = ""
+    timestamp: int = 0
+    target_uid: str = ""
+    duration: int = 0
+
+
+@dataclass(slots=True)
+class GroupEssence:
+    group_uin: int = 0
+    sequence: int = 0
+    random: int = 0
+    set_flag: int = 0
+    member_uin: int = 0
+    operator_uin: int = 0
+    timestamp: int = 0
+    set_flag2: int = 0
+
+
+@dataclass(slots=True)
+class FriendRecall:
+    from_uid: str = ""
+    to_uid: str = ""
+    sequence: int = 0
+    time: int = 0
+
+
+@dataclass(slots=True)
+class NewFriend:
+    uid: str = ""
+    time: int = 0
 
 
 @dataclass(slots=True)
@@ -358,6 +419,10 @@ class Frame:
     inner: Any = None
     kind: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    from_uin: int = 0
+    from_uid: str = ""
+    to_uin: int = 0
+    to_uid: str = ""
 
 
 # ------------------------------------------------------------------ 解码入口
@@ -517,14 +582,105 @@ def decode_group_reaction(data: bytes) -> GroupReaction:
 
 
 def decode_group_recall(data: bytes) -> GroupRecall:
-    """`GroupRecall`：`{3: {1: seq, ...}, 4: {1: uin}, ...}`（字段名与 `GroupRecallMsg` 对齐）。
+    """Decode ``NotifyMessageBody.recall`` (field 11)."""
 
-    这里只需要序列号与群号，其余字段留着不解——它们是撤回侧才用得到的。
-    """
     fields = decode_fields(data)
-    group_uin = _int(fields, 2)
-    seq_fields = decode_fields(_bytes(fields, 3))
-    return GroupRecall(group_uin=group_uin, sequence=_int(seq_fields, 1))
+    operator_uid = _text(fields, 1)
+    sequence = 0
+    author_uid = ""
+    time = 0
+    messages = fields.get(3, []) or []
+    if messages and isinstance(messages[0], bytes):
+        first = decode_fields(messages[0])
+        sequence = _int(first, 1)
+        time = _int(first, 2)
+        author_uid = _text(first, 6)
+    return GroupRecall(
+        operator_uid=operator_uid,
+        sequence=sequence,
+        author_uid=author_uid,
+        time=time,
+    )
+
+
+def decode_group_mute(data: bytes) -> GroupMute:
+    fields = decode_fields(data)
+    data_fields = decode_fields(_bytes(fields, 5))
+    state = decode_fields(_bytes(data_fields, 3))
+    return GroupMute(
+        group_uin=_int(fields, 1),
+        sub_type=_int(fields, 2),
+        field3=_int(fields, 3),
+        operator_uid=_text(fields, 4),
+        timestamp=_int(data_fields, 1),
+        target_uid=_text(state, 1),
+        duration=_int(state, 2),
+    )
+
+
+def decode_group_essence(data: bytes) -> GroupEssence:
+    fields = decode_fields(data)
+    return GroupEssence(
+        group_uin=_int(fields, 1),
+        sequence=_int(fields, 2),
+        random=_int(fields, 3),
+        set_flag=_int(fields, 4),
+        member_uin=_int(fields, 5),
+        operator_uin=_int(fields, 6),
+        timestamp=_int(fields, 7),
+        set_flag2=_int(fields, 11),
+    )
+
+
+def decode_friend_recall(data: bytes) -> FriendRecall:
+    fields = decode_fields(data)
+    info = decode_fields(_bytes(fields, 1))
+    return FriendRecall(
+        from_uid=_text(info, 1),
+        to_uid=_text(info, 2),
+        sequence=_int(info, 3),
+        time=_int(info, 5),
+    )
+
+
+def decode_new_friend(data: bytes) -> NewFriend:
+    fields = decode_fields(data)
+    info = decode_fields(_bytes(fields, 2))
+    time_value = 0
+    raw_time = (info.get(3) or [None])[0]
+    if isinstance(raw_time, int):
+        time_value = raw_time
+    elif isinstance(raw_time, bytes) and len(raw_time) == 4:
+        time_value = int.from_bytes(raw_time, "little")
+    return NewFriend(uid=_text(info, 1), time=time_value)
+
+
+def decode_gray_tip(data: bytes) -> tuple[int, dict[str, str]]:
+    fields = decode_fields(data)
+    busi_type = _int(fields, 1)
+    params: dict[str, str] = {}
+    for entry in fields.get(7, []) or []:
+        if not isinstance(entry, bytes):
+            continue
+        pair = decode_fields(entry)
+        name = _text(pair, 1)
+        if name:
+            params[name] = _text(pair, 2)
+    return busi_type, params
+
+
+def _extract_title_from_tip(text: str) -> str | None:
+    tokens = re.findall(r"<\{[^<>]*\}>", text)
+    if not tokens:
+        return None
+    try:
+        parsed = json.loads(tokens[-1][1:-1])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    title = parsed.get("text")
+    return title if isinstance(title, str) else None
 
 
 def decode_event_0x20d(data: bytes) -> tuple[int, bytes]:
@@ -542,11 +698,16 @@ def decode_push(data: bytes) -> Frame:
     """
     push = decode_fields(data)
     body = decode_fields(_bytes(push, 1))
+    response = decode_fields(_bytes(body, 1))
     head = decode_content_head(_bytes(body, 2))
     message_body = decode_fields(_bytes(body, 3))
     content = _bytes(message_body, 2)
     frame = Frame(type=head.type, sub_type=head.sub_type, sequence=head.sequence,
-                  c2c_cmd=head.c2c_cmd, body=content)
+                  c2c_cmd=head.c2c_cmd, body=content,
+                  from_uin=_int(response, 1),
+                  from_uid=_text(response, 2),
+                  to_uin=_int(response, 5),
+                  to_uid=_text(response, 6))
     return frame
 
 
@@ -631,13 +792,17 @@ class PushEventMapper:
     """
 
     def __init__(self, resolve_uin, *, self_uin: str = "", now=None,
-                 self_joins: dict[int, float] | None = None) -> None:
+                 self_joins: dict[int, float] | None = None,
+                 gray_tip_channel: bool = True) -> None:
         self._resolve = resolve_uin
         self._self_uin = str(self_uin or "")
         self._now = now
         #: 群号 -> 本号经 33 入群的时刻。跨帧的状态：调用方每帧新建 mapper 时要传同一个 dict
         #: 进来，否则 87 的去重不生效（见 `_invite`）。
         self._self_joins = self_joins if self_joins is not None else {}
+        #: Whether a parallel native gray-tip channel exists for this source.
+        #: Signature transport has none, so its OLPush bridge passes False.
+        self._gray_tip_channel = bool(gray_tip_channel)
 
     def _uin(self, uid: str) -> int:
         if not uid:
@@ -895,11 +1060,79 @@ class PushEventMapper:
             return event
         if frame.sub_type == SUB_PROFILE_LIKE:
             return self._profile_like(frame)
-        if frame.sub_type == SUB_FRIEND_RECALL:
-            # 好友撤回。参考实现从这条推送里拿序列号，而灰条路径已经在发同一件事；两条都发会让
-            # 客户端收到两次。灰条那条已经覆盖，这里跳过。
-            return None
+        if frame.sub_type in (SUB_FRIEND_RECALL, SUB_FRIEND_RECALL_SELF):
+            if self._gray_tip_channel:
+                return None
+            return self._friend_recall(frame)
+        if frame.sub_type == SUB_FRIEND_POKE:
+            if self._gray_tip_channel:
+                return None
+            return self._private_poke(frame)
+        if frame.sub_type in (SUB_FRIEND_ADD, SUB_FRIEND_ADD_ALT):
+            if self._gray_tip_channel:
+                return None
+            return self._new_friend(frame)
         return None
+
+    def _friend_recall(self, frame: Frame) -> dict[str, Any] | None:
+        recall = decode_friend_recall(frame.body)
+        peer_uid = (
+            recall.to_uid
+            if frame.sub_type == SUB_FRIEND_RECALL_SELF
+            else recall.from_uid
+        )
+        peer = self._uin(peer_uid)
+        if not peer:
+            return None
+        event = self._notice("friend_recall")
+        event.update({
+            "user_id": peer,
+            "message_id": 0,
+            "message_seq": str(recall.sequence) if recall.sequence else "",
+        })
+        if recall.time:
+            event["time"] = recall.time
+        return event
+
+    def _private_poke(self, frame: Frame) -> dict[str, Any] | None:
+        try:
+            busi_type, params = decode_gray_tip(frame.body)
+        except DecodeError:
+            return None
+        if busi_type != BUSI_POKE_GRAYTIP:
+            return None
+        actor = self._uin(params.get("uin_str1", ""))
+        target = self._uin(params.get("uin_str2", ""))
+        if not actor or not target:
+            return None
+        event = self._notice("notify")
+        event.update({
+            "sub_type": "poke",
+            "user_id": actor,
+            "target_id": target,
+            "raw_info": [
+                {"txt": ""},
+                {"txt": ""},
+                {"txt": params.get("action_str", "")},
+                {"txt": ""},
+                {"txt": params.get("suffix_str", "")},
+            ],
+            "display_action": params.get("action_str", ""),
+            "display_suffix": params.get("suffix_str", ""),
+            "display_action_img_url": params.get("action_img_url", ""),
+        })
+        return event
+
+    def _new_friend(self, frame: Frame) -> dict[str, Any] | None:
+        friend = decode_new_friend(frame.body)
+        friend_uin = self._uin(friend.uid) or int(frame.from_uin or 0)
+        if not friend_uin:
+            return None
+        event = self._notice("friend_add")
+        event["user_id"] = friend_uin
+        if friend.time:
+            event["time"] = friend.time
+        return event
 
     def _profile_like(self, frame: Frame) -> dict[str, Any] | None:
         """528/39：别人给我的资料点赞。
@@ -936,17 +1169,145 @@ class PushEventMapper:
         正文有额外的一层装载（见 :func:`unwrap_0x2dc`），解出来的 `NotifyMessageBody.sub_type`
         才是真正的类型。外面那层的 `frame.sub_type` 只是"群提示"这个大分类，两者不是一回事。
         """
+        if frame.sub_type == SUB_GROUP_MUTE:
+            if self._gray_tip_channel:
+                return None
+            try:
+                return self._group_mute(frame)
+            except DecodeError:
+                return None
         try:
             body = decode_notify_message_body(unwrap_0x2dc(frame.body))
         except DecodeError:
             return None
 
-        if body.sub_type == NOTIFY_SUB_GROUP_NUDGE and body.nudge_busi_type == BUSI_POKE_GRAYTIP:
-            return self._nudge(body)
-        if body.sub_type == NOTIFY_SUB_GROUP_REACTION and body.reaction is not None:
-            return self._reaction(body)
-        # 撤回（内层 17）已经由灰条路径发出，两条都发会让客户端收到两次。
+        if frame.sub_type == SUB_GROUP_REACTION:
+            if body.sub_type == NOTIFY_SUB_GROUP_REACTION and body.reaction is not None:
+                return self._reaction(body)
+            if not self._gray_tip_channel:
+                if body.sub_type == 6:
+                    return self._group_title(body)
+                if body.sub_type == 12:
+                    return self._group_name(body)
+        if frame.sub_type == SUB_GROUP_NUDGE:
+            if body.nudge_busi_type == BUSI_POKE_GRAYTIP:
+                return self._nudge(body)
+            return None
+        if frame.sub_type == SUB_GROUP_RECALL:
+            if self._gray_tip_channel:
+                return None
+            return self._group_recall(body)
+        if frame.sub_type == SUB_GROUP_ESSENCE:
+            if self._gray_tip_channel:
+                return None
+            return self._group_essence(body)
+        # Unknown group notice.
         return None
+
+    def _group_mute(self, frame: Frame) -> dict[str, Any] | None:
+        mute = decode_group_mute(frame.body)
+        if not mute.group_uin or not mute.operator_uid:
+            return None
+        operator = self._uin(mute.operator_uid)
+        if not operator:
+            return None
+        duration = (
+            0x7FFFFFFF if mute.duration == 0xFFFFFFFF else mute.duration
+        )
+        sub_type = "ban" if duration else "lift_ban"
+        if mute.target_uid:
+            target = self._uin(mute.target_uid)
+            if not target:
+                return None
+            event = self._notice("group_ban")
+            event.update({
+                "group_id": mute.group_uin,
+                "user_id": target,
+                "operator_id": operator,
+                "duration": duration,
+                "sub_type": sub_type,
+            })
+        else:
+            event = self._notice("group_whole_ban")
+            event.update({
+                "group_id": mute.group_uin,
+                "operator_id": operator,
+                "duration": duration,
+                "sub_type": sub_type,
+            })
+        if mute.timestamp:
+            event["time"] = mute.timestamp
+        return event
+
+    def _group_title(self, body: NotifyMessageBody) -> dict[str, Any] | None:
+        param = decode_fields(body.event_param)
+        member = _int(param, 5)
+        title = _extract_title_from_tip(_text(param, 2))
+        if not member or title is None:
+            return None
+        event = self._notice("notify")
+        event.update({
+            "sub_type": "title",
+            "group_id": body.group_uin,
+            "user_id": member,
+            "title": title,
+        })
+        return event
+
+    def _group_name(self, body: NotifyMessageBody) -> dict[str, Any] | None:
+        param = decode_fields(body.event_param)
+        name = _text(param, 2)
+        operator = self._uin(body.operator_uid)
+        if not name or not operator:
+            return None
+        event = self._notice("notify")
+        event.update({
+            "sub_type": "group_name",
+            "group_id": body.group_uin,
+            "user_id": operator,
+            "name_new": name,
+        })
+        return event
+
+    def _group_recall(self, body: NotifyMessageBody) -> dict[str, Any] | None:
+        recall = body.recall
+        if recall is None or not body.group_uin or not recall.sequence:
+            return None
+        event = self._notice("group_recall")
+        event.update({
+            "group_id": body.group_uin,
+            "message_id": 0,
+            "message_seq": str(recall.sequence),
+            "operator_id": self._uin(recall.operator_uid or body.operator_uid),
+        })
+        author = self._uin(recall.author_uid)
+        if author:
+            event["user_id"] = author
+        if recall.time:
+            event["time"] = recall.time
+        return event
+
+    def _group_essence(self, body: NotifyMessageBody) -> dict[str, Any] | None:
+        essence = body.essence
+        if essence is None:
+            return None
+        group_id = essence.group_uin or body.group_uin
+        sequence = essence.sequence or body.msg_sequence
+        if not group_id or not sequence:
+            return None
+        set_flag = essence.set_flag or essence.set_flag2
+        event = self._notice("essence")
+        event.update({
+            "group_id": group_id,
+            "message_id": 0,
+            "message_seq": str(sequence),
+            "sub_type": "add" if set_flag == 1 else "delete",
+        })
+        if essence.operator_uin:
+            event["operator_id"] = essence.operator_uin
+        if essence.timestamp:
+            event["time"] = essence.timestamp
+        return event
 
     def _nudge(self, body: NotifyMessageBody) -> dict[str, Any] | None:
         """群戳一戳。被戳的人与文案在模板参数里。"""

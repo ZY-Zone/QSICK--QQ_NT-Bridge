@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from qsick.onebot.actions.base import Action, ActionError, call
+from qsick.onebot.actions.media_descriptor import cached_media_descriptor
 from qsick.onebot.actions.media_resolve import resolve_identifier
 from qsick.onebot.media_fetch import download_target
 
@@ -35,18 +36,19 @@ async def _handle(
     identifier = str(file_id or file or "").strip()
     if message_id not in (None, "") and element_id and chat_type in ("group", "private") and chat_id not in (None, ""):
         try:
-            data = await call(
-                ctx,
-                "media.download",
-                {
-                    "message_id": str(message_id),
-                    "element_id": element_id,
-                    "chat": {"type": chat_type, "id": str(chat_id)},
-                    # 同 get_record：注入端要求非空路径，空串会被拒绝。
-                    "file_path": download_target("image-"),
-                },
-                WHERE,
+            payload = {
+                "message_id": str(message_id),
+                "element_id": element_id,
+                "chat": {"type": chat_type, "id": str(chat_id)},
+                # 同 get_record：注入端要求非空路径，空串会被拒绝。
+                "file_path": download_target("image-"),
+            }
+            descriptor = cached_media_descriptor(
+                ctx, message_id, element_id
             )
+            if descriptor is not None:
+                payload["element"] = descriptor
+            data = await call(ctx, "media.download", payload, WHERE)
             return {"file": data["file_path"], "file_path": data["file_path"], "file_size": data.get("file_size", 0)}
         except ActionError:
             # A failed download is reported honestly: no invented local path.

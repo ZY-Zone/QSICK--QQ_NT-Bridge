@@ -311,7 +311,22 @@ class Runtime:
         self.plugins = PluginHost(
             self, [str(path) for path in self.config.plugins.dirs], max_tier=self.config.plugins.max_tier
         )
+        # The signature manager exists in every mode.  In signature mode it is
+        # the whole transport; in normal mode it runs beside the injected
+        # instances and the router below sends only its account's requests to
+        # it.
+        from .signature.manager import SignatureManager
+
+        self.signature = SignatureManager(self.config)
         self.transport: Transport = self._make_transport()
+        if str(self.config.transport.mode).lower() != "signature":
+            from .transport.signature_router import SignatureRouter
+
+            self.transport = SignatureRouter(
+                self.transport,
+                self.signature,
+                primary_account=lambda: self.primary_account,
+            )
         # 必须先于 self.login 的属性赋值存在：login 的 setter 会写入这里。
         self._logins: dict[str, LoginState] = {}
         self._primary_instance: str = ""
@@ -432,6 +447,10 @@ class Runtime:
             from .transport.headless import HeadlessTransport
 
             return HeadlessTransport(self.config.transport.headless_port, host_root=self.config.headless_root)
+        if mode == "signature":
+            from .signature.transport import SignatureTransport
+
+            return SignatureTransport(self.signature)
         raise TransportError(f"unknown transport mode {mode!r}")
 
     @property
@@ -569,13 +588,20 @@ class Runtime:
                 continue
             seen.add(uin)
             is_pipe = name == uin
+            signature = getattr(self, "signature", None)
+            if signature is not None and name == signature.INSTANCE_ID:
+                kind = "signature"
+            elif is_pipe:
+                kind = "pipe"
+            else:
+                kind = "headless"
             found.append({
                 "account": uin,
                 "uin": uin,
                 "nickname": state.nickname,
                 "instance": name,
                 "session": name,
-                "kind": "pipe" if is_pipe else "headless",
+                "kind": kind,
                 "logged_in": True,
                 "online": bool(state.online),
                 "kicked": bool(state.kicked),
@@ -700,6 +726,10 @@ class Runtime:
         # Every later branch (QQNT acquisition, sessions, fetch windows) must use
         # this instead of re-deriving the host OS.
         log.info("runtime environment", platform=PLATFORM)
+        signature_mode = self.config.transport.mode.lower() == "signature"
+        if signature_mode:
+            await self._start_signature(serve=serve)
+            return
         # Clear the session port overrides before anything starts.
         #
         # The operator wants that file to be scratch space for the current run: pins from a previous
@@ -781,6 +811,11 @@ class Runtime:
         if self.config.plugins.enabled:
             await self.plugins.load_all()
         self._tasks.append(asyncio.create_task(self._consume(), name="qsick-consume"))
+        # In normal mode the signature manager is no longer the primary
+        # transport, so its login/message events need their own consumer.
+        # Signature mode consumes the same events through SignatureTransport.
+        self._tasks.append(asyncio.create_task(
+            self._consume_signature(), name="qsick-consume-signature"))
         self._tasks.append(asyncio.create_task(self._heartbeat(), name="qsick-heartbeat"))
         # Pipe sessions report messages to a file rather than pushing them here, so something has to
         # read it. Without this task a pipe session could call every action but never deliver a message:
@@ -807,8 +842,9 @@ class Runtime:
         except Exception as exc:  # noqa: BLE001 - falling back to 0 replays history, which still works
             log.debug("could not locate the end of the pipe event stream", error=str(exc))
             pipe_start = 0
-        self._tasks.append(asyncio.create_task(
-            self._poll_pipe_events(pipe_start), name="qsick-pipe-events"))
+        if not signature_mode:
+            self._tasks.append(asyncio.create_task(
+                self._poll_pipe_events(pipe_start), name="qsick-pipe-events"))
         if self.config.plugins.enabled and self.config.plugins.watch:
             self._tasks.append(asyncio.create_task(self._watch_plugins(), name="qsick-plugins"))
         if serve:
@@ -818,10 +854,11 @@ class Runtime:
         # Asking is necessary, not convenient: a pipe session reports nothing on its own, so an account that
         # logged in before this process started is invisible until it happens to send a message. Probing here
         # makes a restart adopt the sessions that are already running instead of waiting for traffic.
-        try:
-            await self.learn_session_accounts(reason="startup")
-        except Exception as exc:  # noqa: BLE001 - startup must not fail over a probe
-            log.debug("startup account probe failed", error=str(exc))
+        if not signature_mode:
+            try:
+                await self.learn_session_accounts(reason="startup")
+            except Exception as exc:  # noqa: BLE001 - startup must not fail over a probe
+                log.debug("startup account probe failed", error=str(exc))
         # Network listeners follow the accounts that are logged in. Anything already logged in gets its
         # profiles activated now.
         #
@@ -859,6 +896,79 @@ class Runtime:
         # Always started, unlike the metrics sampler: loop lag is the measurement that tells a
         # consumer's "pong was late" apart from "that subsystem is slow", and it must be available
         # even where psutil is missing.
+        self._tasks.append(asyncio.create_task(self._loop_lag_loop(), name="qsick-loop-lag"))
+        # "auto login" means the saved signature session should be picked up on
+        # boot in normal mode too, just as it is in signature mode.  Wait one
+        # loop turn first so the event consumer above has entered its stream
+        # before an engine can emit an immediate login callback.
+        if self.signature.configured and self.signature.config.auto_login:
+            await asyncio.sleep(0)
+            try:
+                await self.signature.start()
+            except Exception as exc:  # noqa: BLE001 - injected instances must still run
+                log.warn(
+                    "signature auto-start failed",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+        log.info(
+            "runtime started",
+            transport=self.transport.name,
+            uin=self.login.uin,
+            actions=len(self.registry._actions),
+            plugins=len(self.plugins._loaded),
+        )
+
+    async def _start_signature(self, *, serve: bool) -> None:
+        """Signature-mode startup that never touches QQNT/pipe state.
+
+        The ordinary startup path performs pipe-session bookkeeping (queue
+        reset, event-file rotation/polling, client takeover, auto-start).  None
+        of that exists in signature mode, so this path repeats only the shared
+        runtime pieces and skips the hook-specific work entirely.
+        """
+        for label, store in (("cache", self.cache_store), ("instance", self.store)):
+            try:
+                removed = await asyncio.to_thread(store.prune)
+                if removed:
+                    log.info("pruned the message store at startup", store=label, removed=int(removed or 0))
+            except Exception as exc:  # noqa: BLE001
+                log.warn("startup prune failed", store=label, error=f"{type(exc).__name__}: {exc}")
+            cleaner = getattr(store, "prune_placeholders", None)
+            if callable(cleaner):
+                try:
+                    removed = await asyncio.to_thread(cleaner)
+                    if removed:
+                        log.info("removed empty message placeholders at startup",
+                                 store=label, removed=int(removed or 0))
+                except Exception as exc:  # noqa: BLE001
+                    log.warn("startup placeholder cleanup failed", store=label,
+                             error=f"{type(exc).__name__}: {exc}")
+
+        await self.transport.start()
+        # A signature login can complete before the event consumer starts; the
+        # transport exposes its current state so startup adopts it either way.
+        for name, state in self.transport.logins().items():
+            self._logins[name] = state
+        if not self._primary_instance:
+            for name, state in self._logins.items():
+                if state.logged_in:
+                    self._primary_instance = name
+                    break
+        self.mapper.self_id = self.self_id
+        if self.config.plugins.enabled:
+            await self.plugins.load_all()
+        self._tasks.append(asyncio.create_task(self._consume(), name="qsick-consume"))
+        self._tasks.append(asyncio.create_task(self._heartbeat(), name="qsick-heartbeat"))
+        if self.config.plugins.enabled and self.config.plugins.watch:
+            self._tasks.append(asyncio.create_task(self._watch_plugins(), name="qsick-plugins"))
+        if serve:
+            await self._start_servers()
+        await self.sync_account_network(force=True, reason="startup")
+        self._tasks.append(asyncio.create_task(
+            self._watch_account_network(), name="qsick-net-watch"))
+        if metricsmod.available():
+            self._metrics_task = asyncio.create_task(self._metrics_loop(), name="qsick-metrics")
+            self._tasks.append(self._metrics_task)
         self._tasks.append(asyncio.create_task(self._loop_lag_loop(), name="qsick-loop-lag"))
         log.info(
             "runtime started",
@@ -1350,6 +1460,14 @@ class Runtime:
         transport still records logins there, and an empty list would read as "nothing is logged in".
         """
         accounts: set[str] = set()
+        # The signature transport owns one account whose login state is not a
+        # pipe session row.  It can also be reached through the _logins
+        # fallback below, but inclusion here keeps it visible in the mixed
+        # account views the WebUI builds.
+        signature = getattr(self, "signature", None)
+        signature_row = signature.online_row() if signature is not None else None
+        if signature_row and str(signature_row.get("qq") or "").strip():
+            accounts.add(str(signature_row["qq"]))
         for row in self.session_rows():
             if not row.get("logged_in"):
                 continue
@@ -1643,6 +1761,9 @@ class Runtime:
         attribute the reply to, and the message that arrives carries a uin regardless.
         """
         allowed: set[str] = set()
+        signature = getattr(self, "signature", None)
+        if signature is not None:
+            allowed.update(signature.status_command_uins())
         for row in self.session_rows():
             if not row.get("status_command"):
                 continue
@@ -1959,6 +2080,14 @@ class Runtime:
         self._server_tasks.clear()
         if self.config.plugins.enabled:
             await self.plugins.stop()
+        if str(self.config.transport.mode).lower() != "signature":
+            try:
+                # The primary transport does not own the signature manager in
+                # normal mode.  Stop it explicitly so its engine cannot outlive
+                # the runtime.
+                await self.signature.stop()
+            except Exception as exc:  # noqa: BLE001 - shutdown must not raise
+                log.warn("stopping signature instance failed", error=str(exc))
         await self.transport.stop()
         for task in self._tasks:
             task.cancel()
@@ -2121,6 +2250,30 @@ class Runtime:
         except Exception as exc:  # noqa: BLE001
             log.error("event loop stopped", error=f"{type(exc).__name__}: {exc}")
 
+    async def _consume_signature(self) -> None:
+        """Consume the signature instance's events in normal (mixed) mode.
+
+        In signature mode these events arrive through ``SignatureTransport``
+        and the main ``_consume`` loop above.  In normal mode the signature
+        manager runs beside the injected transport, so it gets its own event
+        loop.  Both feed the same ``_handle`` pipeline.
+        """
+
+        try:
+            async for event in self.signature.events():
+                try:
+                    await self._handle(event)
+                except Exception as exc:  # noqa: BLE001 - one bad event must not stop the loop
+                    log.error(
+                        "signature event handling failed",
+                        cmd=getattr(event, "cmd", ""),
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.error("signature event loop stopped", error=f"{type(exc).__name__}: {exc}")
+
     async def _handle(self, event: PacketEvent) -> None:
         self.events_seen += 1
         self.last_event_at = time.time()
@@ -2262,6 +2415,22 @@ class Runtime:
             self.mapper.self_id = previous_self_id
 
     async def _dispatch_event(self, event: PacketEvent) -> None:
+        if event.cmd == "olpush.push":
+            payload = event.json()
+            raw_hex = str(payload.get("data_hex") or "")
+            try:
+                raw = bytes.fromhex(raw_hex)
+            except ValueError:
+                log.warn("signature olpush bridge carried invalid hex")
+                return
+            if raw:
+                await self.feed_packet(
+                    raw,
+                    instance=str(getattr(event, "instance", "") or ""),
+                    account=str(getattr(event, "account", "") or ""),
+                    gray_tip_channel=False,
+                )
+            return
         if event.cmd in MESSAGE_CMDS:
             message = Message.from_payload(event.json())
             # Some login/history edges deliver a message envelope with only id/seq/chat. It has no
@@ -2393,7 +2562,14 @@ class Runtime:
                 return seq
         return None
 
-    async def feed_packet(self, data: bytes, *, instance: str = "", account: str = "") -> int:
+    async def feed_packet(
+        self,
+        data: bytes,
+        *,
+        instance: str = "",
+        account: str = "",
+        gray_tip_channel: bool = True,
+    ) -> int:
         """一帧 OLPush -> 事件 -> 三条流水线。返回产出的事件数。
 
         这是包推送的**唯一入口**：挪到这里而不是塞进传输层，是因为它要和灰条事件走完全相同的
@@ -2421,7 +2597,13 @@ class Runtime:
             self.note_uid(identity["from_uid"], identity["from_uin"])
         # 33 -> 87 的去重要跨帧记住"本号刚进了哪个群"，按账号分开存，两个号的入群互不干扰。
         joins = self._olpush_self_joins.setdefault(owner, {})
-        mapper = PushEventMapper(self._resolve_uid, self_uin=owner, now=self.now, self_joins=joins)
+        mapper = PushEventMapper(
+            self._resolve_uid,
+            self_uin=owner,
+            now=self.now,
+            self_joins=joins,
+            gray_tip_channel=gray_tip_channel,
+        )
         published = 0
         for event in mapper.map_bytes(data):
             if (str(event.get("post_type") or "") == "request"
@@ -2581,7 +2763,52 @@ class Runtime:
         if str(event.get("post_type") or "") != "notice":
             return
         kind = str(event.get("notice_type") or "")
-        if kind not in ("essence", "group_msg_emoji_like"):
+        if kind not in (
+            "essence",
+            "group_msg_emoji_like",
+            "group_recall",
+            "friend_recall",
+        ):
+            return
+        if kind == "friend_recall":
+            try:
+                chat_id = int(event.get("user_id") or 0)
+                sequence = int(
+                    event.get("message_seq") or event.get("seq") or 0
+                )
+            except (TypeError, ValueError):
+                return
+            if chat_id <= 0 or sequence <= 0:
+                return
+            candidates: list[Any] = [self._store_for_uin(event.get("self_id"))]
+            candidates.extend([self.store, self.cache_store])
+            for name in self.instances.names():
+                candidates.append(self.instances.instance(name).store)
+            seen: set[int] = set()
+            message = None
+            for store in candidates:
+                if id(store) in seen:
+                    continue
+                seen.add(id(store))
+                finder = getattr(store, "find_seq", None)
+                if not callable(finder):
+                    continue
+                try:
+                    message = await asyncio.to_thread(
+                        finder, "private", chat_id, sequence
+                    )
+                except Exception:  # noqa: BLE001 - enrichment is best effort
+                    message = None
+                if message is not None:
+                    break
+            if message is None:
+                return
+            message_id = int(getattr(message, "message_id", 0) or 0)
+            if message_id > 0:
+                event["message_id"] = (
+                    message_id if message_id <= 9007199254740991 else str(message_id)
+                )
+            event["message_seq"] = str(sequence)
             return
         try:
             group_id = int(event.get("group_id") or 0)
@@ -2603,6 +2830,15 @@ class Runtime:
                 event["operator_id"] = next(iter(operators))
             elif str(event.get("self_id") or "").isdigit():
                 event["operator_id"] = int(str(event["self_id"]))
+        if kind == "group_recall" and event.get("user_id") in (
+            None,
+            "",
+            0,
+            "0",
+        ):
+            sender = int(getattr(message, "sender_uin", 0) or 0)
+            if sender > 0:
+                event["user_id"] = sender
         # The event's instance attribution is not always populated on the
         # dict paths (notably olpush), so try the account's store first and
         # then the remaining instance stores/cache. Notice traffic is rare;

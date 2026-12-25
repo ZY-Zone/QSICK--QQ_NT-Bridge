@@ -76,6 +76,11 @@ class PlannedAction(Action):
 #: reads as "the bot ignored me". Comfortably above the sender's own ceiling, so its error wins when there is
 #: a real one.
 MEDIA_SEND_TIMEOUT = 90.0
+#: Video uploads stream many 1 MiB Highway blocks; the 90 s image budget is
+#: not enough for a normal phone clip.  Keep the long budget only for video.
+VIDEO_SEND_TIMEOUT = 1800.0
+VIDEO_DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024
+VIDEO_DOWNLOAD_TIMEOUT = 300.0
 
 #: Segment types that make a send slow enough to need `MEDIA_SEND_TIMEOUT`.
 SLOW_SEND_TYPES = frozenset({"image", "record", "video", "file", "node", "forward", "multi_forward"})
@@ -222,7 +227,15 @@ async def _materialize_http_media(elements: list[dict[str, Any]]) -> list[dict[s
         if not reference.lower().startswith(("http://", "https://")):
             continue
         try:
-            local = await asyncio.to_thread(download_to_temp, reference)
+            if element.get("type") == "video":
+                local = await asyncio.to_thread(
+                    download_to_temp,
+                    reference,
+                    max_bytes=VIDEO_DOWNLOAD_MAX_BYTES,
+                    timeout=VIDEO_DOWNLOAD_TIMEOUT,
+                )
+            else:
+                local = await asyncio.to_thread(download_to_temp, reference)
         except MediaFetchError as exc:
             raise ActionError(f"{element.get('type')}: cannot download {reference}: {exc}",
                               models.UPSTREAM) from exc
@@ -238,10 +251,26 @@ async def send_message(ctx: ActionContext, chat: dict[str, Any], message: Any, a
     # Media gets the longer budget; a plain text send keeps the short one so a wedged session is still reported
     # quickly instead of being waited on for a minute and a half.
     slow = any(str(element.get("type") or "") in SLOW_SEND_TYPES for element in payload["elements"])
+    video = any(
+        str(element.get("type") or "") == "video"
+        for element in payload["elements"]
+    )
     data = await call(ctx, "message.send", payload, "send message",
-                      timeout=MEDIA_SEND_TIMEOUT if slow else None)
+                      timeout=(
+                          VIDEO_SEND_TIMEOUT
+                          if video
+                          else (MEDIA_SEND_TIMEOUT if slow else None)
+                      ))
     message_id = data.get("message_id", 0)
-    out = {"message_id": message_id, "message_id_str": str(message_id)}
+    # Same exactness rule as the event marker: an integer above 2^53 cannot
+    # round-trip through a JavaScript client.  The headless path already hands
+    # us a string; signature sends used to leak the raw local synthetic int.
+    public_message_id = (
+        str(message_id)
+        if isinstance(message_id, int) and message_id > 9007199254740991
+        else message_id
+    )
+    out = {"message_id": public_message_id, "message_id_str": str(message_id)}
     for key in ("message_seq", "time"):
         if key in data:
             out[key] = data[key]
@@ -257,7 +286,7 @@ async def send_message(ctx: ActionContext, chat: dict[str, Any], message: Any, a
         rule = chat.get("type")
         peer = chat.get("id")
         if rule in ("group", "private"):
-            remember_sent(ctx.account, rule, peer, out.get("message_seq"), message_id)
+            remember_sent(ctx.account, rule, peer, out.get("message_seq"), public_message_id)
     except Exception:  # noqa: BLE001 - bookkeeping must never fail a successful send
         pass
     return out

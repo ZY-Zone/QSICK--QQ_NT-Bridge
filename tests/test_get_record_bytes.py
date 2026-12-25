@@ -178,6 +178,33 @@ async def test_out_format_wav_is_playable(sample_silk):
     assert converted[:4] == b"RIFF"
 
 
+def test_pcm_to_silk_and_to_pcm_round_trip():
+    pytest.importorskip("pysilk", reason="语音编码依赖 silk-python")
+    rate = audio.PCM_SAMPLE_RATE
+    pcm = b"".join(
+        struct.pack("<h", int(10000 * math.sin(2 * math.pi * 330 * index / rate)))
+        for index in range(int(rate * 0.6))
+    )
+    silk = audio.pcm_to_silk(pcm)
+    assert audio.is_silk(silk)
+    decoded = audio.to_pcm(silk)
+    assert audio.pcm_duration_seconds(decoded) == pytest.approx(0.6, abs=0.05)
+    assert audio.pcm_duration_seconds(pcm) == pytest.approx(0.6, abs=0.01)
+
+
+def test_to_pcm_decodes_wav_through_ffmpeg():
+    if not audio.ffmpeg_path():
+        pytest.skip("需要 ffmpeg 或 imageio-ffmpeg")
+    rate = audio.PCM_SAMPLE_RATE
+    pcm = b"".join(
+        struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * index / rate)))
+        for index in range(int(rate * 0.4))
+    )
+    wav = audio.pcm_to_wav(pcm)
+    decoded = audio.to_pcm(wav)
+    assert audio.pcm_duration_seconds(decoded) == pytest.approx(0.4, abs=0.05)
+
+
 async def test_asking_for_silk_returns_the_native_bytes(sample_silk):
     async def download(op, params, *, timeout=None):
         return ok({"file_path": str(sample_silk), "file_size": sample_silk.stat().st_size})

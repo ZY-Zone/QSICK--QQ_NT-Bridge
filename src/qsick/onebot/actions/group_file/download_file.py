@@ -22,6 +22,7 @@ from typing import Any
 
 from qsick.onebot import models
 from qsick.onebot.actions.base import ActionContext, PayloadAction, call
+from qsick.onebot.actions.media_descriptor import cached_media_descriptor
 from qsick.onebot.registry import ActionError
 
 #: Element types whose bytes `media.download` can fetch.
@@ -126,4 +127,7 @@ class DownloadFileAction(PayloadAction):
         }
         if params.get("file_path"):
             payload["file_path"] = str(params["file_path"])
+        descriptor = cached_media_descriptor(ctx, message_id, element_id)
+        if descriptor is not None:
+            payload["element"] = descriptor
         return await call(ctx, self.op, payload, self.name or self.op, timeout=120.0)

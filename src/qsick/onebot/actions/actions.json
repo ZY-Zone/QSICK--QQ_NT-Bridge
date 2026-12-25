@@ -553,6 +553,13 @@
           "required": true,
           "default": null,
           "desc": ""
+        },
+        {
+          "name": "block",
+          "kind": "bool",
+          "required": false,
+          "default": false,
+          "desc": ""
         }
       ],
       "wire": "core"

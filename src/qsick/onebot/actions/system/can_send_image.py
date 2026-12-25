@@ -22,11 +22,25 @@ from qsick.protocol import elements as E
 
 
 async def _handle(ctx: Any, **_: Any) -> dict[str, Any]:
-    # Only transports with a verified media send path may claim this. The
-    # headless bridge converts no image elements, and the shipped native pipe
-    # scaffold rejects every action, so both must answer false rather than
-    # advertising a capability that would fail at send time.
-    return {"yes": getattr(ctx.transport, "name", "") == "mock"}
+    # The signature transport now has an NTV2 image upload/send path.  In
+    # normal mode its account is routed through the injected transport, whose
+    # name is not "signature", so also match the active signature account.
+    # The plain headless/pipe transports still do not advertise this here.
+    transport_name = getattr(getattr(ctx, "transport", None), "name", "")
+    if transport_name in ("mock", "signature"):
+        return {"yes": True}
+    runtime = getattr(ctx, "runtime", None)
+    signature = getattr(runtime, "signature", None) if runtime is not None else None
+    if signature is not None:
+        try:
+            status = signature.status()
+            account = str((status.get("account") or {}).get("uin") or "").strip()
+            wanted = str(getattr(ctx, "self_id", 0) or "").strip()
+            if account and account == wanted:
+                return {"yes": True}
+        except Exception:  # noqa: BLE001 - a status probe must not break capability reporting
+            pass
+    return {"yes": False}
 
 
 class CanSendImageAction(Action):

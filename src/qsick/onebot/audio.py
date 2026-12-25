@@ -26,6 +26,9 @@ SILK_MAGIC = (b"#!SILK_V3", b"\x02#!SILK_V3")
 #: 解码后统一用 24 kHz 单声道 16 bit——和 下游适配器 的转码链一致。
 PCM_SAMPLE_RATE = 24000
 
+#: QQ 语音常用的 SILK 码率。pysilk 用它编码出的文件与客户端语音一致。
+SILK_BIT_RATE = 24000
+
 #: 外部 ffmpeg 兜底时最多等多久。
 FFMPEG_TIMEOUT = 60.0
 
@@ -100,6 +103,107 @@ def pcm_to_wav(pcm: bytes, *, sample_rate: int = PCM_SAMPLE_RATE) -> bytes:
         handle.setframerate(sample_rate)
         handle.writeframes(pcm)
     return buffer.getvalue()
+
+
+def pcm_duration_seconds(
+    pcm: bytes, *, sample_rate: int = PCM_SAMPLE_RATE
+) -> float:
+    """裸 s16le 单声道 PCM 的时长（秒）。"""
+
+    if sample_rate <= 0:
+        raise AudioTranscodeError("采样率必须为正数")
+    return len(pcm) / (2 * sample_rate)
+
+
+def to_pcm(data: bytes, *, sample_rate: int = PCM_SAMPLE_RATE) -> bytes:
+    """任意可识别音频 → 单声道 s16le PCM。
+
+    SILK 由 pysilk 解；其余格式（WAV/MP3/AMR/OGG…）使用 ffmpeg 解码并重采样。
+    发送语音时用它取得 PCM，再交给 :func:`pcm_to_silk`。
+    """
+
+    if not data:
+        raise AudioTranscodeError("没有可解码的音频数据")
+    if is_silk(data):
+        return silk_to_pcm(data, sample_rate=sample_rate)
+    ffmpeg = ffmpeg_path()
+    if not ffmpeg:
+        raise AudioTranscodeError(
+            "音频解码不可用：需要 ffmpeg 或 imageio-ffmpeg"
+        )
+    args = [
+        ffmpeg,
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-ac",
+        "1",
+        "-ar",
+        str(int(sample_rate)),
+        "pipe:1",
+    ]
+    try:
+        process = subprocess.run(
+            args,
+            input=data,
+            capture_output=True,
+            timeout=FFMPEG_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AudioTranscodeError(
+            f"ffmpeg 解码失败：{type(exc).__name__}: {exc}"
+        ) from exc
+    pcm = process.stdout or b""
+    if process.returncode != 0 or not pcm:
+        detail = (process.stderr or b"").decode("utf-8", "replace").strip()[:160]
+        raise AudioTranscodeError(f"ffmpeg 解码失败：{detail or '无输出'}")
+    return bytes(pcm)
+
+
+def pcm_to_silk(
+    pcm: bytes,
+    *,
+    sample_rate: int = PCM_SAMPLE_RATE,
+    bit_rate: int = SILK_BIT_RATE,
+) -> bytes:
+    """单声道 s16le PCM → Tencent SILK_V3。"""
+
+    if not pcm:
+        raise AudioTranscodeError("没有可编码的 PCM")
+    if len(pcm) % 2:
+        pcm = pcm[:-1]
+    if not pcm:
+        raise AudioTranscodeError("PCM 长度不足")
+    try:
+        import pysilk
+    except ImportError as exc:  # pragma: no cover - 依赖缺失的环境
+        raise AudioTranscodeError(
+            "SILK 编码不可用：需要 silk-python（uv sync 会装上）"
+        ) from exc
+    output = io.BytesIO()
+    try:
+        pysilk.encode(
+            io.BytesIO(pcm),
+            output,
+            int(sample_rate),
+            int(bit_rate),
+            max_internal_sample_rate=PCM_SAMPLE_RATE,
+            tencent=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - pysilk 的异常类型随后端变化
+        raise AudioTranscodeError(
+            f"SILK 编码失败：{type(exc).__name__}: {exc}"
+        ) from exc
+    silk = output.getvalue()
+    if not silk:
+        raise AudioTranscodeError("SILK 编码结果为空")
+    return silk
 
 
 def _encode_with_pyav(wav_bytes: bytes, codec: str, container: str) -> bytes:

@@ -61,6 +61,19 @@ async def test_send_receipt_preserves_only_actual_sequence_and_time():
         'message_id': 12, 'message_id_str': '12'}
 
 
+async def test_send_receipt_stringifies_an_unsafe_integer_message_id():
+    result = await send_message(
+        context({'message_id': 9007199254740995}),
+        {'type': 'group', 'id': 8},
+        'hello',
+        False,
+    )
+    assert result == {
+        'message_id': '9007199254740995',
+        'message_id_str': '9007199254740995',
+    }
+
+
 def test_message_sender_public_identity_survives():
     result = message_json_payload(None, {'message_id': '12', 'seq': '53', 'time': 1700000000,
         'chat': {'type': 'group', 'id': 8},

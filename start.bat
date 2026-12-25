@@ -5,12 +5,14 @@ title QSICK
 
 rem start.bat          - WebUI with the synthetic QQ runtime
 rem start.bat real     - attach to a running QQ.exe through the native payload
+rem start.bat signature - start the pure-protocol signature transport
 rem start.bat --check  - verify the local toolchain only
 
 set "MODE="
 if /i "%~1"=="real" set "MODE=--pipe"
 if /i "%~1"=="mock" set "MODE=--mock"
 if /i "%~1"=="pipe" set "MODE=--pipe"
+if /i "%~1"=="signature" set "MODE=--signature"
 
 where uv >nul 2>&1
 if errorlevel 1 goto no_uv

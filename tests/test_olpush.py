@@ -74,10 +74,12 @@ def _wrap_0x2dc(inner: bytes) -> bytes:
     return (7).to_bytes(4, "big") + b"\x00" + len(inner).to_bytes(2, "big") + inner
 
 
-def _mapper(now: int = 1) -> olpush.PushEventMapper:
+def _mapper(
+    now: int = 1, *, gray_tip_channel: bool = True
+) -> olpush.PushEventMapper:
     return olpush.PushEventMapper(
         {"u_admin": "200", "u_member": "100", "u_me": "999", "u_other": "300"}.get,
-        self_uin="999", now=lambda: now,
+        self_uin="999", now=lambda: now, gray_tip_channel=gray_tip_channel,
     )
 
 
@@ -437,6 +439,179 @@ class TestGroupReaction:
         assert events[0]["is_add"] is False
 
 
+class TestSignaturePushNotices:
+    """Signature mode has no native gray-tip channel, so these arrive via OLPush."""
+
+    def test_group_member_mute_and_unmute(self):
+        state = _field(1, b"u_member") + _field(2, 60)
+        body = (
+            _field(1, 7)
+            + _field(2, 8)
+            + _field(4, b"u_admin")
+            + _field(5, _field(1, 1700) + _field(2, 0) + _field(3, state))
+        )
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(732, sub=12), body)
+        )[0]
+        assert event["notice_type"] == "group_ban"
+        assert event["group_id"] == 7
+        assert event["user_id"] == 100
+        assert event["operator_id"] == 200
+        assert event["duration"] == 60
+        assert event["sub_type"] == "ban"
+        assert event["time"] == 1700
+
+        lift = _field(1, b"u_member") + _field(2, 0)
+        body = _field(1, 7) + _field(4, b"u_admin") + _field(5, _field(3, lift))
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(732, sub=12), body)
+        )[0]
+        assert event["notice_type"] == "group_ban"
+        assert event["sub_type"] == "lift_ban"
+
+    def test_whole_group_ban_has_no_user(self):
+        body = (
+            _field(1, 7)
+            + _field(4, b"u_admin")
+            + _field(5, _field(3, _field(2, 600)))
+        )
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(732, sub=12), body)
+        )[0]
+        assert event["notice_type"] == "group_whole_ban"
+        assert "user_id" not in event
+        assert event["duration"] == 600
+        assert event["operator_id"] == 200
+
+    def test_group_name_and_title_changes_use_the_notify_shape(self):
+        name_param = _field(2, b"New Group")
+        inner = (
+            _field(13, 12)
+            + _field(4, 7)
+            + _field(21, b"u_admin")
+            + _field(5, name_param)
+        )
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(732, sub=16), _wrap_0x2dc(inner))
+        )[0]
+        assert event["notice_type"] == "notify"
+        assert event["sub_type"] == "group_name"
+        assert event["group_id"] == 7
+        assert event["user_id"] == 200
+        assert event["name_new"] == "New Group"
+
+        title_param = (
+            _field(2, '祝贺<{"text":"大佬"}>获得头衔'.encode("utf-8"))
+            + _field(5, 100)
+        )
+        inner = _field(13, 6) + _field(4, 7) + _field(5, title_param)
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(732, sub=16), _wrap_0x2dc(inner))
+        )[0]
+        assert event["notice_type"] == "notify"
+        assert event["sub_type"] == "title"
+        assert event["group_id"] == 7
+        assert event["user_id"] == 100
+        assert event["title"] == "大佬"
+
+    def test_group_recall_and_essence_are_emitted_only_without_the_tip_channel(self):
+        recall = (
+            _field(1, b"u_admin")
+            + _field(
+                3,
+                _field(1, 555) + _field(2, 1700) + _field(6, b"u_member"),
+            )
+        )
+        inner = _field(4, 7) + _field(11, recall)
+        wrapper = _wrap_0x2dc(inner)
+        events = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(732, sub=17), wrapper)
+        )
+        assert events == [{
+            "post_type": "notice",
+            "notice_type": "group_recall",
+            "time": 1700,
+            "self_id": 999,
+            "group_id": 7,
+            "message_id": 0,
+            "message_seq": "555",
+            "operator_id": 200,
+            "user_id": 100,
+        }]
+        assert _mapper().map_bytes(
+            _message(_head(732, sub=17), wrapper)
+        ) == []
+
+        essence = (
+            _field(1, 7)
+            + _field(2, 555)
+            + _field(4, 1)
+            + _field(5, 100)
+            + _field(6, 200)
+            + _field(7, 1700)
+        )
+        inner = _field(4, 7) + _field(33, essence)
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(732, sub=21), _wrap_0x2dc(inner))
+        )[0]
+        assert event["notice_type"] == "essence"
+        assert event["group_id"] == 7
+        assert event["message_seq"] == "555"
+        assert event["sub_type"] == "add"
+        assert event["operator_id"] == 200
+        assert _mapper().map_bytes(
+            _message(_head(732, sub=21), _wrap_0x2dc(inner))
+        ) == []
+
+    def test_friend_add_recall_and_private_poke(self):
+        add = _field(2, _field(1, b"u_member") + _field(3, 1700))
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(528, sub=179), add)
+        )[0]
+        assert event["notice_type"] == "friend_add"
+        assert event["user_id"] == 100
+        assert event["time"] == 1700
+        assert _mapper().map_bytes(_message(_head(528, sub=179), add)) == []
+
+        recall = _field(
+            1,
+            _field(1, b"u_member")
+            + _field(2, b"u_me")
+            + _field(3, 555)
+            + _field(5, 1700),
+        )
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(528, sub=138), recall)
+        )[0]
+        assert event["notice_type"] == "friend_recall"
+        assert event["user_id"] == 100
+        assert event["message_seq"] == "555"
+        # 139 uses the other side of the conversation (self recall).
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(528, sub=139), recall)
+        )[0]
+        assert event["user_id"] == 999
+
+        template = b"".join(
+            _field(7, _field(1, name) + _field(2, value))
+            for name, value in (
+                (b"uin_str1", b"u_member"),
+                (b"uin_str2", b"u_admin"),
+                (b"action_str", b"poked"),
+            )
+        )
+        gray = _field(1, 12) + template
+        event = _mapper(gray_tip_channel=False).map_bytes(
+            _message(_head(528, sub=290), gray)
+        )[0]
+        assert event["notice_type"] == "notify"
+        assert event["sub_type"] == "poke"
+        assert event["user_id"] == 100
+        assert event["target_id"] == 200
+        assert "group_id" not in event
+        assert _mapper().map_bytes(_message(_head(528, sub=290), gray)) == []
+
+
 class TestWhatIsNotDuplicated:
     def test_a_group_recall_push_is_skipped(self):
         """撤回已经有灰条路径在发，包推送再来一次会让客户端收到两遍。"""
@@ -486,6 +661,28 @@ class TestFeedPacketIdentity:
         )
         await runtime.feed_packet(raw, account=ACCOUNTS.account)
         assert runtime._resolve_uid("u_sender") == "1111111111"
+
+    async def test_gray_tip_channel_flag_controls_equivalent_notices(self, runtime):
+        body = (
+            _field(1, 7)
+            + _field(4, b"200")
+            + _field(5, _field(3, _field(1, b"100") + _field(2, 60)))
+        )
+        raw = _frame(
+            _response_head(
+                from_uin=7,
+                to_uin=int(ACCOUNTS.account),
+                to_uid=b"u_me",
+            ),
+            _head(732, sub=12),
+            body,
+        )
+        assert await runtime.feed_packet(
+            raw, account=ACCOUNTS.account, gray_tip_channel=True
+        ) == 0
+        assert await runtime.feed_packet(
+            raw, account=ACCOUNTS.account, gray_tip_channel=False
+        ) == 1
 
 
     def test_a_join_request_carries_a_self_describing_flag(self):

@@ -58,11 +58,18 @@ class TestMediaGetsRoomToUpload:
 
     async def test_forward_and_file_count_as_slow(self):
         for element in ({"type": "file", "data": {"file": "x"}},
-                        {"type": "video", "data": {"file": "x"}},
                         {"type": "record", "data": {"file": "x"}}):
             ctx = _Recorder()
             await base.send_message(ctx, chat(), [element], False)
             assert ctx.calls[-1][2] == base.MEDIA_SEND_TIMEOUT, element["type"]
+
+    async def test_a_video_send_gets_the_longer_video_budget(self):
+        ctx = _Recorder()
+        await base.send_message(
+            ctx, chat(), [{"type": "video", "data": {"file": "x"}}], False
+        )
+        assert ctx.calls[-1][2] == base.VIDEO_SEND_TIMEOUT
+        assert base.VIDEO_SEND_TIMEOUT > base.MEDIA_SEND_TIMEOUT
 
     async def test_a_mixed_message_counts_as_slow(self):
         ctx = _Recorder()

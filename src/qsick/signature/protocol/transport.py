@@ -1,0 +1,562 @@
+"""Async QQ TCP transport and the SSO client used by the login engine.
+
+The transport owns one TCP connection to ``msfwifi.3g.qq.com:8080`` (override
+for tests), frames commands with a 4-byte length, matches replies by SSO
+sequence, and queues unsolicited server packets (kick, future message pushes)
+for later layers.  :class:`QqSsoClient` adds signing, request/response encoding
+and the handful of login/online service calls.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import os
+import socket
+from typing import Any
+
+from . import sso
+from .errors import (
+    A1RefreshError,
+    LoginRejected,
+    ProtocolError,
+    SignerError,
+    SignerUnavailable,
+    TransportError,
+    WtLoginError,
+)
+from .ntlogin import (
+    EASY_LOGIN_COMMAND,
+    KEY_EXCHANGE_COMMAND,
+    EasyLoginResult,
+    build_easy_login_request,
+    build_key_exchange_request,
+    parse_easy_login_response,
+    parse_key_exchange_response,
+)
+from .signer import SignerClient
+from .sso import AppProfile, SsoResponse
+from .wtlogin import (
+    SERVER_PUBLIC_KEY,
+    LoginCredentials,
+    QrCodeInfo,
+    QrStateInfo,
+    WtLoginCodec,
+)
+
+MAX_FRAME = 64 * 1024 * 1024
+
+#: Easy-login errors that prove the stored A1 (or device identity) can no
+#: longer be used and therefore justify a fresh QR login.
+_A1_CLEAR_CODES = frozenset({
+    140022010,  # new device
+    140022011,  # unusual device: QR/device confirmation required
+    140022014,  # expired ticket
+    140022015,  # kicked ticket
+    140022016,  # illegal ticket
+})
+
+
+@dataclasses.dataclass(slots=True)
+class TransportClosed:
+    """Queue item telling the engine that the socket ended."""
+
+    reason: str
+    error: str | None = None
+
+
+class QqTransport:
+    """One framed TCP connection to QQ's SSO endpoint."""
+
+    def __init__(
+        self,
+        host: str = "msfwifi.3g.qq.com",
+        port: int = 8080,
+        *,
+        connect_timeout: float = 10.0,
+        request_timeout: float = 30.0,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.connect_timeout = connect_timeout
+        self.request_timeout = request_timeout
+        self.d2_key = b""
+        self.events: asyncio.Queue[Any] = asyncio.Queue()
+        self._pending: dict[int, asyncio.Future[SsoResponse]] = {}
+        self._reader: asyncio.StreamReader | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        self._read_task: asyncio.Task[None] | None = None
+        self._connect_lock = asyncio.Lock()
+        self._terminated = True
+        self._intentional_close = False
+        self.closed_event = asyncio.Event()
+        self.closed_event.set()
+
+    # ------------------------------------------------------------------ state
+    @property
+    def connected(self) -> bool:
+        return self._writer is not None and not self._terminated and not self._writer.is_closing()
+
+    async def connect(self) -> None:
+        async with self._connect_lock:
+            if self.connected:
+                return
+            if self._read_task is not None and not self._read_task.done():
+                self._intentional_close = True
+                self._read_task.cancel()
+                await asyncio.gather(self._read_task, return_exceptions=True)
+            self._pending.clear()
+            self._intentional_close = False
+            self._terminated = False
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port),
+                    self.connect_timeout,
+                )
+            except (OSError, asyncio.TimeoutError) as error:
+                self._terminated = True
+                self.closed_event.set()
+                raise TransportError(f"cannot connect to {self.host}:{self.port}: {error}") from error
+            sock = writer.get_extra_info("socket")
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+            self._reader = reader
+            self._writer = writer
+            self.closed_event.clear()
+            self._read_task = asyncio.create_task(self._read_loop(), name="qsick-signature-reader")
+
+    async def close(self, reason: str = "closed") -> None:
+        """Close intentionally; no closed-event error is queued."""
+
+        self._intentional_close = True
+        await self._shutdown(reason, publish=False)
+
+    async def _shutdown(self, reason: str, *, publish: bool, error: str | None = None) -> None:
+        if self._terminated:
+            return
+        self._terminated = True
+        self.closed_event.set()
+        writer, self._writer = self._writer, None
+        self._reader = None
+        task, self._read_task = self._read_task, None
+        current = asyncio.current_task()
+        if task is not None and task is not current and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if writer is not None:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except (OSError, RuntimeError):
+                pass
+        failure = TransportError(error or f"QQ connection lost: {reason}")
+        for sequence, future in list(self._pending.items()):
+            self._pending.pop(sequence, None)
+            if not future.done():
+                future.set_exception(failure)
+        if publish:
+            self.events.put_nowait(TransportClosed(reason=reason, error=error))
+
+    # --------------------------------------------------------------- receiving
+    async def _read_loop(self) -> None:
+        reason = "connection closed"
+        error: str | None = None
+        try:
+            assert self._reader is not None
+            while True:
+                header = await self._reader.readexactly(4)
+                length = int.from_bytes(header, "big")
+                if length < 8 or length > MAX_FRAME:
+                    raise TransportError(f"invalid QQ frame length: {length}")
+                if self._terminated and self._intentional_close:
+                    return
+                payload = await self._reader.readexactly(length - 4)
+                try:
+                    response = sso.decode_response(payload, d2_key=self.d2_key)
+                except Exception as decode_error:  # noqa: BLE001
+                    raise TransportError(f"cannot decode QQ SSO frame: {decode_error}") from decode_error
+                future = self._pending.pop(response.sequence, None)
+                if future is not None and not future.done():
+                    future.set_result(response)
+                else:
+                    self.events.put_nowait(response)
+        except asyncio.CancelledError:
+            raise
+        except asyncio.IncompleteReadError as exc:
+            error = f"connection closed by QQ after {len(exc.partial)} trailing bytes"
+        except TransportError as exc:
+            error = str(exc)
+        except OSError as exc:
+            error = f"socket error: {exc}"
+        except Exception as exc:  # noqa: BLE001 - reader failures must not vanish
+            error = f"reader failed: {exc}"
+        finally:
+            await self._shutdown(reason, publish=not self._intentional_close, error=error)
+
+    # ---------------------------------------------------------------- sending
+    async def request(
+        self,
+        frame_bytes: bytes,
+        sequence: int,
+        *,
+        timeout: float | None = None,
+    ) -> SsoResponse:
+        if not self.connected or self._writer is None:
+            raise TransportError("not connected to QQ")
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[SsoResponse] = loop.create_future()
+        if sequence in self._pending:
+            raise TransportError(f"duplicate SSO sequence: {sequence}")
+        self._pending[sequence] = future
+        try:
+            self._writer.write(frame_bytes)
+            await self._writer.drain()
+        except (OSError, RuntimeError) as exc:
+            self._pending.pop(sequence, None)
+            raise TransportError(f"cannot send QQ frame: {exc}") from exc
+        try:
+            return await asyncio.wait_for(future, timeout or self.request_timeout)
+        except asyncio.TimeoutError as exc:
+            raise TransportError(f"timed out waiting for SSO sequence {sequence}") from exc
+        finally:
+            self._pending.pop(sequence, None)
+
+    async def next_event(self) -> Any:
+        return await self.events.get()
+
+
+class QqSsoClient:
+    """Login-oriented SSO client backed by :class:`QqTransport`."""
+
+    NEVER_SIGN = frozenset({"Heartbeat.Alive"})
+
+    def __init__(
+        self,
+        profile: AppProfile,
+        *,
+        signer: SignerClient | None = None,
+        sign_mode: str = "auto",
+        host: str = "msfwifi.3g.qq.com",
+        port: int = 8080,
+        guid: bytes = b"",
+        device_name: str = "",
+        uid: str = "",
+        uin: int = 0,
+        a2: bytes = b"",
+        d2: bytes = b"",
+        d2_key: bytes = b"",
+        connect_timeout: float = 10.0,
+        request_timeout: float = 30.0,
+        codec: WtLoginCodec | None = None,
+        server_public_key: bytes = SERVER_PUBLIC_KEY,
+    ) -> None:
+        self.profile = profile
+        self.signer = signer
+        self.sign_mode = sign_mode
+        if sign_mode not in ("auto", "required", "off"):
+            raise ValueError(f"unknown sign mode: {sign_mode!r}")
+        self.guid = guid
+        self.device_name = device_name
+        self.uid = uid
+        self.uin = int(uin)
+        self.a2 = a2
+        self.d2 = d2
+        self.d2_key = d2_key
+        self.codec = codec or WtLoginCodec(profile, server_public_key=server_public_key)
+        self.transport = QqTransport(
+            host,
+            port,
+            connect_timeout=connect_timeout,
+            request_timeout=request_timeout,
+        )
+        self.transport.d2_key = d2_key
+        self._sequence = sso.next_sequence()
+        self.last_signer_error: SignerError | None = None
+
+    # ---------------------------------------------------------------- state
+    @property
+    def connected(self) -> bool:
+        return self.transport.connected
+
+    @property
+    def events(self) -> asyncio.Queue[Any]:
+        return self.transport.events
+
+    def update_credentials(
+        self,
+        *,
+        uin: int | None = None,
+        uid: str | None = None,
+        a2: bytes | None = None,
+        d2: bytes | None = None,
+        d2_key: bytes | None = None,
+    ) -> None:
+        if uin is not None:
+            self.uin = int(uin)
+        if uid is not None:
+            self.uid = uid
+        if a2 is not None:
+            self.a2 = a2
+        if d2 is not None:
+            self.d2 = d2
+        if d2_key is not None:
+            self.d2_key = d2_key
+            self.transport.d2_key = d2_key
+
+    def clear_credentials(self) -> None:
+        self.a2 = b""
+        self.d2 = b""
+        self.d2_key = b""
+        self.uid = ""
+        self.transport.d2_key = b""
+
+    async def connect(self) -> None:
+        await self.transport.connect()
+
+    async def close(self, reason: str = "closed") -> None:
+        await self.transport.close(reason)
+
+    def _next_sequence(self) -> int:
+        self._sequence += 1
+        if self._sequence > 9_900_000:
+            self._sequence = 5_000_001
+        return self._sequence
+
+    # -------------------------------------------------------------- signing
+    async def _get_sec_info(self, command: str, sequence: int, payload: bytes) -> object | None:
+        self.last_signer_error = None
+        if self.signer is None or self.sign_mode == "off" or command in self.NEVER_SIGN:
+            return None
+        try:
+            return await self.signer.sign(
+                command,
+                sequence,
+                payload,
+                uin=self.uin,
+                guid=self.guid.hex(),
+                qua=self.profile.qua,
+                platform=self.profile.platform,
+            )
+        except SignerUnavailable as error:
+            self.last_signer_error = error
+            if self.sign_mode == "required":
+                raise
+            return None
+        except SignerError as error:
+            self.last_signer_error = error
+            if self.sign_mode == "required":
+                raise
+            return None
+
+    # -------------------------------------------------------------- service
+    async def call(
+        self,
+        command: str,
+        payload: bytes,
+        *,
+        request_type: str = "d2",
+        encrypt_type: str = "empty",
+        timeout: float | None = None,
+        sign: bool = True,
+    ) -> SsoResponse:
+        sequence = self._next_sequence()
+        sec_info = await self._get_sec_info(command, sequence, payload) if sign else None
+        frame_bytes = sso.build_sso_request(
+            self.profile,
+            command,
+            payload,
+            sequence=sequence,
+            uin=self.uin,
+            guid=self.guid,
+            a2=self.a2,
+            d2=self.d2,
+            d2_key=self.d2_key,
+            uid=self.uid,
+            request_type=request_type,
+            encrypt_type=encrypt_type,
+            sec_info=sec_info,
+            msg_type=32,
+        )
+        return await self.transport.request(frame_bytes, sequence, timeout=timeout)
+
+    @staticmethod
+    def _raise_retcode(response: SsoResponse, stage: str) -> None:
+        if response.ret_code != 0:
+            detail = response.extra or f"SSO retCode {response.ret_code}"
+            raise WtLoginError(
+                f"{stage} rejected: {detail}",
+                code=response.ret_code,
+                stage=stage,
+            )
+
+    # --------------------------------------------------------------- QR flow
+    async def fetch_qr(self, *, unusual_sig: bytes | None = None) -> QrCodeInfo:
+        packet = self.codec.build_trans_emp_fetch(self.guid, self.device_name, unusual_sig=unusual_sig)
+        response = await self.call("wtlogin.trans_emp", packet, encrypt_type="empty")
+        self._raise_retcode(response, "qr_fetch")
+        return self.codec.parse_qr_fetch(response.payload)
+
+    async def query_qr(self, token: bytes) -> QrStateInfo:
+        packet = self.codec.build_trans_emp_query(token)
+        response = await self.call("wtlogin.trans_emp", packet, encrypt_type="empty")
+        self._raise_retcode(response, "qr_poll")
+        return self.codec.parse_qr_state(response.payload)
+
+    async def login_tgtgt(
+        self,
+        *,
+        uin: int,
+        temp_password: bytes,
+        tgtgt_key: bytes,
+        no_pic_sig: bytes,
+    ) -> LoginCredentials:
+        keep_uin = self.uin
+        self.uin = int(uin)
+        try:
+            packet = self.codec.build_login_tgtgt(
+                uin=uin,
+                guid=self.guid,
+                device_name=self.device_name,
+                a1=temp_password,
+                tgtgt_key=tgtgt_key,
+                no_pic_sig=no_pic_sig,
+            )
+            response = await self.call("wtlogin.login", packet, encrypt_type="empty")
+            self._raise_retcode(response, "login")
+            credentials = self.codec.parse_login(response.payload, tgtgt_key=tgtgt_key)
+        except Exception:
+            self.uin = keep_uin
+            raise
+        self.update_credentials(
+            uin=credentials.uin or uin,
+            uid=credentials.uid,
+            a2=credentials.a2,
+            d2=credentials.d2,
+            d2_key=credentials.d2_key,
+        )
+        return credentials
+
+    async def refresh_a1(self, a1: bytes) -> EasyLoginResult:
+        """Exchange an A1 ticket for fresh A2/D2 tickets via PC easy-login."""
+
+        if not a1:
+            raise LoginRejected("A1 is required to refresh the online tickets")
+        if not self.uin or len(self.guid) != 16 or not self.device_name:
+            raise LoginRejected("device identity is incomplete for A1 refresh")
+        request, private_key = build_key_exchange_request(self.uin, self.guid)
+        response = await self.call(
+            KEY_EXCHANGE_COMMAND,
+            request,
+            request_type="d2",
+            encrypt_type="empty",
+        )
+        if response.ret_code != 0:
+            if self.last_signer_error is not None:
+                raise self.last_signer_error
+            raise WtLoginError(
+                f"key exchange rejected: {response.extra or response.ret_code}",
+                code=response.ret_code,
+                stage="a1_key_exchange",
+            )
+        session = parse_key_exchange_response(response.payload, private_key)
+        easy_request = build_easy_login_request(
+            self.profile,
+            self.uin,
+            self.guid,
+            self.device_name,
+            a1,
+            session,
+        )
+        response = await self.call(
+            EASY_LOGIN_COMMAND,
+            easy_request,
+            request_type="d2",
+            encrypt_type="empty",
+        )
+        if response.ret_code != 0:
+            if self.last_signer_error is not None:
+                raise self.last_signer_error
+            raise WtLoginError(
+                f"easy-login rejected: {response.extra or response.ret_code}",
+                code=response.ret_code,
+                stage="a1_easy_login",
+            )
+        try:
+            result = parse_easy_login_response(response.payload, session)
+        except WtLoginError as error:
+            # An unsigned fallback can make a valid A1 look like an invalid
+            # ticket.  Never let that path clear the stored session.
+            if self.last_signer_error is not None:
+                raise self.last_signer_error from error
+            code = error.code or 0
+            if code in _A1_CLEAR_CODES:
+                raise LoginRejected(str(error), code=code) from error
+            raise A1RefreshError(
+                str(error),
+                code=code,
+                title=error.title,
+            ) from error
+        self.update_credentials(
+            a2=result.a2,
+            d2=result.d2,
+            d2_key=result.d2_key,
+        )
+        return result
+
+    # ------------------------------------------------------------- online
+    async def info_sync(self) -> SsoResponse:
+        payload = sso.build_info_sync(self.profile, self.guid, self.device_name)
+        return await self.call(
+            "trpc.msg.register_proxy.RegisterProxy.SsoInfoSync",
+            payload,
+            encrypt_type="d2",
+        )
+
+    async def register_online(self) -> SsoResponse:
+        payload = sso.build_register(self.profile, self.guid, self.device_name)
+        return await self.call(
+            "trpc.qq_new_tech.status_svc.StatusService.Register",
+            payload,
+            encrypt_type="d2",
+        )
+
+    async def heartbeat_status(self) -> SsoResponse:
+        return await self.call(
+            "trpc.qq_new_tech.status_svc.StatusService.SsoHeartBeat",
+            sso.build_heartbeat(),
+            encrypt_type="d2",
+        )
+
+    async def heartbeat_alive(self) -> SsoResponse:
+        return await self.call(
+            "Heartbeat.Alive",
+            b"\x00\x00\x00\x04",
+            request_type="simple",
+            encrypt_type="none",
+            timeout=10.0,
+            sign=False,
+        )
+
+    async def unregister(self) -> SsoResponse:
+        payload = sso.build_unregister(self.profile, self.device_name)
+        return await self.call(
+            "trpc.qq_new_tech.status_svc.StatusService.UnRegister",
+            payload,
+            encrypt_type="d2",
+        )
+
+
+def make_guid() -> bytes:
+    return os.urandom(16)
+
+
+__all__ = [
+    "MAX_FRAME",
+    "QqSsoClient",
+    "QqTransport",
+    "TransportClosed",
+    "make_guid",
+]

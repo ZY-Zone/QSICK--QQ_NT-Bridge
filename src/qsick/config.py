@@ -107,7 +107,8 @@ class WebUIConfig:
 @dataclass(slots=True)
 class TransportConfig:
     """``mock`` runs a synthetic QQ; ``pipe`` attaches to the native payload; ``headless``
-    attaches to the headless client instances under ``headless_root``."""
+    attaches to the headless client instances under ``headless_root``; ``signature`` runs
+    the pure-protocol, qskey-signed transport managed by the signature instance."""
 
     # Default is `headless`, not `mock`.
     #

@@ -24,6 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default="", help="path to qsick.json")
     parser.add_argument("--mock", action="store_true", help="run the synthetic QQ runtime")
     parser.add_argument("--pipe", action="store_true", help="attach to the native payload")
+    parser.add_argument("--signature", action="store_true",
+                        help="run the pure-protocol signature transport")
     parser.add_argument("--log-level", default="", help="TRACE/DEBUG/INFO/WARN/ERROR")
     parser.add_argument("--data-dir", default="", help="override the data directory")
     parser.add_argument("--no-serve", action="store_true", help="run without HTTP/WebUI (tests)")
@@ -32,12 +34,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def apply_args(config: RuntimeConfig, args: argparse.Namespace) -> RuntimeConfig:
-    if args.mock and args.pipe:
-        raise SystemExit("choose one of --mock / --pipe")
+    selected = [name for name, enabled in
+                (("--mock", args.mock), ("--pipe", args.pipe), ("--signature", args.signature))
+                if enabled]
+    if len(selected) > 1:
+        raise SystemExit(f"choose one of {', '.join(selected)}")
     if args.mock:
         config.transport.mode = "mock"
     if args.pipe:
         config.transport.mode = "pipe"
+    if args.signature:
+        config.transport.mode = "signature"
     if args.log_level:
         config.log.level = args.log_level.upper()
     if args.data_dir:

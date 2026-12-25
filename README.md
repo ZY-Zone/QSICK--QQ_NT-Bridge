@@ -47,6 +47,7 @@
 | 扩展 | [pipe-js-bridge.md](docs/pipe-js-bridge.md)                               | 在 QQ 进程内执行 JavaScript 并导出 API 的通道与边界        |
 | 扩展 | [service-method-findings.md](docs/service-method-findings.md)             | `service_methods` 四项能力的实测记录与参数形状            |
 | 面板 | [webui.md](docs/webui.md)                                                 | 面板页面、仪表盘图表、登录密码、缓存清理与 JSON 接口               |
+| 协议 | [signature-mode.md](docs/signature-mode.md)                               | 签名模式：纯协议登录/消息、单签名实例、启动模式与 qskey 登录记录          |
 | 其余 | [headless-capabilities.md](docs/headless-capabilities.md)                 | （已弃用）headless 宿主的能力边界与已知限制                  |
 | 其余 | [headless-events.md](docs/headless-events.md)                             | 事件从哪来：哪些有、哪些缺通道、为什么（对 pipe 同样适用）            |
 | 其余 | [onebot-action-audit-summary.md](docs/onebot-action-audit-summary.md)     | 2026-11-11 动作实现状态的静态审计结论                    |
