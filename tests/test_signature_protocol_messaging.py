@@ -2580,6 +2580,66 @@ async def test_send_private_forward_uses_self_uid_in_long_msg_node(
             await engine.wait_done(timeout=5)
 
 
+async def test_forward_preview_title_uses_the_source_chat_name(
+    tmp_path: Path,
+) -> None:
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine, events = await _start_online(server, tmp_path)
+        try:
+            await server.push(
+                MSG_PUSH_COMMAND,
+                private_push(
+                    from_uin=20001,
+                    from_uid="u_bob",
+                    to_uin=server.uin,
+                    name="Bob",
+                    msg_uid=555555555563,
+                    seq=49,
+                    elements=[_elem_text("seed")],
+                ),
+            )
+            await _wait_envelope(events, "message.private")
+            before = len(server.requests)
+            await engine.send(
+                "send_private_forward_msg",
+                {
+                    "user_id": 20001,
+                    # Same shape as the gotmsginfo plugin: a chat object, not
+                    # a pre-rendered title string.
+                    "source": {"type": "private", "id": server.uin},
+                    "messages": [
+                        {
+                            "type": "node",
+                            "data": {
+                                "user_id": 20002,
+                                "name": "Bob",
+                                "content": [
+                                    {"type": "text", "data": {"text": "title test"}}
+                                ],
+                            },
+                        }
+                    ],
+                },
+            )
+            request = next(
+                item
+                for item in server.requests[before:]
+                if item["command"] == "MessageSvc.PbSendMsg"
+            )
+            fields = pb_fields(request["payload"])
+            body = pb_fields(pb_first(fields, 3).as_bytes())
+            item = pb_fields(pb_first(body, 1).as_bytes())
+            elems = [pb_fields(entry.as_bytes()) for entry in item.get(2, [])]
+            rich = pb_fields(pb_first(elems[0], 12).as_bytes())
+            xml = zlib.decompress(pb_first(rich, 1).as_bytes()[1:]).decode("utf-8")
+            assert ">Fake Nickname的聊天记录</title>" in xml
+            assert 'name="Fake Nickname的聊天记录"' in xml
+            assert "{'type': 'private'" not in xml
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
 async def test_upload_forward_only_does_not_send_a_chat_message(
     tmp_path: Path,
 ) -> None:

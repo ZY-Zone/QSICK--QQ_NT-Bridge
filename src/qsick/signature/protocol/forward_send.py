@@ -263,6 +263,82 @@ class ForwardSender:
             raise MessageSendError("forward.send requires a target chat")
         return target
 
+    def _name_for_group(self, group_id: int) -> str:
+        """Find a group display name in the recent message cache."""
+
+        for record in reversed(tuple(self._messages.records.values())):
+            if record.chat_type != "group" or int(record.chat_id) != group_id:
+                continue
+            name = str(record.chat_name or "").strip()
+            if name:
+                return name
+        return ""
+
+    def _name_for_peer(self, uin: int) -> str:
+        """Best-effort display name for a private-chat peer."""
+
+        name = str(self._messages.name_by_uin.get(uin) or "").strip()
+        if name:
+            return name
+        for record in reversed(tuple(self._messages.records.values())):
+            if int(record.sender_uin) != uin:
+                continue
+            name = str(
+                record.sender_card or record.sender_nickname or ""
+            ).strip()
+            if name:
+                return name
+        return ""
+
+    def _source_title(self, source: Any, *, target_is_group: bool) -> str:
+        """Resolve the forward preview's title.
+
+        QQ titles a private forward as ``<source chat name>的聊天记录``; a
+        group source uses its group name.  OneBot/internal callers may pass the
+        source as a chat object (``{"type": "private", "id": ...}``), so
+        stringifying it would leak the mapping into the card title.
+        """
+
+        if isinstance(source, Mapping):
+            kind = str(
+                source.get("type") or source.get("chat_type") or ""
+            ).strip().lower()
+            raw_id = None
+            for key in ("id", "chat_id", "user_id", "group_id", "uin"):
+                value = source.get(key)
+                if value not in (None, ""):
+                    raw_id = value
+                    break
+            try:
+                source_id = int(raw_id) if raw_id is not None else 0
+            except (TypeError, ValueError):
+                source_id = 0
+
+            name = ""
+            if source_id:
+                if kind == "group":
+                    name = self._name_for_group(source_id)
+                elif source_id == self._messages.self_uin:
+                    name = str(self._messages.self_nickname or "").strip()
+                else:
+                    name = self._name_for_peer(source_id)
+            if not name:
+                name = str(
+                    source.get("name") or source.get("title") or ""
+                ).strip()
+            if name:
+                return name if name.endswith("聊天记录") else f"{name}的聊天记录"
+            if kind == "group":
+                return "群聊的聊天记录"
+            if kind in ("private", "friend"):
+                return "聊天记录"
+            return "群聊的聊天记录" if target_is_group else "聊天记录"
+
+        text = str(source or "").strip()
+        if text:
+            return text
+        return "群聊的聊天记录" if target_is_group else "聊天记录"
+
     async def _resolve_target_uid(
         self, client: QqSsoClient, target: ForwardTarget | None
     ) -> str:
@@ -786,10 +862,9 @@ class ForwardSender:
         preview = params.get("forward") if isinstance(
             params.get("forward"), Mapping
         ) else {}
-        source = str(
-            params.get("source")
-            or preview.get("source")
-            or ("群聊的聊天记录" if target.is_group else "聊天记录")
+        source = self._source_title(
+            params.get("source") or preview.get("source"),
+            target_is_group=target.is_group,
         )
         summary = str(
             params.get("summary")
