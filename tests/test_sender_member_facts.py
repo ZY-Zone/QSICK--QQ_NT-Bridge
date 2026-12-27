@@ -1,7 +1,7 @@
-"""消息事件的 sender 补 sex/age/level/title：只从成员事实缓存取，取不到就不写。
+"""消息事件的 sender 补 nickname/card/role 与 sex/age/level/title，取不到就不编造。
 
-这四项**不在**消息事件里（原生消息只有名片与昵称），只出现在群成员列表/成员详情里。做法是：
-任何人查过一次成员列表/成员详情，运行时就记下这几项；之后同一个人的群消息事件带上它们。
+这些成员资料只出现在群成员列表/成员详情里。做法是：任何人查过一次成员列表/成员详情，
+运行时就记下这些字段；之后同一个人的群消息事件带上它们。
 
 为什么不补 sex/age 就完事、也不给默认值：OneBot 的 sender 里这些是可选项，写一个 `0` / `""`
 会让消费者以为"查到了、就是 0 岁 / 没有头衔"，比缺失更容易误用。
@@ -62,6 +62,33 @@ async def test_partial_facts_only_fill_what_is_known():
         assert key not in event["sender"], key
 
 
+async def test_member_facts_fill_missing_sender_identity():
+    facts = {"nickname": "CachedNick", "card": "CachedCard", "role": "admin"}
+    event = await _mapper(facts).message(
+        _message(sender_name="", card="", role="member")
+    )
+    assert event["sender"]["nickname"] == "CachedNick"
+    assert event["sender"]["card"] == "CachedCard"
+    assert event["sender"]["role"] == "admin"
+
+
+async def test_member_facts_keep_explicit_identity_and_replace_card_fallback():
+    facts = {"nickname": "CachedNick", "card": "CachedCard", "role": "owner"}
+    explicit = await _mapper(facts).message(
+        _message(sender_name="Explicit", card="ExplicitCard", role="admin")
+    )
+    assert explicit["sender"]["nickname"] == "Explicit"
+    assert explicit["sender"]["card"] == "ExplicitCard"
+    assert explicit["sender"]["role"] == "admin"
+
+    fallback = await _mapper(facts).message(
+        _message(sender_name="CardName", card="CardName", role="member")
+    )
+    assert fallback["sender"]["nickname"] == "CachedNick"
+    assert fallback["sender"]["card"] == "CardName"
+    assert fallback["sender"]["role"] == "owner"
+
+
 async def test_a_private_message_never_gets_group_member_facts():
     """这四项是群成员数据；私聊消息里没有"群成员"这回事。"""
     facts = {"sex": "female", "age": 21, "level": "42", "title": "x"}
@@ -75,11 +102,16 @@ def test_the_cache_is_bounded_and_scoped_per_account():
 
     runtime = SimpleNamespace(_member_facts={}, MEMBER_FACTS_MAX=2)
     members = [
-        {"user_id": 11, "sex": "male", "age": 20, "level": "3", "title": ""},
+        {
+            "user_id": 11, "sex": "male", "age": 20, "level": "3", "title": "",
+            "nickname": "Nick", "role": "admin",
+        },
         {"user_id": 12, "sex": "female", "age": 21, "level": "4", "title": "t"},
     ]
     assert Runtime.note_members(runtime, ACCOUNTS.account, 2169010946, members) == 2
     assert Runtime.member_facts(runtime, ACCOUNTS.account, 2169010946, 11)["level"] == "3"
+    assert Runtime.member_facts(runtime, ACCOUNTS.account, 2169010946, 11)["nickname"] == "Nick"
+    assert Runtime.member_facts(runtime, ACCOUNTS.account, 2169010946, 11)["role"] == "admin"
     # 另一个号看到的是另一份事实，不会串台
     assert Runtime.member_facts(runtime, ACCOUNTS.other, 2169010946, 11) is None
     # 上限生效：再记一个就淘汰最早的

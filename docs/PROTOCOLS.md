@@ -196,6 +196,11 @@ server 同时提供两种传输）；写不同地址时**各自起一个** serve
 pipe 的原始 OLPush 通道已接到 `runtime.feed_packet`；灰条/群文件通知也复用现有提取器，
 不再只在 headless 启用。纯灰条不作为聊天消息转发，群文件上传通知与文件消息共存。
 
+签名模式没有原生灰条元素：已知灰条事件由 OLPush 映射器以 `gray_tip_channel=False`
+重建；签名消息层另外从群聊 `file` 元素派生 `notice.group_upload`。上述群文件通知已
+在目标账号的 OneBot 与 Milky 事件流上实测；在线文件元素和未知灰条仍是独立限制。
+详见 [signature-event-parity.md](signature-event-parity.md)。
+
 Milky 消息事件提供顶层 `group_member` 并保留可识别的 temp 场景；撤回使用真正的 `msg_seq`
 而非消息 ID，无法取得的操作者不冒充发送者。好友请求保留原始 UID。管理员任免方向已修复。
 

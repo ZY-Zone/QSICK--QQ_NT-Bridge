@@ -53,9 +53,7 @@
 39,OneBot v11,群信息,群分享链接,get_group_share_link,"{""group_id"": 2169010946, ""account"": 3905548034}",失败,401,,"get_group_share_link: ActionError: Service response is missing result
     at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
     at badResult (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:37"
-40,OneBot v11,群信息,群荣誉信息,get_group_honor_info,"{""group_id"": 2169010946, ""type"": ""all"", ""account"": 3905548034}",失败,314,,"group honor: ActionError: Group honors are fetched over HTTP with qun.qq.com cookies (NapCat WebApi.getGroupHonorInfo); no kernel equivalent
-    at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
-    at executeInner (D:\projects\QSICK\headl"
+40,OneBot v11,群信息,群荣誉信息,get_group_honor_info,"{""group_id"": 2169010946, ""type"": ""all"", ""account"": 3905548034}",成功,3385,,2026-12-27 重测成功：qun.qq.com interactive SPA JSON API（honor_talkative/honor_continuous/honor_emotion）；旧 window.__INITIAL_STATE__ 已移除。测试 tests/test_qun_web.py；证据 ../../QSICK-sign/logs/live-group-honor-20261227.txt
 41,OneBot v11,群信息,群被忽略的加群请求,get_group_ignore_add_request,"{""account"": 3905548034}",失败,305,,"get_group_ignore_add_request: ActionError: Unsupported operation: get_group_ignore_add_request
     at fail (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources\app\headless_actions.cjs:33:50)
     at executeInner (D:\projects\QSICK\headlessClient\Pipe\versions\9.9.33-52230\resources"

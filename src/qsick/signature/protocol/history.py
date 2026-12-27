@@ -3,8 +3,8 @@
 Group history uses ``SsoGetGroupMsg`` over sequence windows.  Private history
 uses ``SsoGetRoamMsg`` for the latest page (NT sequences are conversation-wide
 and cannot bootstrap an unknown conversation) and ``SsoGetC2cMsg`` with an
-anchor once one is known.  All requests are spaced and capped like the
-reference QQNT client to avoid server-side rate limiting.
+anchor once one is known.  All requests are spaced and capped like the QQNT
+client to avoid server-side rate limiting.
 """
 
 from __future__ import annotations
@@ -118,12 +118,15 @@ class MessageHistory:
         anchor = int(message_seq or 0)
         if anchor <= 0:
             try:
-                info = await self._directory.send(client, "group.info", {"group_id": group_id})
+                info = await self._directory.send(
+                    client,
+                    "group.info",
+                    {"group_id": group_id, "no_cache": True},
+                )
             except MessageSendError:
                 info = {}
             anchor = int(info.get("latest_seq") or 0)
-            if anchor <= 0:
-                anchor = self._messages.latest_group_seq(group_id)
+            anchor = max(anchor, self._messages.latest_group_seq(group_id))
             if anchor <= 0:
                 raise MessageSendError(f"group {group_id} has no known message sequence")
         messages = await self._walk_back(

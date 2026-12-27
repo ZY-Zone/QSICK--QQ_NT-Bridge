@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +17,7 @@ from qsick.signature.protocol.directory import (
     _group_list_request,
     _group_members_request,
     _parse_friend_page,
+    _parse_friend_sns,
     _parse_groups,
     _parse_members,
     _stranger_info_request,
@@ -63,7 +67,8 @@ def _group_body() -> bytes:
 
 
 def _member_body(*, cookie: bytes = b"", uin: int = 10001,
-                 permission: int = 0, uid: str = "u_member") -> bytes:
+                 permission: int = 0, uid: str = "u_member",
+                 shut_up_timestamp: int = 0) -> bytes:
     ident = pb_string(2, uid) + pb_varint(4, uin)
     member = (
         pb_message(1, ident)
@@ -74,6 +79,7 @@ def _member_body(*, cookie: bytes = b"", uin: int = 10001,
         + pb_varint(100, 1700000001)
         + pb_varint(101, 1700000002)
         + pb_varint(107, permission)
+        + (pb_varint(102, shut_up_timestamp) if shut_up_timestamp else b"")
     )
     body = pb_varint(1, 123456) + pb_message(2, member)
     if cookie:
@@ -146,6 +152,44 @@ def _stranger_body(uin: int = 10001) -> bytes:
     return pb_message(1, inner)
 
 
+def _group_detail_body(
+    *,
+    privilege_flag: int = 0,
+    group_flag_ext4: int = 1,
+    add_type: int = 4,
+    question: str = "Q",
+    answer: str = "A",
+    no_finger_open: int = 0,
+    no_code_finger_open: int = 1,
+) -> bytes:
+    results = (
+        pb_string(1, "u_owner")
+        + pb_varint(7, add_type)
+        + pb_string(24, question)
+        + pb_string(25, answer)
+        + pb_varint(56, privilege_flag)
+        + pb_varint(82, no_finger_open)
+        + pb_varint(83, no_code_finger_open)
+        + pb_varint(101, group_flag_ext4)
+    )
+    group_info = pb_varint(1, 123456) + pb_message(3, results)
+    return pb_message(1, group_info)
+
+
+def _group_ext_body(
+    *,
+    group_id: int = 123456,
+    switch: int = 1,
+    examine: int = 0,
+) -> bytes:
+    item = (
+        pb_varint(1, group_id)
+        + pb_varint(2, 0)
+        + pb_message(3, pb_varint(29, switch) + pb_varint(30, examine))
+    )
+    return pb_message(1, item)
+
+
 class FakeClient:
     def __init__(self, *responses: bytes, sign_mode: str = "auto") -> None:
         self.responses = list(responses)
@@ -192,7 +236,9 @@ def test_group_and_friend_request_shapes() -> None:
     assert oidb.field_int(friends, 6) == 1
     assert oidb.field_int(friends, 7) == 0x7FFFFFFF
     assert oidb.field_bytes(friends, 5) == b"page"
-    assert oidb.repeated_ints(friends, 10002) == [13578, 13579, 13573, 13572, 13568]
+    assert oidb.repeated_ints(friends, 10002) == [
+        13578, 13579, 13573, 13572, 13568, 13580,
+    ]
     assert oidb.repeated_ints(friends, 10003) == [4051]
 
     uin_request = pb_fields(_stranger_info_request(10001))
@@ -233,6 +279,29 @@ def test_group_and_member_response_parsing() -> None:
     assert owner[0]["role"] == "owner"
 
 
+def test_group_members_preserve_uid_only_rows() -> None:
+    members, _, _ = _parse_members(
+        _member_body(uin=0, uid="u_uid_only"), 123456,
+    )
+    assert len(members) == 1
+    assert members[0]["user_id"] == 0
+    assert members[0]["uin"] == 0
+    assert members[0]["uid"] == "u_uid_only"
+
+
+async def test_directory_group_member_list_preserves_uid_only_rows() -> None:
+    client = FakeClient(
+        _oidb_reply(0xFE7, 3, _member_body(uin=0, uid="u_uid_only")),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client, "group.members", {"group_id": 123456},
+    )
+    assert len(result["members"]) == 1
+    member = result["members"][0]
+    assert member["user_id"] == 0
+    assert member["uid"] == "u_uid_only"
+
+
 def test_friend_map_decoding_and_zero_category_id() -> None:
     friends, categories, cookie, is_end = _parse_friend_page(_friend_body())
     assert cookie == b""
@@ -261,7 +330,39 @@ def test_friend_sns_flags_are_preserved_with_presence_semantics() -> None:
         "isSpecialCareOpen": True,
         "isSpecialCareZone": False,
     }
-    assert friends[1]["_sns_flags"] == {"isMsgDisturb": False}
+    assert friends[1]["_sns_flags"] == {
+        "isMsgDisturb": False,
+        "isSpecialCareOpen": False,
+        "isSpecialCareZone": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (b"\x00\x00\x00\x01\x00\xff\x00\x00", True),
+        (b"\x00\x00\x00\x01\x00\x00\x00\x00", False),
+        (b"\xff\xff\xff\xff", False),
+    ],
+)
+def test_friend_sns_msg_disturb_uses_any_ff_after_offset_four(
+    raw: bytes, expected: bool,
+) -> None:
+    entry = pb_fields(
+        pb_message(10002, pb_varint(1, 13579) + pb_bytes(2, raw))
+    )
+    flags = _parse_friend_sns(entry)
+    assert flags["isMsgDisturb"] is expected
+    assert flags["isSpecialCareOpen"] is False
+    assert flags["isSpecialCareZone"] is False
+
+
+def test_friend_sns_missing_flags_default_false() -> None:
+    assert _parse_friend_sns({}) == {
+        "isMsgDisturb": False,
+        "isSpecialCareOpen": False,
+        "isSpecialCareZone": False,
+    }
 
 
 async def test_directory_group_cache_member_paging_and_admin_filter() -> None:
@@ -292,6 +393,31 @@ async def test_directory_group_cache_member_paging_and_admin_filter() -> None:
     assert [item["user_id"] for item in admins["members"]] == [10001]
     count = await directory.send(client, "group.member_count", {"group_id": 123456})
     assert count == {"group_id": 123456, "member_count": 12}
+
+
+async def test_group_shut_list_filters_currently_muted_members() -> None:
+    future = int(time.time()) + 3600
+    past = int(time.time()) - 10
+    client = FakeClient(
+        _oidb_reply(
+            0xFE7, 3,
+            _member_body(
+                cookie=b"next",
+                uin=10001,
+                shut_up_timestamp=future,
+            ),
+        ),
+        _oidb_reply(
+            0xFE7, 3,
+            _member_body(uin=10002, shut_up_timestamp=past),
+        ),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client, "group.shut_list", {"group_id": 123456},
+    )
+    assert [item["user_id"] for item in result["members"]] == [10001]
+    assert result["members"][0]["shut_up_timestamp"] == future
+    assert result["members"][0]["shut_up_time"] == future
 
 
 async def test_directory_friend_categories_and_stranger_uid_path() -> None:
@@ -337,8 +463,8 @@ async def test_directory_friend_relations_reports_sns_facts_honestly() -> None:
         "isBlock": None,
         "isBlocked": None,
         "isMsgDisturb": False,
-        "isSpecialCareOpen": None,
-        "isSpecialCareZone": None,
+        "isSpecialCareOpen": False,
+        "isSpecialCareZone": False,
     }
     # The private SNS carrier must not leak into normal friend-list rows.
     listed = await directory.send(client, "friend.list", {})
@@ -427,6 +553,43 @@ async def test_group_notices_maps_oidb_event_type() -> None:
     request = pb_fields(oidb.field_bytes(pb_fields(client.calls[0][1]), 4))
     assert oidb.field_int(request, 1) == 10
     assert oidb.field_int(request, 2) == 0
+
+
+async def test_group_notices_follows_next_sequence_until_end() -> None:
+    first = pb_varint(1, 999)
+    second = pb_varint(1, 500)
+    page_one = pb_message(1, first) + pb_varint(2, 500)
+    page_two = pb_message(1, second) + pb_varint(4, 1)
+    client = FakeClient(
+        _oidb_reply(0x10C0, 1, page_one),
+        _oidb_reply(0x10C0, 1, page_two),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client, "group.notices", {"count": 10, "doubt": False},
+    )
+    assert result["count"] == 2
+    assert [row["flag"] for row in result["notifies"]] == ["999", "500"]
+    assert len(client.calls) == 2
+    first_request = pb_fields(oidb.field_bytes(pb_fields(client.calls[0][1]), 4))
+    second_request = pb_fields(oidb.field_bytes(pb_fields(client.calls[1][1]), 4))
+    assert oidb.field_int(first_request, 1) == 10
+    assert oidb.field_int(first_request, 2) == 0
+    assert oidb.field_int(second_request, 1) == 9
+    assert oidb.field_int(second_request, 2) == 500
+
+
+async def test_group_notices_stops_on_repeated_cursor() -> None:
+    page_one = pb_message(1, pb_varint(1, 1)) + pb_varint(2, 100)
+    page_two = pb_message(1, pb_varint(1, 2)) + pb_varint(2, 100)
+    client = FakeClient(
+        _oidb_reply(0x10C0, 1, page_one),
+        _oidb_reply(0x10C0, 1, page_two),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client, "group.notices", {"count": 10, "doubt": False},
+    )
+    assert [row["flag"] for row in result["notifies"]] == ["1", "2"]
+    assert len(client.calls) == 2
 
 
 async def test_group_share_ark_returns_server_ark() -> None:
@@ -564,6 +727,884 @@ async def test_group_file_download_builds_encoded_url() -> None:
     assert oidb.field_text(download_req, 4) == "/abc"
 
 
+def _group_file_listing_body() -> bytes:
+    file_info = (
+        pb_string(1, "/file-1")
+        + pb_string(2, "display.txt")
+        + pb_varint(3, 12)
+        + pb_varint(4, 102)
+        + pb_varint(6, 1700000000)
+        + pb_varint(7, 0)
+        + pb_varint(8, 1700000001)
+        + pb_varint(9, 3)
+        + pb_string(14, "Alice")
+        + pb_varint(15, 10001)
+        + pb_string(16, "/")
+    )
+    folder_info = (
+        pb_string(1, "/folder-1")
+        + pb_string(2, "/")
+        + pb_string(3, "Docs")
+        + pb_varint(4, 1700000002)
+        + pb_varint(5, 1700000003)
+        + pb_varint(6, 10002)
+        + pb_string(7, "Bob")
+        + pb_varint(8, 4)
+    )
+    listing = (
+        pb_varint(1, 0)
+        + pb_varint(4, 1)
+        + pb_message(5, pb_varint(1, 1) + pb_message(3, file_info))
+        + pb_message(5, pb_varint(1, 2) + pb_message(2, folder_info))
+        + pb_varint(7, 2)
+        + pb_varint(13, 2)
+    )
+    return pb_message(2, listing)
+
+
+async def test_group_file_list_returns_files_and_folders() -> None:
+    client = FakeClient(_oidb_reply(0x6D8, 1, _group_file_listing_body()))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "group.file.list",
+        {"group_id": 123456, "folder_id": "/"},
+    )
+    assert result["group_id"] == 123456
+    assert result["folder_id"] == "/"
+    assert result["is_end"] is True
+    assert result["all_file_count"] == 2
+    assert result["next_index"] == 2
+    assert [entry["file_id"] for entry in result["files"]] == ["/file-1"]
+    assert [entry["file_id"] for entry in result["folders"]] == ["/folder-1"]
+
+    file_entry = result["files"][0]
+    assert file_entry["is_folder"] is False
+    assert file_entry["file_name"] == "display.txt"
+    assert file_entry["parent_folder_id"] == "/"
+    assert file_entry["file_size"] == 12
+    assert file_entry["bus_id"] == 102
+    assert file_entry["upload_time"] == 1700000000
+    assert file_entry["dead_time"] == 0
+    assert file_entry["download_times"] == 3
+    assert file_entry["uploader"] == 10001
+    assert file_entry["uploader_name"] == "Alice"
+
+    folder_entry = result["folders"][0]
+    assert folder_entry["is_folder"] is True
+    assert folder_entry["file_name"] == "Docs"
+    assert folder_entry["parent_folder_id"] == "/"
+    assert folder_entry["upload_time"] == 1700000002
+    assert folder_entry["modify_time"] == 1700000003
+    assert folder_entry["uploader"] == 10002
+    assert folder_entry["uploader_name"] == "Bob"
+    assert folder_entry["total_file_count"] == 4
+
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x6d8_1"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x6D8
+    assert oidb.field_int(envelope, 2) == 1
+    assert oidb.field_int(envelope, 12) == 1
+    request = _oidb_request_body(payload)
+    listing_req = pb_fields(oidb.field_bytes(request, 2))
+    assert oidb.field_int(listing_req, 1) == 123456
+    assert oidb.field_int(listing_req, 2) == 7
+    assert oidb.field_text(listing_req, 3) == "/"
+    assert oidb.field_int(listing_req, 5) == 50
+    assert oidb.field_int(listing_req, 9) == 1
+    assert oidb.field_int(listing_req, 13) == 0
+    assert oidb.field_int(listing_req, 17) == 2
+    assert oidb.field_int(listing_req, 18) == 0
+
+
+async def test_get_group_files_keeps_folder_entries_in_files() -> None:
+    client = FakeClient(_oidb_reply(0x6D8, 1, _group_file_listing_body()))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "get_group_files",
+        {"group_id": 123456, "parent_folder_id": "/docs"},
+    )
+    assert [entry["file_id"] for entry in result["files"]] == [
+        "/file-1", "/folder-1",
+    ]
+    assert result["files"][1]["is_folder"] is True
+    assert [entry["file_id"] for entry in result["folders"]] == ["/folder-1"]
+    request = _oidb_request_body(client.calls[0][1])
+    listing_req = pb_fields(oidb.field_bytes(request, 2))
+    assert oidb.field_text(listing_req, 3) == "/docs"
+
+
+async def test_group_file_list_dispatches_by_item_type() -> None:
+    file_info = pb_string(1, "/file-typed") + pb_string(2, "typed.txt")
+    decoy_folder = pb_string(1, "/decoy-folder") + pb_string(3, "Decoy")
+    decoy_file = pb_string(1, "/decoy-file") + pb_string(2, "decoy.txt")
+    listing = (
+        pb_varint(1, 0)
+        + pb_varint(4, 1)
+        # type=1 must win even when a folder submessage is also present.
+        + pb_message(
+            5,
+            pb_varint(1, 1)
+            + pb_message(2, decoy_folder)
+            + pb_message(3, file_info),
+        )
+        # type=2 must remain a folder descriptor even if only file data came.
+        + pb_message(5, pb_varint(1, 2) + pb_message(3, decoy_file))
+    )
+    client = FakeClient(_oidb_reply(0x6D8, 1, pb_message(2, listing)))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "group.file.list",
+        {"group_id": 123456, "folder_id": "/"},
+    )
+    assert [entry["file_id"] for entry in result["files"]] == ["/file-typed"]
+    assert result["folders"] == []
+
+
+async def test_group_folder_create_uses_oidb_0x6d7_0() -> None:
+    create_rsp = pb_message(1, pb_varint(1, 0))
+    client = FakeClient(_oidb_reply(0x6D7, 0, create_rsp))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "group.folder.create",
+        {"group_id": 123456, "folder_name": "Docs"},
+    )
+    assert result == {"group_id": 123456, "folder_name": "Docs"}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x6d7_0"
+    request = _oidb_request_body(payload)
+    create = pb_fields(oidb.field_bytes(request, 1))
+    assert oidb.field_int(create, 1) == 123456
+    assert 2 not in create
+    assert oidb.field_text(create, 3) == "/"
+    assert oidb.field_text(create, 4) == "Docs"
+
+
+async def test_group_folder_delete_and_rename_use_0x6d7_subcommands() -> None:
+    client = FakeClient(
+        _oidb_reply(0x6D7, 1, pb_message(2, pb_varint(1, 0))),
+        _oidb_reply(0x6D7, 2, pb_message(3, pb_varint(1, 0))),
+    )
+    directory = Directory(AppProfile.for_platform("linux"))
+
+    deleted = await directory.send(
+        client,
+        "delete_group_file_folder",
+        {"group_id": 123456, "folder_id": "/folder-1"},
+    )
+    assert deleted == {"group_id": 123456, "folder_id": "/folder-1"}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x6d7_1"
+    delete_req = pb_fields(oidb.field_bytes(_oidb_request_body(payload), 2))
+    assert oidb.field_int(delete_req, 1) == 123456
+    assert 2 not in delete_req
+    assert oidb.field_text(delete_req, 3) == "/folder-1"
+
+    renamed = await directory.send(
+        client,
+        "rename_group_file_folder",
+        {"group_id": 123456, "folder_id": "/folder-1", "new_name": "Docs2"},
+    )
+    assert renamed == {
+        "group_id": 123456,
+        "folder_id": "/folder-1",
+        "folder_name": "Docs2",
+    }
+    command, payload, _ = client.calls[1]
+    assert command == "OidbSvcTrpcTcp.0x6d7_2"
+    rename_req = pb_fields(oidb.field_bytes(_oidb_request_body(payload), 3))
+    assert oidb.field_int(rename_req, 1) == 123456
+    assert 2 not in rename_req
+    assert oidb.field_text(rename_req, 3) == "/folder-1"
+    assert oidb.field_text(rename_req, 4) == "Docs2"
+
+
+async def test_group_file_system_info_uses_count_and_space_subrequests() -> None:
+    count_rsp = (
+        pb_varint(1, 0)
+        + pb_varint(4, 7)
+        + pb_varint(5, 0)
+        + pb_varint(6, 10000)
+        + pb_varint(7, 0)
+    )
+    space_rsp = (
+        pb_varint(1, 0)
+        + pb_varint(4, 10_737_418_240)
+        + pb_varint(5, 123456)
+    )
+    client = FakeClient(
+        _oidb_reply(0x6D8, 2, pb_message(3, count_rsp)),
+        _oidb_reply(0x6D8, 3, pb_message(4, space_rsp)),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client, "get_group_file_system_info", {"group_id": 123456},
+    )
+    assert result == {
+        "group_id": 123456,
+        "file_count": 7,
+        "limit_count": 10000,
+        "used_space": 123456,
+        "total_space": 10_737_418_240,
+    }
+    assert [call[0] for call in client.calls] == [
+        "OidbSvcTrpcTcp.0x6d8_2", "OidbSvcTrpcTcp.0x6d8_3",
+    ]
+    assert oidb.field_int(pb_fields(client.calls[0][1]), 12) == 0
+    assert oidb.field_int(pb_fields(client.calls[1][1]), 12) == 0
+    count_req = pb_fields(oidb.field_bytes(_oidb_request_body(client.calls[0][1]), 3))
+    assert oidb.field_int(count_req, 1) == 123456
+    assert oidb.field_int(count_req, 2) == 7
+    assert oidb.field_int(count_req, 3) == 6
+    space_req = pb_fields(oidb.field_bytes(_oidb_request_body(client.calls[1][1]), 4))
+    assert oidb.field_int(space_req, 1) == 123456
+    assert oidb.field_int(space_req, 2) == 7
+
+
+async def test_group_file_trans_uses_0x6d9_0() -> None:
+    trans_rsp = (
+        pb_varint(1, 0)
+        + pb_varint(4, 7)
+        + pb_string(5, "/permanent/file-1")
+    )
+    client = FakeClient(_oidb_reply(0x6D9, 0, pb_message(1, trans_rsp)))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "trans_group_file",
+        {"group_id": 123456, "file_id": "/file-1"},
+    )
+    assert result == {
+        "group_id": 123456,
+        "file_id": "/file-1",
+        "ok": True,
+        "save_bus_id": 7,
+        "save_file_path": "/permanent/file-1",
+    }
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x6d9_0"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x6D9
+    assert oidb.field_int(envelope, 2) == 0
+    assert oidb.field_int(envelope, 12) == 0
+    request = pb_fields(oidb.field_bytes(_oidb_request_body(payload), 1))
+    assert oidb.field_int(request, 1) == 123456
+    assert oidb.field_int(request, 2) == 7
+    assert oidb.field_int(request, 3) == 102
+    assert oidb.field_text(request, 4) == "/file-1"
+
+
+async def test_group_file_delete_rename_move_use_0x6d6_subcommands() -> None:
+    client = FakeClient(
+        _oidb_reply(0x6D6, 3, pb_message(4, pb_varint(1, 0))),
+        _oidb_reply(0x6D6, 4, pb_message(5, pb_varint(1, 0))),
+        _oidb_reply(0x6D6, 5, pb_message(6, pb_varint(1, 0))),
+    )
+    directory = Directory(AppProfile.for_platform("linux"))
+
+    deleted = await directory.send(
+        client,
+        "delete_group_file",
+        {"group_id": 123456, "file_id": "/file-1"},
+    )
+    assert deleted == {
+        "group_id": 123456,
+        "file_id": "/file-1",
+        "ok": True,
+        "via": "oidb",
+    }
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x6d6_3"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 12) == 1
+    delete_req = pb_fields(oidb.field_bytes(_oidb_request_body(payload), 4))
+    assert oidb.field_int(delete_req, 1) == 123456
+    assert oidb.field_int(delete_req, 3) == 102
+    assert oidb.field_text(delete_req, 5) == "/file-1"
+    assert 4 not in delete_req
+
+    renamed = await directory.send(
+        client,
+        "rename_group_file",
+        {
+            "group_id": 123456,
+            "file_id": "/file-1",
+            "parent_folder_id": "/",
+            "file_name": "new.txt",
+        },
+    )
+    assert renamed == {
+        "group_id": 123456,
+        "file_id": "/file-1",
+        "file_name": "new.txt",
+        "ok": True,
+        "via": "oidb",
+    }
+    command, payload, _ = client.calls[1]
+    assert command == "OidbSvcTrpcTcp.0x6d6_4"
+    rename_req = pb_fields(oidb.field_bytes(_oidb_request_body(payload), 5))
+    assert oidb.field_int(rename_req, 1) == 123456
+    assert oidb.field_int(rename_req, 3) == 102
+    assert oidb.field_text(rename_req, 4) == "/file-1"
+    assert oidb.field_text(rename_req, 5) == "/"
+    assert oidb.field_text(rename_req, 6) == "new.txt"
+
+    moved = await directory.send(
+        client,
+        "move_group_file",
+        {
+            "group_id": 123456,
+            "file_id": "/file-1",
+            "folder_id": "/",
+            "target_folder_id": "/docs",
+        },
+    )
+    assert moved == {
+        "group_id": 123456,
+        "file_id": "/file-1",
+        "from_folder": "/",
+        "to_folder": "/docs",
+        "ok": True,
+        "via": "oidb",
+    }
+    command, payload, _ = client.calls[2]
+    assert command == "OidbSvcTrpcTcp.0x6d6_5"
+    move_req = pb_fields(oidb.field_bytes(_oidb_request_body(payload), 6))
+    assert oidb.field_int(move_req, 1) == 123456
+    assert oidb.field_int(move_req, 2) == 5
+    assert oidb.field_int(move_req, 3) == 102
+    assert oidb.field_text(move_req, 4) == "/file-1"
+    assert oidb.field_text(move_req, 5) == "/"
+    assert oidb.field_text(move_req, 6) == "/docs"
+
+
+async def test_friend_like_resolves_uid_and_clamps_count() -> None:
+    client = FakeClient(_oidb_reply(0x7E5, 104, b""))
+    directory = Directory(
+        AppProfile.for_platform("linux"),
+        uid_lookup=lambda uin: "u_alice" if int(uin) == 10001 else "",
+    )
+    result = await directory.send(
+        client,
+        "friend.like",
+        {"user_id": 10001, "times": 25},
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x7e5_104"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x7E5
+    assert oidb.field_int(envelope, 2) == 104
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_text(request, 11) == "u_alice"
+    assert oidb.field_int(request, 12) == 71
+    assert oidb.field_int(request, 13) == 20
+
+
+async def test_group_sign_uses_0xeb7_1_wrapper_body() -> None:
+    client = FakeClient(_oidb_reply(0xEB7, 1, b""))
+    client.uin = 3141592653
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_group_sign",
+        {"group_id": 123456},
+    )
+    assert result == {"group_id": 123456, "signed": True}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0xeb7_1"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0xEB7
+    assert oidb.field_int(envelope, 2) == 1
+    assert oidb.field_int(envelope, 12) == 0
+    wrapper = pb_fields(oidb.field_bytes(_oidb_request_body(payload), 2))
+    assert oidb.field_text(wrapper, 1) == "3141592653"
+    assert oidb.field_text(wrapper, 2) == "123456"
+    assert oidb.field_text(wrapper, 3) == "9.0.90"
+
+
+async def test_friend_unidirectional_uses_custom_sso_and_decodes_rows() -> None:
+    json_body = json.dumps({
+        "ActionStatus": "OK",
+        "ErrorCode": 0,
+        "rpt_block_list": [{
+            "uint64_uin": 123,
+            "str_uid": "u_oneway",
+            "bytes_nick": base64.b64encode(b"OneWay").decode("ascii"),
+            "uint32_age": 20,
+            "bytes_source": base64.b64encode(b"search").decode("ascii"),
+        }],
+    }).encode("utf-8")
+    client = FakeClient(pb_varint(3, 0) + pb_bytes(4, json_body))
+    client.uin = 3141592653
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "friend.unidirectional",
+        {},
+    )
+    assert result == {
+        "friends": [{
+            "uin": 123,
+            "uid": "u_oneway",
+            "nick_name": "OneWay",
+            "age": 20,
+            "source": "search",
+        }],
+    }
+    command, payload, _ = client.calls[0]
+    assert command == "MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0"
+    fields = pb_fields(payload)
+    assert oidb.field_int(fields, 2) == 0
+    request = json.loads(oidb.field_text(fields, 3))
+    assert request == {
+        "uint64_uin": "3141592653",
+        "uint64_top": 0,
+        "uint32_req_num": 99,
+        "bytes_cookies": "",
+    }
+
+
+async def test_message_reactions_uses_0x9083_1_for_group_messages() -> None:
+    body = (
+        pb_message(
+            1,
+            pb_varint(1, 111)
+            + pb_string(2, "Alice")
+            + pb_string(3, "https://example/a"),
+        )
+        + pb_message(
+            1,
+            pb_varint(1, 222)
+            + pb_string(2, "Bob")
+            + pb_string(3, ""),
+        )
+        + pb_string(2, "next-cookie")
+        + pb_varint(3, 0)
+        + pb_varint(4, 1)
+    )
+    client = FakeClient(_oidb_reply(0x9083, 1, body))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "message.reactions",
+        {
+            "group_id": 123456,
+            "message_seq": 42,
+            "emoji_id": "128077",
+            "emoji_type": "2",
+            "count": 50,
+            "cookie": "prev",
+        },
+    )
+    assert result == {
+        "users": [
+            {
+                "tiny_id": "111",
+                "nickname": "Alice",
+                "head_url": "https://example/a",
+            },
+            {"tiny_id": "222", "nickname": "Bob", "head_url": ""},
+        ],
+        "cookie": "next-cookie",
+        "is_last_page": False,
+        "is_first_page": True,
+    }
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x9083_1"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x9083
+    assert oidb.field_int(envelope, 2) == 1
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 2) == 123456
+    assert oidb.field_int(request, 3) == 42
+    assert oidb.field_int(request, 4) == 2
+    assert oidb.field_text(request, 5) == "128077"
+    assert oidb.field_text(request, 6) == "prev"
+    assert 7 not in request
+    assert oidb.field_int(request, 8) == 50
+
+
+async def test_message_reactions_defaults_match_headless() -> None:
+    client = FakeClient(_oidb_reply(0x9083, 1, b""))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "message.reactions",
+        {"group_id": 123456, "message_seq": 42},
+    )
+    assert result == {
+        "users": [],
+        "cookie": "",
+        "is_last_page": True,
+        "is_first_page": False,
+    }
+    request = _oidb_request_body(client.calls[0][1])
+    assert oidb.field_int(request, 4) == 2
+    assert oidb.field_text(request, 5) == "128077"
+    assert oidb.field_text(request, 6) == ""
+    assert oidb.field_int(request, 8) == 20
+
+
+@pytest.mark.parametrize("op", ["user.status", "nc_get_user_status"])
+async def test_user_status_uses_0xfe1_2(op: str) -> None:
+    body = pb_message(
+        1,
+        pb_message(
+            2,
+            pb_message(
+                1,
+                pb_varint(1, 27372) + pb_varint(2, 0x10100),
+            ),
+        ),
+    )
+    client = FakeClient(_oidb_reply(0xFE1, 2, body))
+    result = await Directory(
+        AppProfile.for_platform("linux"),
+        uid_lookup=lambda _uin: "u_target",
+    ).send(
+        client,
+        op,
+        {"user_id": 12345},
+    )
+    assert result == {"status": 10, "ext_status": 257}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0xfe1_2"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0xFE1
+    assert oidb.field_int(envelope, 2) == 2
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_text(request, 1) == "u_target"
+    key = pb_fields(oidb.field_bytes(request, 3))
+    assert oidb.field_int(key, 1) == 27372
+
+
+async def test_user_status_falls_back_to_uin_form_without_uid() -> None:
+    body = pb_message(
+        1,
+        pb_message(
+            2,
+            pb_message(
+                1,
+                pb_varint(1, 27372) + pb_varint(2, 0x10100),
+            ),
+        ),
+    )
+    client = FakeClient(_oidb_reply(0xFE1, 2, body))
+    directory = Directory(AppProfile.for_platform("linux"))
+    directory._friends = (time.monotonic(), [], [])
+    result = await directory.send(
+        client,
+        "user.status",
+        {"user_id": 12345},
+    )
+    assert result == {"status": 10, "ext_status": 257}
+    envelope = pb_fields(client.calls[0][1])
+    assert oidb.field_int(envelope, 12) == 1
+    request = _oidb_request_body(client.calls[0][1])
+    assert oidb.field_int(request, 1) == 12345
+    key = pb_fields(oidb.field_bytes(request, 3))
+    assert oidb.field_int(key, 1) == 27372
+
+
+async def test_friend_share_ark_uses_0x12b6_0() -> None:
+    ark = '{"app":"com.tencent.structmsg"}'
+    client = FakeClient(_oidb_reply(0x12B6, 0, pb_string(1, ark)))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "friend.share_ark",
+        {"user_id": 12345, "phone_number": "13800138000"},
+    )
+    assert result == {"ark_msg": ark}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x12b6_0"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x12B6
+    assert oidb.field_int(envelope, 2) == 0
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 1) == 12345
+    assert oidb.field_text(request, 2) == "13800138000"
+    assert oidb.field_text(request, 3) == (
+        "mqqapi://card/show_pslcard?src_type=internal"
+        "&source=sharecard&version=1&uin=12345"
+    )
+
+
+async def test_set_qq_profile_writes_supplied_profile_fields() -> None:
+    client = FakeClient(_oidb_reply(0x112A, 2, b""))
+    client.uin = 3141592653
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_qq_profile",
+        {"nickname": "New", "personal_note": "Note", "sex": 2},
+    )
+    assert result == {
+        "ok": True,
+        "nickname": "New",
+        "personal_note": "Note",
+        "sex": 2,
+    }
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x112a_2"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x112A
+    assert oidb.field_int(envelope, 2) == 2
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 1) == 3141592653
+    string_profiles = [
+        (oidb.field_int(entry, 1), oidb.field_text(entry, 2))
+        for entry in oidb.all_messages(request, 2)
+    ]
+    assert string_profiles == [(20002, "New"), (102, "Note")]
+    int_profiles = [
+        (oidb.field_int(entry, 1), oidb.field_int(entry, 2))
+        for entry in oidb.all_messages(request, 3)
+    ]
+    assert int_profiles == [(20009, 2)]
+
+
+async def test_set_qq_profile_omits_caller_absent_fields() -> None:
+    client = FakeClient(_oidb_reply(0x112A, 2, b""))
+    client.uin = 3141592653
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_qq_profile",
+        {"nickname": "Only"},
+    )
+    assert result == {"ok": True, "nickname": "Only"}
+    request = _oidb_request_body(client.calls[0][1])
+    string_profiles = [
+        (oidb.field_int(entry, 1), oidb.field_text(entry, 2))
+        for entry in oidb.all_messages(request, 2)
+    ]
+    assert string_profiles == [(20002, "Only")]
+    assert not oidb.all_messages(request, 3)
+
+
+@pytest.mark.parametrize("params", [
+    {"longNick": "signature"},
+    {"long_nick": "signature"},
+])
+async def test_set_self_longnick_uses_0x112a_2(params: dict[str, str]) -> None:
+    client = FakeClient(_oidb_reply(0x112A, 2, b""))
+    client.uin = 3141592653
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_self_longnick",
+        params,
+    )
+    assert result == {"ok": True, "long_nick": "signature"}
+    request = _oidb_request_body(client.calls[0][1])
+    assert oidb.field_int(request, 1) == 3141592653
+    profile = pb_fields(oidb.field_bytes(request, 2))
+    assert oidb.field_int(profile, 1) == 102
+    assert oidb.field_text(profile, 2) == "signature"
+
+
+async def test_get_profile_like_self_reads_nested_stats_and_resolves_uins() -> None:
+    self_user = (
+        pb_string(1, "u_self")
+        + pb_varint(2, 1)
+        + pb_varint(3, 1700000000)
+        + pb_varint(4, 2)
+        + pb_varint(5, 3)
+        + pb_varint(6, 4)
+        + pb_varint(8, 5)
+        + pb_varint(21, 6)
+        + pb_varint(22, 7)
+        + pb_string(101, "SelfNick")
+        + pb_varint(102, 1)
+        + pb_varint(103, 20)
+        + pb_varint(104, 1)
+        + pb_varint(105, 1)
+        + pb_varint(106, 0)
+    )
+    friend_user = (
+        pb_string(1, "u_friend")
+        + pb_varint(3, 1710000000)
+        + pb_string(101, "FriendNick")
+    )
+    favorite = (
+        pb_varint(1, 10)
+        + pb_varint(2, 1700000100)
+        + pb_varint(3, 4)
+        + pb_message(4, self_user)
+    )
+    vote = (
+        pb_varint(1, 20)
+        + pb_varint(2, 5)
+        + pb_varint(3, 6)
+        + pb_varint(4, 1700000200)
+        + pb_message(5, friend_user)
+    )
+    like_info = (
+        pb_string(1, "u_target")
+        + pb_varint(2, 1700000300)
+        + pb_message(3, favorite)
+        + pb_message(4, vote)
+    )
+    client = FakeClient(_oidb_reply(0x7ED, 13, pb_message(1, like_info)))
+    client.uin = 12345
+    client.uid = "u_self"
+    directory = Directory(AppProfile.for_platform("linux"))
+    directory._friends = (
+        time.monotonic(),
+        [{"user_id": 10002, "uid": "u_friend"}],
+        [],
+    )
+    result = await directory.send(
+        client,
+        "get_profile_like",
+        {"start": 0, "count": 10},
+    )
+    assert result == {
+        "uid": "u_target",
+        "time": 1700000300,
+        "favoriteInfo": {
+            "total_count": 10,
+            "last_time": 1700000100,
+            "today_count": 4,
+            "userInfos": [
+                {
+                    "uid": "u_self",
+                    "uin": 12345,
+                    "src": 1,
+                    "latestTime": 1700000000,
+                    "count": 2,
+                    "giftCount": 3,
+                    "customId": 4,
+                    "lastCharged": 5,
+                    "bAvailableCnt": 6,
+                    "bTodayVotedCnt": 7,
+                    "nick": "SelfNick",
+                    "gender": 1,
+                    "age": 20,
+                    "isFriend": True,
+                    "isvip": True,
+                    "isSvip": False,
+                },
+            ],
+        },
+        "voteInfo": {
+            "total_count": 20,
+            "new_count": 5,
+            "new_nearby_count": 6,
+            "last_visit_time": 1700000200,
+            "userInfos": [
+                {
+                    "uid": "u_friend",
+                    "uin": 10002,
+                    "src": 0,
+                    "latestTime": 1710000000,
+                    "count": 0,
+                    "giftCount": 0,
+                    "customId": 0,
+                    "lastCharged": 0,
+                    "bAvailableCnt": 0,
+                    "bTodayVotedCnt": 0,
+                    "nick": "FriendNick",
+                    "gender": 0,
+                    "age": 0,
+                    "isFriend": False,
+                    "isvip": False,
+                    "isSvip": False,
+                },
+            ],
+        },
+    }
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x7ed_13"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x7ED
+    assert oidb.field_int(envelope, 2) == 13
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    targets = [
+        raw.decode("utf-8") for raw in oidb.all_bytes(request, 1)
+    ]
+    assert targets == ["u_self"]
+    assert oidb.field_int(request, 2) == 1
+    assert oidb.field_int(request, 3) == 1
+    assert 4 in request
+    assert oidb.field_int(request, 4) == 0
+    assert oidb.field_int(request, 101) == 1
+    assert oidb.field_int(request, 102) == 0
+    assert oidb.field_int(request, 103) == 10
+    assert client.sign_calls == [None]
+
+
+async def test_get_profile_like_other_uses_0x7ed_12_and_paging() -> None:
+    like_info = pb_string(1, "u_other") + pb_varint(2, 1700000400)
+    client = FakeClient(_oidb_reply(0x7ED, 12, pb_message(1, like_info)))
+    directory = Directory(
+        AppProfile.for_platform("linux"),
+        uid_lookup=lambda _uin: "u_other",
+    )
+    result = await directory.send(
+        client,
+        "get_profile_like",
+        {"user_id": 10002, "start": 5, "count": 20},
+    )
+    assert result == {
+        "uid": "u_other",
+        "time": 1700000400,
+        "favoriteInfo": {
+            "total_count": 0,
+            "last_time": 0,
+            "today_count": 0,
+            "userInfos": [],
+        },
+        "voteInfo": {
+            "total_count": 0,
+            "new_count": 0,
+            "new_nearby_count": 0,
+            "last_visit_time": 0,
+            "userInfos": [],
+        },
+    }
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x7ed_12"
+    assert oidb.field_int(pb_fields(payload), 2) == 12
+    request = _oidb_request_body(payload)
+    targets = [
+        raw.decode("utf-8") for raw in oidb.all_bytes(request, 1)
+    ]
+    assert targets == ["u_other"]
+    assert oidb.field_int(request, 102) == 5
+    assert oidb.field_int(request, 103) == 20
+    assert client.sign_calls == [None]
+
+
+async def test_friend_unidirectional_recovers_truncated_envelope_json() -> None:
+    json_body = json.dumps({
+        "ActionStatus": "OK",
+        "rpt_block_list": [{
+            "uint64_uin": 42,
+            "str_uid": "u_x",
+            "bytes_nick": "",
+            "uint32_age": 1,
+            "bytes_source": "",
+        }],
+    }).encode("utf-8")
+    # Field 4 declares more bytes than the client returned; the complete JSON
+    # object is still present.
+    client = FakeClient(b"\x22\xfd\x02" + json_body)
+    client.uin = 3141592653
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "friend.unidirectional",
+        {},
+    )
+    assert result == {
+        "friends": [{
+            "uin": 42,
+            "uid": "u_x",
+            "nick_name": "",
+            "age": 1,
+            "source": "",
+        }],
+    }
+
+
 async def test_private_file_download_uses_self_uid_and_absolute_url() -> None:
     biz = (
         pb_string(20, "ok")
@@ -657,6 +1698,58 @@ async def test_flash_list_returns_file_metadata() -> None:
         }],
         "count": 1,
     }
+
+
+async def test_flash_delete_uses_0x9407_1() -> None:
+    client = FakeClient(_oidb_reply(0x9407, 1, b""))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "flash.delete",
+        {"fileset_id": "fileset-uuid", "file_id": "ignored"},
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x9407_1"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x9407
+    assert oidb.field_int(envelope, 2) == 1
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_text(request, 1) == "fileset-uuid"
+    assert 2 in request
+    assert oidb.field_text(request, 2) == ""
+    assert oidb.field_int(request, 3) == 7
+    assert client.sign_calls == [None]
+
+
+@pytest.mark.parametrize("extra", [
+    {"new_name": "New name"},
+    {"name": "New name", "file_id": "ignored"},
+])
+async def test_flash_rename_uses_0x9427_0(
+    extra: dict[str, str],
+) -> None:
+    client = FakeClient(_oidb_reply(0x9427, 0, b""))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "flash.rename",
+        {"fileset_id": "fileset-uuid", **extra},
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x9427_0"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x9427
+    assert oidb.field_int(envelope, 2) == 0
+    assert oidb.field_int(envelope, 12) == 1
+    request = _oidb_request_body(payload)
+    assert oidb.field_text(request, 1) == "fileset-uuid"
+    name = pb_fields(oidb.field_bytes(request, 2))
+    assert oidb.field_text(name, 1) == "New name"
+    assert oidb.field_text(name, 2) == "New name"
+    flag = pb_fields(oidb.field_bytes(request, 3))
+    assert oidb.field_int(flag, 1) == 0
+    assert client.sign_calls == [None]
 
 
 async def test_peer_pins_query_parses_uids_and_groups() -> None:
@@ -1029,6 +2122,355 @@ async def test_group_kick_request_and_per_target_result_check() -> None:
             "group.kick",
             {"group_id": 123456, "user_id": 10001},
         )
+
+
+async def test_set_group_search_uses_0x89a_0_with_explicit_flags() -> None:
+    client = FakeClient(_oidb_reply(0x89A, 0, b""))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_group_search",
+        {
+            "group_id": 123456,
+            "no_finger_open": 0,
+            "no_code_finger_open": 1,
+        },
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x89a_0"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x89A
+    assert oidb.field_int(envelope, 2) == 0
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 1) == 123456
+    assert oidb.field_int(request, 12) == 0
+    settings = pb_fields(oidb.field_bytes(request, 2))
+    assert 35 in settings
+    assert oidb.field_int(settings, 35) == 0
+    assert 36 in settings
+    assert oidb.field_int(settings, 36) == 1
+    assert client.sign_calls == [None]
+
+
+@pytest.mark.parametrize(
+    ("params", "wire_type", "question", "answer"),
+    [
+        (
+            {
+                "add_type": 4,
+                "group_question": "Why?",
+                "group_answer": "Because",
+            },
+            4,
+            "Why?",
+            "Because",
+        ),
+        (
+            {
+                "add_type": 55,
+                "group_question": "Why?",
+                "group_answer": "must be cleared",
+            },
+            5,
+            "Why?",
+            "",
+        ),
+    ],
+)
+async def test_set_group_add_option_uses_0x89a_0_question_modes(
+    params: dict[str, object],
+    wire_type: int,
+    question: str,
+    answer: str,
+) -> None:
+    client = FakeClient(_oidb_reply(0x89A, 0, b""))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_group_add_option",
+        {"group_id": 123456, **params},
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x89a_0"
+    assert oidb.field_int(pb_fields(payload), 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 1) == 123456
+    assert oidb.field_int(request, 12) == 0
+    settings = pb_fields(oidb.field_bytes(request, 2))
+    assert oidb.field_int(settings, 16) == wire_type
+    assert oidb.field_text(settings, 30) == question
+    assert oidb.field_text(settings, 31) == answer
+    assert client.sign_calls == [None]
+
+
+async def test_set_group_kick_members_uses_batch_0x8a0_1_body() -> None:
+    client = FakeClient(_oidb_reply(0x8A0, 1, b""))
+    directory = Directory(
+        AppProfile.for_platform("linux"),
+        uid_lookup=lambda uin: {10001: "u_one", 10002: "u_two"}.get(
+            int(uin), ""
+        ),
+    )
+    result = await directory.send(
+        client,
+        "set_group_kick_members",
+        {
+            "group_id": 123456,
+            "user_id": [10001, 10002],
+            "reject_add_request": True,
+        },
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x8a0_1"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x8A0
+    assert oidb.field_int(envelope, 2) == 1
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 1) == 123456
+    targets = [
+        raw.decode("utf-8") for raw in oidb.all_bytes(request, 3)
+    ]
+    assert targets == ["u_one", "u_two"]
+    assert oidb.field_int(request, 4) == 1
+    assert 5 in request
+    assert oidb.field_bytes(request, 5) == b""
+    assert oidb.field_int(request, 12) == 0
+    assert client.sign_calls == [False]
+
+
+async def test_set_group_robot_add_option_uses_0xf00_3_uin_form() -> None:
+    success = _oidb_reply(
+        0xF00,
+        3,
+        pb_varint(1, 123456) + pb_varint(2, 0),
+    )
+    failure = _oidb_reply(
+        0xF00,
+        3,
+        pb_varint(1, 123456) + pb_varint(2, 9),
+    )
+    client = FakeClient(success, failure)
+    directory = Directory(AppProfile.for_platform("linux"))
+    result = await directory.send(
+        client,
+        "set_group_robot_add_option",
+        {
+            "group_id": 123456,
+            "robot_member_switch": 1,
+            "robot_member_examine": 0,
+        },
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0xf00_3"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0xF00
+    assert oidb.field_int(envelope, 2) == 3
+    assert oidb.field_int(envelope, 12) == 1
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 1) == 123456
+    info = pb_fields(oidb.field_bytes(request, 2))
+    assert oidb.field_int(info, 1) == 123456
+    ext = pb_fields(oidb.field_bytes(info, 2))
+    assert 29 in ext
+    assert oidb.field_int(ext, 29) == 1
+    assert 30 in ext
+    assert oidb.field_int(ext, 30) == 0
+    assert client.sign_calls == [False]
+
+    with pytest.raises(MessageSendError, match="result=9"):
+        await directory.send(
+            client,
+            "set_group_robot_add_option",
+            {"group_id": 123456, "robot_member_switch": 1},
+        )
+
+
+async def test_input_status_uses_0xcd4_1_and_resolves_uid() -> None:
+    client = FakeClient(_oidb_reply(0xCD4, 1, b""))
+    directory = Directory(
+        AppProfile.for_platform("linux"),
+        uid_lookup=lambda _uin: "u_target",
+    )
+    result = await directory.send(
+        client,
+        "input.status",
+        {"user_id": 10002, "event_type": 2},
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0xcd4_1"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0xCD4
+    assert oidb.field_int(envelope, 2) == 1
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    inner = pb_fields(oidb.field_bytes(request, 1))
+    assert oidb.field_text(inner, 1) == "u_target"
+    assert oidb.field_int(inner, 2) == 0
+    assert oidb.field_int(inner, 3) == 2
+    assert client.sign_calls == [False]
+
+
+async def test_get_group_admin_settings_reads_detail_and_robot_options() -> None:
+    client = FakeClient(
+        _oidb_reply(
+            0x88D,
+            0,
+            _group_detail_body(privilege_flag=0x00108001),
+        ),
+        _oidb_reply(0xEF0, 1, _group_ext_body()),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "get_group_admin_settings",
+        {"group_id": 123456},
+    )
+    assert result == {
+        "add_type": 4,
+        "group_question": "Q",
+        "group_answer": "A",
+        "robot_member_switch": 1,
+        "robot_member_examine": 0,
+        "member_invite_policy": "no_approval",
+        "allow_member_upload_album": False,
+        "allow_member_temporary_session": True,
+        "allow_member_create_group": False,
+        "new_member_history_visible": True,
+        "no_finger_open": 0,
+        "no_code_finger_open": 1,
+    }
+    assert [call[0] for call in client.calls] == [
+        "OidbSvcTrpcTcp.0x88d_0",
+        "OidbSvcTrpcTcp.0xef0_1",
+    ]
+    detail_envelope = pb_fields(client.calls[0][1])
+    assert oidb.field_int(detail_envelope, 1) == 0x88D
+    assert oidb.field_int(detail_envelope, 2) == 0
+    assert oidb.field_int(detail_envelope, 12) == 0
+    detail_request = _oidb_request_body(client.calls[0][1])
+    assert oidb.field_int(detail_request, 1) == 537099973
+    config = pb_fields(oidb.field_bytes(detail_request, 2))
+    assert oidb.field_int(config, 1) == 123456
+    flags = pb_fields(oidb.field_bytes(config, 2))
+    assert oidb.field_int(flags, 56) == 1
+    assert oidb.field_int(flags, 101) == 1
+    assert oidb.field_int(flags, 82) == 1
+    assert oidb.field_int(flags, 83) == 1
+    assert 24 in flags and oidb.field_text(flags, 24) == ""
+    assert 25 in flags and oidb.field_text(flags, 25) == ""
+    ext_envelope = pb_fields(client.calls[1][1])
+    assert oidb.field_int(ext_envelope, 1) == 0xEF0
+    assert oidb.field_int(ext_envelope, 2) == 1
+    assert oidb.field_int(ext_envelope, 12) == 1
+    ext_request = _oidb_request_body(client.calls[1][1])
+    assert oidb.field_int(ext_request, 1) == 123456
+    ext_filter = pb_fields(oidb.field_bytes(ext_request, 2))
+    assert oidb.field_int(ext_filter, 29) == 1
+    assert oidb.field_int(ext_filter, 30) == 1
+    assert client.sign_calls == [None, None]
+
+
+async def test_set_group_member_permissions_merges_current_flag_sequentially() -> None:
+    client = FakeClient(
+        _oidb_reply(0x88D, 0, _group_detail_body(privilege_flag=0)),
+        _oidb_reply(0x89A, 0, b""),
+        _oidb_reply(0x89A, 0, b""),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_group_member_permissions",
+        {
+            "group_id": 123456,
+            "allow_member_upload_album": False,
+            "allow_member_temporary_session": True,
+        },
+    )
+    assert result == {}
+    assert [call[0] for call in client.calls] == [
+        "OidbSvcTrpcTcp.0x88d_0",
+        "OidbSvcTrpcTcp.0x89a_0",
+        "OidbSvcTrpcTcp.0x89a_0",
+    ]
+    first = pb_fields(
+        oidb.field_bytes(_oidb_request_body(client.calls[1][1]), 2)
+    )
+    assert oidb.field_int(first, 23) == 0x1
+    assert oidb.field_int(first, 24) == 0x1
+    second = pb_fields(
+        oidb.field_bytes(_oidb_request_body(client.calls[2][1]), 2)
+    )
+    assert oidb.field_int(second, 23) == 0x1
+    assert oidb.field_int(second, 24) == 0x10000
+    assert client.sign_calls == [None, None, None]
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected_flag", "allow_member_invite"),
+    [
+        ("no_approval", 0x00100000, 1),
+        ({"policy": "disabled"}, 0x04000000, 0),
+    ],
+)
+async def test_set_group_member_invite_policy_uses_current_privilege_flag(
+    policy: object,
+    expected_flag: int,
+    allow_member_invite: int,
+) -> None:
+    client = FakeClient(
+        _oidb_reply(0x88D, 0, _group_detail_body(privilege_flag=0)),
+        _oidb_reply(0x89A, 0, b""),
+    )
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_group_member_invite_policy",
+        {"group_id": 123456, "policy": policy},
+    )
+    assert result == {}
+    assert [call[0] for call in client.calls] == [
+        "OidbSvcTrpcTcp.0x88d_0",
+        "OidbSvcTrpcTcp.0x89a_0",
+    ]
+    settings = pb_fields(
+        oidb.field_bytes(_oidb_request_body(client.calls[1][1]), 2)
+    )
+    assert oidb.field_int(settings, 23) == expected_flag
+    assert oidb.field_int(settings, 24) == 0x06100000
+    assert oidb.field_int(settings, 29) == allow_member_invite
+    assert client.sign_calls == [None, None]
+
+
+@pytest.mark.parametrize(
+    ("visible", "expected_flag"),
+    [(True, 0x4), (False, 0)],
+)
+async def test_set_group_new_member_history_visibility_uses_masked_flag(
+    visible: bool,
+    expected_flag: int,
+) -> None:
+    client = FakeClient(_oidb_reply(0x89A, 0, b""))
+    result = await Directory(AppProfile.for_platform("linux")).send(
+        client,
+        "set_group_new_member_history_visibility",
+        {"group_id": 123456, "visible": visible},
+    )
+    assert result == {}
+    command, payload, _ = client.calls[0]
+    assert command == "OidbSvcTrpcTcp.0x89a_0"
+    envelope = pb_fields(payload)
+    assert oidb.field_int(envelope, 1) == 0x89A
+    assert oidb.field_int(envelope, 2) == 0
+    assert oidb.field_int(envelope, 12) == 0
+    request = _oidb_request_body(payload)
+    assert oidb.field_int(request, 1) == 123456
+    settings = pb_fields(oidb.field_bytes(request, 2))
+    assert 42 in settings
+    assert oidb.field_int(settings, 42) == expected_flag
+    assert oidb.field_int(settings, 43) == 0x4
+    assert client.sign_calls == [None]
 
 
 async def test_group_leave_and_remark_requests_and_checks() -> None:

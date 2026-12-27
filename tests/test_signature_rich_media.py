@@ -13,10 +13,12 @@ import httpx
 import pytest
 
 from qsick.onebot import audio
+from qsick.signature.protocol.errors import MessageSendError
 from qsick.signature.protocol.rich_media import (
     MAX_IMAGE_BYTES,
     RecordData,
     RichMediaUploader,
+    build_http_conn_request,
     build_image_upload_request,
     build_record_upload_request,
     fetch_highway_session,
@@ -93,6 +95,9 @@ def _session_response() -> bytes:
 class _FakeClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, bytes, dict]] = []
+        self.uin = 123456789
+        self.a2 = b"a2-ticket"
+        self.profile = SimpleNamespace(app_id=1600001615)
 
     async def call(self, command: str, payload: bytes, **kwargs):
         self.calls.append((command, payload, kwargs))
@@ -180,6 +185,9 @@ class _RecordFakeClient:
         self.record = record
         self.compat = compat
         self.calls: list[tuple[str, bytes, dict]] = []
+        self.uin = 123456789
+        self.a2 = b"a2-ticket"
+        self.profile = SimpleNamespace(app_id=1600001615)
 
     async def call(self, command: str, payload: bytes, **kwargs):
         self.calls.append((command, payload, kwargs))
@@ -256,7 +264,7 @@ async def test_private_image_upload_preflight_highway_and_result() -> None:
     assert pb_first(base, 1).as_int() == 1
     assert pb_first(base, 2).as_text() == "123456789"
     assert pb_first(base, 3).as_text() == "PicUp.DataUp"
-    assert pb_first(base, 6).as_int() == 1600001604
+    assert pb_first(base, 6).as_int() == 1600001615
     assert pb_first(base, 7).as_int() == 16
     assert pb_first(base, 8).as_int() == 1003
     assert pb_first(segment, 2).as_int() == len(PNG_1X1)
@@ -269,6 +277,9 @@ async def test_private_image_upload_preflight_highway_and_result() -> None:
     assert pb_first(ext, 2).as_text() == "u-key-xyz"
     assert pb_first(ext, 10).as_int() == 1024 * 1024
     assert pb_first(pb_fields(pb_first(ext, 11).as_bytes()), 1).as_bytes() == hashlib.sha1(PNG_1X1).digest()
+    login_sig = pb_fields(pb_first(highway_head, 5).as_bytes())
+    assert pb_first(login_sig, 1).as_int() == 8
+    assert pb_first(login_sig, 3).as_int() == 1600001615
 
     assert uploaded.file_uuid == "file-uuid-1"
     assert uploaded.file_name == f"{MD5_HEX}.png"
@@ -338,8 +349,11 @@ async def test_source_limit_and_unsupported_image_are_rejected(tmp_path) -> None
 
 
 @pytest.mark.asyncio
-async def test_fetch_highway_session_falls_back_when_no_server_list() -> None:
+async def test_fetch_highway_session_rejects_missing_server_list() -> None:
     class EmptySessionClient:
+        uin = 123456789
+        a2 = b"a2-ticket"
+
         async def call(self, command: str, payload: bytes, **kwargs):
             assert command == "HttpConn.0x6ff_501"
             inner = pb_bytes(1, b"sig")
@@ -347,9 +361,31 @@ async def test_fetch_highway_session_falls_back_when_no_server_list() -> None:
                 ret_code=0, extra="", payload=pb_bytes(0x501, inner)
             )
 
-    session = await fetch_highway_session(EmptySessionClient(), sign=False)
-    assert session.sig_session == b"sig"
-    assert session.servers == [("htdata3.qq.com", 80)]
+    with pytest.raises(MessageSendError, match="no highway server list"):
+        await fetch_highway_session(EmptySessionClient(), sign=False)
+
+
+def test_http_conn_request_uses_current_fetch_highway_shape() -> None:
+    request = build_http_conn_request(
+        uin=123456789, a2=b"a2-ticket-xyz"
+    )
+    outer = pb_fields(request)
+    assert pb_first(outer, 0x501) is not None
+    body = pb_fields(pb_first(outer, 0x501).as_bytes())
+    assert pb_first(body, 1).as_int() == 123456789
+    assert pb_first(body, 2) is None
+    assert pb_first(body, 3).as_int() == 16
+    assert pb_first(body, 4).as_int() == 1
+    assert pb_first(body, 5).as_bytes() == b"a2-ticket-xyz"
+    assert pb_first(body, 6).as_int() == 3
+    assert pb_first(body, 7).as_bytes() == b"".join(
+        varint(value) for value in (1, 5, 10, 21)
+    )
+    assert pb_first(body, 8).as_int() == 2
+    assert pb_first(body, 9).as_int() == 9
+    assert pb_first(body, 10).as_int() == 8
+    assert pb_first(body, 11) is None
+    assert pb_first(body, 15).as_text() == "1.0.1"
 
 
 def test_record_upload_request_shapes() -> None:
@@ -395,7 +431,9 @@ def test_record_upload_request_shapes() -> None:
     ptt = pb_fields(pb_first(ext, 3).as_bytes())
     assert pb_first(ptt, 11).as_bytes() == b"\x08\x00\x38\x00"
     assert pb_first(ptt, 12).as_bytes() == b""
-    assert 13 not in ptt
+    assert pb_first(ptt, 13).as_bytes() == bytes.fromhex(
+        "9a010baa03040808120400000000"
+    )
 
     group = build_record_upload_request(
         record,
@@ -417,6 +455,8 @@ def test_record_upload_request_shapes() -> None:
     assert pb_first(upload, 5).as_int() == 2
     ext = pb_fields(pb_first(upload, 6).as_bytes())
     ptt = pb_fields(pb_first(ext, 3).as_bytes())
+    assert pb_first(ptt, 11).as_bytes() == b""
+    assert pb_first(ptt, 12).as_bytes() == b"\x08\x00\x38\x00"
     assert pb_first(ptt, 13).as_bytes() == bytes.fromhex(
         "9a0107aa030408081200"
     )

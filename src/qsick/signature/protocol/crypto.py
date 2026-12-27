@@ -106,7 +106,7 @@ def tea_encrypt(data: bytes, key: bytes) -> bytes:
 
 
 def tea_decrypt(data: bytes, key: bytes) -> bytes:
-    """Decrypt QQ TEA produced by either the Lagrange-style or classic padding."""
+    """Decrypt QQ TEA data with either supported padding layout."""
 
     if len(data) < 16 or len(data) % 8:
         raise ProtocolError(f"invalid TEA ciphertext length: {len(data)}")

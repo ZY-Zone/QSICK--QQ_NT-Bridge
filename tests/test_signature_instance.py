@@ -95,6 +95,32 @@ class _FakeEngine:
         return None
 
 
+class _RefreshableQrEngine:
+    def __init__(self, on_state, on_event):
+        self._on_state = on_state
+        self._on_event = on_event
+        self.refresh_calls = 0
+
+    async def start(self):
+        self._on_state({
+            "phase": "qr_ready", "stage": "waiting_scan", "running": True,
+            "logged_in": False, "qr_url": "https://example.test/qr",
+        })
+        self._on_state({
+            "phase": "qr_expired", "stage": "qr_expired", "running": True,
+            "logged_in": False, "error": None, "error_code": None,
+            "qr_url": None, "qr_data": None, "qr_image_png_b64": None,
+            "qr_created_at": None, "qr_expires_at": None,
+        })
+
+    def refresh_qr(self):
+        self.refresh_calls += 1
+        return True
+
+    async def stop(self):
+        return None
+
+
 class _MessageEngine(_FakeEngine):
     async def start(self):
         self._on_event({
@@ -178,6 +204,31 @@ async def test_fake_engine_login_updates_status_and_emits_a_login_event(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_qr_expired_keeps_manager_running_and_refresh_reaches_engine(tmp_path):
+    holder = {}
+
+    def factory(on_state, on_event):
+        holder["engine"] = _RefreshableQrEngine(on_state, on_event)
+        return holder["engine"]
+
+    manager = SignatureManager(_config(tmp_path), engine_factory=factory)
+    await manager.save_config({
+        "platform": "linux", "protocol": "lagrange_v2",
+        "authorizekey": "0123456789", "auto_login": False,
+    })
+    await manager.start()
+    status = manager.status()
+    assert status["running"] is True
+    assert status["phase"] == "qr_expired"
+    assert status["error"] == ""
+    assert status["qr"] == ""
+
+    await manager.refresh_qr()
+    assert holder["engine"].refresh_calls == 1
+    await manager.stop()
+
+
+@pytest.mark.asyncio
 async def test_signature_api_can_start_in_normal_mode(tmp_path):
     config = _config(tmp_path, mode="mock")
     runtime = Runtime(config)
@@ -203,6 +254,45 @@ async def test_signature_api_can_start_in_normal_mode(tmp_path):
         await runtime.stop()
     assert response.status_code == 200
     assert response.json()["status"]["running"] is True
+
+
+@pytest.mark.asyncio
+async def test_signature_qr_refresh_api_reaches_running_engine(tmp_path):
+    config = _config(tmp_path, mode="mock")
+    runtime = Runtime(config)
+    holder = {}
+
+    def factory(on_state, on_event):
+        holder["engine"] = _RefreshableQrEngine(on_state, on_event)
+        return holder["engine"]
+
+    runtime.signature._engine_factory = factory
+
+    async def _noop_report(uin):
+        return None
+
+    runtime.signature._report_login = _noop_report
+    await runtime.signature.save_config({
+        "platform": "linux", "protocol": "lagrange_v2",
+        "authorizekey": "0123456789", "auto_login": False,
+    })
+    await runtime.start(serve=False)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(runtime)),
+            base_url="http://ui",
+        ) as web:
+            started = await web.post("/api/signature-instance/start")
+            assert started.status_code == 200
+            refresh = await web.post("/api/signature-instance/qr/refresh")
+    finally:
+        await runtime.stop()
+    assert refresh.status_code == 200
+    body = refresh.json()
+    assert body["ok"] is True
+    assert body["status"]["running"] is True
+    assert body["status"]["phase"] == "qr_expired"
+    assert holder["engine"].refresh_calls == 1
 
 
 @pytest.mark.asyncio
@@ -334,6 +424,7 @@ async def test_signature_mode_disables_pipe_session_buttons(tmp_path):
     assert 'id="signature-instance"' in page
     assert 'data-signature-mode="1"' in page
     assert 'id="pipe-start" disabled' in page
+    assert '"/api/signature-instance/qr/refresh"' in page
 
 
 @pytest.mark.asyncio

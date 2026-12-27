@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -70,24 +70,135 @@ def test_group_notice_rejects_web_error(monkeypatch):
     assert "no permission" in str(caught.value)
 
 
-def test_group_honor_maps_state_and_all(monkeypatch):
+def test_group_honor_uses_current_spa_apis_for_all(monkeypatch):
     _with_cookie(monkeypatch)
-    calls: list[str] = []
+    calls: list[tuple[str, dict[str, list[str]]]] = []
 
-    async def request(url, *, jar):
-        calls.append(url)
-        number = int(url.rsplit("type=", 1)[1])
-        state = {"talkativeList": [{"uin": 1, "name": "A", "avatar": "a", "desc": "d"}]} \
-            if number == 1 else {"actorList": [{"uin": 2, "name": "B", "avatar": "b", "desc": "e"}]}
-        return f"<script>window.__INITIAL_STATE__={json.dumps(state)};</script>"
+    async def request(url, *, jar, referer=""):
+        parsed = urlsplit(url)
+        query = parse_qs(parsed.query)
+        assert referer == _qun_web.HONOR_REFERER
+        calls.append((parsed.path, query))
+        if parsed.path.endswith("/honor_talkative"):
+            return {
+                "retcode": 0,
+                "data": {
+                    "current_talkative": None,
+                    "talkative_list": [{
+                        "uin": 1, "nick": "A", "avatar": "https://image/a?size=",
+                        "avatar_size": 140, "day_count_history": 3, "day_count_max": 5,
+                    }],
+                },
+            }
+        if parsed.path.endswith("/honor_continuous"):
+            number = int(query["continuous_type"][0])
+            return {
+                "retcode": 0,
+                "data": {
+                    "continuous_list": [{
+                        "uin": number, "nick": f"N{number}",
+                        "avatar": f"https://image/{number}?size=", "avatar_size": "100",
+                        "day_count": number * 10,
+                    }],
+                },
+            }
+        if parsed.path.endswith("/honor_emotion"):
+            return {
+                "retcode": 0,
+                "data": {
+                    "emotion_list": [{
+                        "uin": 6, "nick": "E", "avatar": "https://image/e?size=",
+                        "avatar_size": 140, "day_count": 7,
+                    }],
+                },
+            }
+        raise AssertionError(parsed.path)
 
-    monkeypatch.setattr(_qun_web, "_request_text", request)
+    monkeypatch.setattr(_qun_web, "_request_json", request)
     result = asyncio.run(_qun_web.get_group_honor_info(_ctx(), 456, "all"))
-    assert len(calls) == 4
+    assert len(calls) == 5
+    assert [path.rsplit("/", 1)[-1] for path, _ in calls] == [
+        "honor_talkative", "honor_continuous", "honor_continuous",
+        "honor_continuous", "honor_emotion",
+    ]
+    assert [query["continuous_type"][0] for path, query in calls if path.endswith("/honor_continuous")] == [
+        "2", "3", "5",
+    ]
+    for _path, query in calls:
+        assert query["gc"] == ["456"]
+        assert query["num"] == ["3000"]
+        assert query["bkn"] == [str(_qun_web._bkn("skey"))]
+
     assert result["current_talkative"]["user_id"] == 1
     assert result["talkative_list"][0]["nickname"] == "A"
+    assert result["talkative_list"][0]["avatar"] == "https://image/a?size=140"
+    assert result["talkative_list"][0]["description"] == "3天，最长蝉联5天"
     assert result["performer_list"][0]["user_id"] == 2
-    assert result["strong_newbie_list"] == []
+    assert result["performer_list"][0]["avatar"] == "https://image/2?size=100"
+    assert result["performer_list"][0]["description"] == "连续发消息20天"
+    assert result["legend_list"][0]["description"] == "连续发消息30天"
+    assert result["strong_newbie_list"][0]["description"] == "新入群并连续发消息50天"
+    assert result["emotion_list"][0]["description"] == "已连续发送表情包7天"
+    assert result["emotion_list"][0]["avatar"] == "https://image/e?size=140"
+
+
+def test_group_honor_uses_current_talkative_from_new_api(monkeypatch):
+    _with_cookie(monkeypatch)
+
+    async def request(url, *, jar, referer=""):
+        assert url.endswith("/honor_talkative") or "/honor_talkative?" in url
+        return {
+            "retcode": 0,
+            "data": {
+                "current_talkative": {
+                    "uin": 7, "nick": "Z", "avatar": "https://image/z?size=",
+                    "avatar_size": 140, "day_count": 4,
+                },
+                "talkative_list": [],
+            },
+        }
+
+    monkeypatch.setattr(_qun_web, "_request_json", request)
+    result = asyncio.run(_qun_web.get_group_honor_info(_ctx(), 456, "talkative"))
+    assert result["current_talkative"] == {
+        "user_id": 7, "nickname": "Z", "avatar": "https://image/z?size=140", "description": "",
+    }
+    assert result["talkative_list"] == []
+
+
+def test_group_honor_supports_strong_newbie(monkeypatch):
+    _with_cookie(monkeypatch)
+
+    async def request(url, *, jar, referer=""):
+        query = parse_qs(urlsplit(url).query)
+        assert query["continuous_type"] == ["5"]
+        return {
+            "retcode": 0,
+            "data": {"continuous_list": [{
+                "uin": 8, "nick": "S", "avatar": "https://image/s?size=",
+                "avatar_size": 140, "day_count": 2,
+            }]},
+        }
+
+    monkeypatch.setattr(_qun_web, "_request_json", request)
+    result = asyncio.run(_qun_web.get_group_honor_info(_ctx(), 456, "strong_newbie"))
+    assert result["strong_newbie_list"] == [{
+        "user_id": 8, "nickname": "S", "avatar": "https://image/s?size=140",
+        "description": "新入群并连续发消息2天",
+    }]
+
+
+def test_group_honor_rejects_web_error(monkeypatch):
+    _with_cookie(monkeypatch)
+
+    async def request(*_args, **_kwargs):
+        return {"retcode": 100, "msg": "no permission"}
+
+    monkeypatch.setattr(_qun_web, "_request_json", request)
+    with pytest.raises(ActionError) as caught:
+        asyncio.run(_qun_web.get_group_honor_info(_ctx(), 456, "talkative"))
+    assert caught.value.retcode == models.UPSTREAM
+    assert "retcode=100" in str(caught.value)
 
 
 def test_group_honor_unknown_type_is_a_bad_request(monkeypatch):

@@ -45,6 +45,8 @@ from .forward import MessageForwarder
 from .forward_send import FORWARD_OPS, ForwardSender
 from .history import MessageHistory
 from .media_download import SignatureMediaDownloader
+from .ocr import image_ocr
+from .qun_notice import delete_group_notice, upload_group_notice_image
 from .errors import (
     A1RefreshError,
     LoginRejected,
@@ -270,6 +272,8 @@ _QR_CLEARED = {
     "qr_expires_at": None,
 }
 
+_QR_REFRESHABLE_PHASES = ("qr_ready", "scanned", "qr_expired")
+
 
 class QrLoginEngine:
     """Non-blocking QR login, session persistence and online keepalive."""
@@ -339,6 +343,7 @@ class QrLoginEngine:
         self._run_owner: asyncio.Task[Any] | None = None
         self._generation = 0
         self._stop_requested = False
+        self._qr_refresh_event: asyncio.Event | None = None
         self._client: QqSsoClient | None = None
         self._session_data: SessionData | None = None
         self._callback_tasks: set[asyncio.Task[Any]] = set()
@@ -574,6 +579,7 @@ class QrLoginEngine:
             generation = self._generation
             self._loop = loop
             self._stop_requested = False
+            self._qr_refresh_event = None
             now = int(time.time())
             self._state.update(
                 {
@@ -619,6 +625,7 @@ class QrLoginEngine:
             self._stop_requested = True
             self._generation += 1
             self._run_owner = None
+            self._qr_refresh_event = None
             self._state.update(
                 {
                     "running": False,
@@ -668,6 +675,35 @@ class QrLoginEngine:
         except asyncio.TimeoutError as exc:
             raise TimeoutError("login engine did not stop in time") from exc
 
+    def refresh_qr(self) -> bool:
+        """Ask the active QR wait loop to fetch a fresh QR code.
+
+        The login task stays alive and the signature instance keeps running;
+        this is the recoverable path for an expired (or manually refreshed)
+        QR code.  Returns False when the engine is not waiting on a QR code.
+        """
+
+        with self._lock:
+            if not self._state.get("running"):
+                return False
+            phase = str(self._state.get("phase") or "")
+            event = self._qr_refresh_event
+        if event is None or phase not in _QR_REFRESHABLE_PHASES:
+            return False
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        loop = self._loop
+        if loop is not None and loop.is_running() and current_loop is not loop:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                return False
+        else:
+            event.set()
+        return True
+
     async def aclose(self, timeout: float | None = 10.0) -> None:
         self.stop()
         try:
@@ -713,6 +749,37 @@ class QrLoginEngine:
 
         if op == "service.methods":
             return service_methods(params or {})
+        if op == "login.info":
+            if not self.logged_in:
+                raise MessageSendError("signature account is not logged in")
+            uin = int(self._state.get("uin") or 0)
+            if uin <= 0:
+                raise MessageSendError("signature account identity is not available")
+            return {
+                "uin": uin,
+                "nickname": str(self._state.get("nickname") or ""),
+                "uid": str(self._state.get("uid") or ""),
+            }
+        if op == "message.get":
+            data = params or {}
+            raw_id = data.get("message_id", data.get("id"))
+            try:
+                message_id = int(raw_id) if raw_id not in (None, "") else 0
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError("message.get message_id must be an integer") from exc
+            if message_id <= 0:
+                raise MessageSendError("message.get requires a positive message_id")
+            record = self._messages.get(message_id)
+            if record is None:
+                raise MessageSendError(
+                    f"message {message_id} is not in the signature message cache"
+                )
+            return record.payload()
+        if op == "fetch_ptt_text":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._messages.fetch_ptt_text(client, params or {})
         if op == "oidb.call":
             return await self._oidb_call(params or {})
         if op == "qzone.credentials":
@@ -763,7 +830,33 @@ class QrLoginEngine:
             if client is None or not client.connected or not self.logged_in:
                 raise MessageSendError("signature account is not online")
             return await self._messages.recall(client, params or {})
+        if op == "message.read":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._messages.read(client, params or {})
+        if op in (
+            "set_essence_msg",
+            "group.essence.set",
+            "delete_essence_msg",
+            "group.essence.remove",
+        ):
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            return await self._messages.group_essence(
+                client,
+                params or {},
+                remove=op in ("delete_essence_msg", "group.essence.remove"),
+            )
         if op == "message.emoji_like":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            payload = dict(params or {})
+            self._fill_reaction_anchor(payload)
+            return await self._directory.send(client, op, payload)
+        if op == "message.reactions":
             client = self._client
             if client is None or not client.connected or not self.logged_in:
                 raise MessageSendError("signature account is not online")
@@ -775,6 +868,39 @@ class QrLoginEngine:
             if client is None or not client.connected or not self.logged_in:
                 raise MessageSendError("signature account is not online")
             return await self._media_downloader.download(client, params or {})
+        if op == "ocr_image":
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            payload = params if isinstance(params, Mapping) else {}
+            raw_image = payload.get("image")
+            if not isinstance(raw_image, str) or not raw_image.strip():
+                if payload.get("image_path"):
+                    raise MessageSendError(
+                        "ocr_image requires image; local image_path OCR is "
+                        "not supported by the signature transport"
+                    )
+                raise MessageSendError("ocr_image requires image")
+            image_url = await self._media_downloader.resolve_image_url(
+                client, raw_image
+            )
+            return await image_ocr(client, image_url)
+        if op in ("_upload_group_notice_image", "_del_group_notice"):
+            client = self._client
+            if client is None or not client.connected or not self.logged_in:
+                raise MessageSendError("signature account is not online")
+            uin = int(self._state.get("uin") or 0)
+            if uin <= 0:
+                raise MessageSendError(
+                    "signature account identity is not available"
+                )
+            if op == "_upload_group_notice_image":
+                return await upload_group_notice_image(
+                    client, self._qzone, uin, params or {}
+                )
+            return await delete_group_notice(
+                client, self._qzone, uin, params or {}
+            )
         if op not in ("message.send", "upload_private_file") and op not in FORWARD_OPS:
             client = self._client
             if client is None or not client.connected or not self.logged_in:
@@ -1235,65 +1361,90 @@ class QrLoginEngine:
 
     # ------------------------------------------------------------------ QR
     async def _qr_login(self, client: QqSsoClient) -> LoginCredentials:
-        info = await client.fetch_qr()
-        now = time.time()
-        expires_at = now + self.config.qr_ttl
-        token_hex = info.token.hex()
-        self._set_state(
-            phase="qr_ready",
-            stage="waiting_scan",
-            logged_in=False,
-            error=None,
-            error_code=None,
-            uin=0,
-            uid="",
-            nickname=None,
-            qr_url=info.url,
-            qr_data=info.url,
-            qr_token=token_hex,
-            qr_string=info.qr_string,
-            qr_image_png_b64=(
-                base64.b64encode(info.image_png).decode("ascii") if info.image_png else None
-            ),
-            qr_created_at=int(now),
-            qr_expires_at=int(expires_at),
-            qr_ttl=self.config.qr_ttl,
-        )
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.config.qr_timeout
-        confirmed: QrStateInfo | None = None
-        while confirmed is None:
-            if loop.time() >= deadline:
-                self._end_qr("expired", "qr_timeout", "QR login timed out")
-                raise _QrEnded()
-            wait = min(self.config.qr_poll_interval, max(0.0, deadline - loop.time()))
-            await asyncio.sleep(max(0.0, wait))
-            state = await client.query_qr(info.token)
-            if state.state in ("waiting_scan", "unknown"):
+        while True:
+            info = await client.fetch_qr()
+            now = time.time()
+            expires_at = now + self.config.qr_ttl
+            token_hex = info.token.hex()
+            refresh_event = asyncio.Event()
+            with self._lock:
+                self._qr_refresh_event = refresh_event
+            self._set_state(
+                phase="qr_ready",
+                stage="waiting_scan",
+                logged_in=False,
+                error=None,
+                error_code=None,
+                uin=0,
+                uid="",
+                nickname=None,
+                qr_url=info.url,
+                qr_data=info.url,
+                qr_token=token_hex,
+                qr_string=info.qr_string,
+                qr_image_png_b64=(
+                    base64.b64encode(info.image_png).decode("ascii") if info.image_png else None
+                ),
+                qr_created_at=int(now),
+                qr_expires_at=int(expires_at),
+                qr_ttl=self.config.qr_ttl,
+            )
+            deadline = loop.time() + self.config.qr_timeout
+            confirmed: QrStateInfo | None = None
+            refreshed = False
+            while confirmed is None:
+                if loop.time() >= deadline:
+                    self._mark_qr_expired("qr_timeout")
+                    await refresh_event.wait()
+                    refreshed = True
+                    break
+                wait = min(self.config.qr_poll_interval, max(0.0, deadline - loop.time()))
+                try:
+                    # Wait for the poll interval, but wake immediately when the
+                    # WebUI asks for a fresh code (including when the current
+                    # code has already expired).
+                    await asyncio.wait_for(refresh_event.wait(), timeout=max(0.0, wait))
+                except asyncio.TimeoutError:
+                    pass
+                else:
+                    refreshed = True
+                    break
+                state = await client.query_qr(info.token)
+                if state.state in ("waiting_scan", "unknown"):
+                    continue
+                if state.state == "waiting_confirm":
+                    if self._state.get("phase") != "scanned":
+                        self._set_state(
+                            phase="scanned",
+                            stage="waiting_confirm",
+                            error=None,
+                            error_code=None,
+                        )
+                    continue
+                if state.state == "confirmed":
+                    confirmed = state
+                    break
+                if state.state == "expired":
+                    self._mark_qr_expired("qr_expired")
+                    await refresh_event.wait()
+                    refreshed = True
+                    break
+                if state.state == "cancelled":
+                    self._end_qr("cancelled", "qr_cancelled", "QR login was cancelled on the phone")
+                    raise _QrEnded()
+                if state.state == "invalid":
+                    self._end_qr("error", "qr_invalid", "QQ rejected the QR code")
+                    raise _QrEnded()
+                # Unknown numeric states are treated as transient.
+            if refreshed:
                 continue
-            if state.state == "waiting_confirm":
-                if self._state.get("phase") != "scanned":
-                    self._set_state(
-                        phase="scanned",
-                        stage="waiting_confirm",
-                        error=None,
-                        error_code=None,
-                    )
-                continue
-            if state.state == "confirmed":
-                confirmed = state
-                break
-            if state.state == "expired":
-                self._end_qr("expired", "qr_expired", "QR code expired")
-                raise _QrEnded()
-            if state.state == "cancelled":
-                self._end_qr("cancelled", "qr_cancelled", "QR login was cancelled on the phone")
-                raise _QrEnded()
-            if state.state == "invalid":
-                self._end_qr("error", "qr_invalid", "QQ rejected the QR code")
-                raise _QrEnded()
-            # Unknown numeric states are treated as transient.
+            break
 
+        with self._lock:
+            self._qr_refresh_event = None
+        if confirmed is None:
+            raise WtLoginError("QR login ended without confirmation", stage="qr_confirm")
         if not (confirmed.uin and confirmed.temp_password and confirmed.tgtgt_key):
             raise WtLoginError("QR confirmation did not include login material", stage="qr_confirm")
         uin = confirmed.uin
@@ -1349,7 +1500,24 @@ class QrLoginEngine:
         await self._register_online(client)
         return credentials
 
+    def _mark_qr_expired(self, code: str) -> None:
+        logger.info("signature QR expired; waiting for refresh (%s)", code)
+        self._set_state(
+            phase="qr_expired",
+            stage="qr_expired",
+            running=True,
+            logged_in=False,
+            error=None,
+            error_code=None,
+            uin=0,
+            uid="",
+            nickname=None,
+            **_QR_CLEARED,
+        )
+
     def _end_qr(self, phase: str, code: str, message: str) -> None:
+        with self._lock:
+            self._qr_refresh_event = None
         self._set_state(
             phase=phase,
             stage=phase,
@@ -1361,6 +1529,8 @@ class QrLoginEngine:
         )
 
     def _fail(self, code: str, message: str) -> None:
+        with self._lock:
+            self._qr_refresh_event = None
         self._set_state(
             phase="error",
             stage="error",

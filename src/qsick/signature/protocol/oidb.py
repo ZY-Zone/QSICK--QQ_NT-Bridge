@@ -1,7 +1,7 @@
 """Small OIDB client used by the signature transport's directory lookups.
 
 QQ exposes most profile/group/directory services as OIDB commands carried
-inside a normal SSO protocol-12 request.  The envelope mirrors Lagrange.Core:
+inside a normal SSO protocol-12 request.  The envelope layout is:
 ``1=command, 2=service, 3=result, 4=body, 5=message, 12=reserved``.
 """
 
@@ -18,8 +18,8 @@ def service_name(command: int, service: int, *, style: str = "lower") -> str:
     """Return an OIDB command name.
 
     QQ routes different commands under different spellings.  ``lower`` is the
-    Lagrange.Core spelling used by our known directory services, ``trpc`` is
-    the upper-case trpc spelling and ``plain`` is the legacy ``OidbSvc`` form.
+    lower-case spelling used by our known directory services, ``trpc`` is the
+    upper-case trpc spelling and ``plain`` is the legacy ``OidbSvc`` form.
     """
 
     command = int(command)

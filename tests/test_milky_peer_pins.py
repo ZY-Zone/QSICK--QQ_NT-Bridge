@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from qsick.onebot.actions.friend.get_peer_pins import GetPeerPinsAction
 from qsick.onebot.actions.friend.set_peer_pin import SetPeerPinAction
+from qsick.onebot.actions.loader import build_registry, load_catalog
 
 
 def _ctx(calls: list[tuple[str, dict]], published: list[dict] | None = None) -> SimpleNamespace:
@@ -114,3 +115,21 @@ def test_set_peer_pin_accepts_ob11_user_id_and_pinned():
     assert published[0]["message_scene"] == "friend"
     assert published[0]["peer_id"] == 2
     assert published[0]["is_pinned"] is False
+
+
+def test_set_peer_pin_registry_does_not_override_is_pinned_false_with_default_alias():
+    catalog = load_catalog()
+    registry = build_registry({
+        "actions": [
+            entry for entry in catalog["actions"]
+            if entry["name"] == "set_peer_pin"
+        ],
+    })
+    calls: list[tuple[str, dict]] = []
+    reply = asyncio.run(registry.dispatch(
+        "set_peer_pin",
+        {"message_scene": "group", "peer_id": 3, "is_pinned": False},
+        _ctx(calls),
+    ))
+    assert reply["status"] == "ok"
+    assert calls[-1][1]["is_pinned"] is False

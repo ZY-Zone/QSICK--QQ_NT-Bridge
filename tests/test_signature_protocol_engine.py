@@ -488,7 +488,6 @@ async def test_heartbeat_invalid_session_refreshes_from_a1(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("poll_states", "expected_phase", "error_code"),
     [
-        ([48, 17], "expired", "qr_expired"),
         ([53, 54], "cancelled", "qr_cancelled"),
         ([53, 144], "error", "qr_invalid"),
     ],
@@ -520,6 +519,61 @@ async def test_qr_terminal_states(
         phases = [item["phase"] for item in states]
         if poll_states[0] == 53:
             assert "scanned" in phases
+
+
+@pytest.mark.asyncio
+async def test_qr_expiry_keeps_running_until_refresh(tmp_path: Path) -> None:
+    session_path = tmp_path / "session.json"
+    states: list[dict] = []
+    async with FakeQqServer(poll_states=[48, 17, 48, 53, 0]) as server:
+        engine = make_engine(server, session_path, auto_login=False, states=states)
+        engine.start()
+        expired = await engine.wait_phase("qr_expired", timeout=5)
+        assert expired["running"] is True
+        assert expired["logged_in"] is False
+        assert expired["error"] is None
+        assert expired["error_code"] is None
+        assert expired["qr_url"] is None
+        assert expired["qr_token"] is None
+        assert server.qr_fetches == 1
+
+        assert engine.refresh_qr() is True
+        online = await engine.wait_online(timeout=5)
+        assert online["running"] is True
+        assert server.qr_fetches == 2
+        assert session_path.exists()
+
+        engine.stop()
+        await engine.wait_done(timeout=5)
+        phases = [snapshot["phase"] for snapshot in states]
+        assert "qr_expired" in phases
+        assert phases.count("qr_ready") == 2
+
+
+@pytest.mark.asyncio
+async def test_qr_refresh_while_waiting_fetches_a_new_code(tmp_path: Path) -> None:
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48] * 50) as server:
+        engine = make_engine(
+            server, session_path, auto_login=False, qr_poll_interval=0.05
+        )
+        engine.start()
+        await engine.wait_phase("qr_ready", timeout=5)
+        assert server.qr_fetches == 1
+        assert engine.refresh_qr() is True
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        while server.qr_fetches < 2 and loop.time() < deadline:
+            await asyncio.sleep(0.01)
+        snapshot = engine.snapshot()
+        assert server.qr_fetches == 2
+        assert snapshot["running"] is True
+        assert snapshot["error"] is None
+        assert snapshot["qr_url"] == server.qr_url
+
+        engine.stop()
+        await engine.wait_done(timeout=5)
 
 
 async def test_login_error_reports_failed_state_and_no_session(tmp_path: Path) -> None:
@@ -570,19 +624,28 @@ async def test_keepalive_sends_alive_and_status_heartbeats(tmp_path: Path) -> No
         await engine.wait_done(timeout=5)
 
 
-async def test_qr_poll_timeout_expires(tmp_path: Path) -> None:
+async def test_qr_poll_timeout_waits_for_refresh(tmp_path: Path) -> None:
     session_path = tmp_path / "session.json"
-    async with FakeQqServer(poll_states=[48, 48, 48, 48, 48, 48, 48, 48, 48, 48]) as server:
+    async with FakeQqServer(poll_states=[48] * 100) as server:
         engine = make_engine(
             server,
             session_path,
             auto_login=False,
-            qr_timeout=0.15,
+            qr_timeout=1.0,
             qr_poll_interval=0.02,
         )
         engine.start()
-        await engine.wait_phase("expired", timeout=5)
+        expired = await engine.wait_phase("qr_expired", timeout=5)
+        assert expired["running"] is True
+        assert expired["error"] is None
+        assert expired["error_code"] is None
+        assert server.qr_fetches == 1
+
+        server.poll_states = [48, 53, 0]
+        assert engine.refresh_qr() is True
+        online = await engine.wait_online(timeout=5)
+        assert server.qr_fetches == 2
+        assert online["running"] is True
+
+        engine.stop()
         await engine.wait_done(timeout=5)
-        snapshot = engine.snapshot()
-        assert snapshot["error_code"] in ("qr_timeout", "qr_expired")
-        assert snapshot["running"] is False

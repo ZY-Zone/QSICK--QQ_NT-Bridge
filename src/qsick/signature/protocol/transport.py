@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import os
 import socket
+from collections import OrderedDict
 from typing import Any
 
 from . import sso
@@ -83,6 +84,7 @@ class QqTransport:
         self.d2_key = b""
         self.events: asyncio.Queue[Any] = asyncio.Queue()
         self._pending: dict[int, asyncio.Future[SsoResponse]] = {}
+        self._recent_push_sequences: "OrderedDict[int, None]" = OrderedDict()
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._read_task: asyncio.Task[None] | None = None
@@ -106,6 +108,7 @@ class QqTransport:
                 self._read_task.cancel()
                 await asyncio.gather(self._read_task, return_exceptions=True)
             self._pending.clear()
+            self._recent_push_sequences.clear()
             self._intentional_close = False
             self._terminated = False
             try:
@@ -182,7 +185,7 @@ class QqTransport:
                 if future is not None and not future.done():
                     future.set_result(response)
                 else:
-                    self.events.put_nowait(response)
+                    self._enqueue_push(response)
         except asyncio.CancelledError:
             raise
         except asyncio.IncompleteReadError as exc:
@@ -197,6 +200,19 @@ class QqTransport:
             await self._shutdown(reason, publish=not self._intentional_close, error=error)
 
     # ---------------------------------------------------------------- sending
+    def _is_duplicate_push(self, sequence: int) -> bool:
+        if sequence in self._recent_push_sequences:
+            return True
+        self._recent_push_sequences[sequence] = None
+        if len(self._recent_push_sequences) > 2048:
+            self._recent_push_sequences.popitem(last=False)
+        return False
+
+    def _enqueue_push(self, response: Any) -> None:
+        if self._is_duplicate_push(int(response.sequence)):
+            return
+        self.events.put_nowait(response)
+
     async def request(
         self,
         frame_bytes: bytes,
@@ -358,12 +374,22 @@ class QqSsoClient:
         payload: bytes,
         *,
         request_type: str = "d2",
-        encrypt_type: str = "empty",
+        encrypt_type: str = "d2",
         timeout: float | None = None,
         sign: bool = True,
+        msg_type: int | None = None,
+        nt_core_version: int | None = None,
     ) -> SsoResponse:
         sequence = self._next_sequence()
         sec_info = await self._get_sec_info(command, sequence, payload) if sign else None
+        reserved_msg_type = (
+            self.profile.reserved_msg_type if msg_type is None else msg_type
+        )
+        core_version = (
+            self.profile.nt_core_version
+            if nt_core_version is None
+            else nt_core_version
+        )
         frame_bytes = sso.build_sso_request(
             self.profile,
             command,
@@ -378,7 +404,8 @@ class QqSsoClient:
             request_type=request_type,
             encrypt_type=encrypt_type,
             sec_info=sec_info,
-            msg_type=32,
+            msg_type=reserved_msg_type,
+            nt_core_version=core_version,
         )
         return await self.transport.request(frame_bytes, sequence, timeout=timeout)
 

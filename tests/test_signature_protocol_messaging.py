@@ -30,8 +30,10 @@ from qsick.signature.protocol.proto import (
 from qsick.signature.protocol.messaging import (
     C2C_RECALL_COMMAND,
     GROUP_RECALL_COMMAND,
+    READED_REPORT_COMMAND,
     CachedMessage,
     MessageLayer,
+    _quoted_source_elements,
 )
 from qsick.signature.protocol.sso import AppProfile
 
@@ -99,9 +101,9 @@ def _elem_mention(text: str, uin: int, uid: str, *, at_type: int = 2) -> bytes:
 
 
 def _elem_reply(seq: int, source_msg_id: int, sender_uin: int, sender_uid: str) -> bytes:
-    reserve = pb_varint(2, 2) + pb_varint(3, source_msg_id)
+    reserve = pb_varint(1, 2) + pb_varint(2, source_msg_id)
     if sender_uid:
-        reserve += pb_string(6, sender_uid)
+        reserve += pb_string(3, sender_uid)
     source = (
         # proto3 commonly sends repeated scalars packed.
         pb_bytes(1, varint(seq))
@@ -110,6 +112,15 @@ def _elem_reply(seq: int, source_msg_id: int, sender_uin: int, sender_uid: str) 
         + pb_bytes(8, reserve)
     )
     return pb_message(45, source)
+
+
+def _elem_extra_info(
+    *, nickname: str = "", group_card: str = "", flags: int = 0
+) -> bytes:
+    extra = pb_string(1, nickname) + pb_string(2, group_card)
+    if flags:
+        extra += pb_varint(4, flags)
+    return pb_message(16, extra)
 
 
 def _elem_face(face_id: int) -> bytes:
@@ -575,6 +586,11 @@ async def test_receive_group_private_self_and_cache(tmp_path: Path) -> None:
                         _elem_mention("@Alice", 123456, "u_alice"),
                         _elem_reply(9, 999000111, 123456, "u_alice"),
                         _elem_face(14),
+                        _elem_extra_info(
+                            nickname="AliceNick",
+                            group_card="AliceCard",
+                            flags=0b10000,
+                        ),
                     ],
                 ),
             )
@@ -588,9 +604,9 @@ async def test_receive_group_private_self_and_cache(tmp_path: Path) -> None:
             assert payload["sender"] == {
                 "uin": 123456,
                 "uid": "u_alice",
-                "nickname": "",
+                "nickname": "AliceNick",
                 "card": "AliceCard",
-                "role": "member",
+                "role": "admin",
             }
             assert payload["elements"] == [
                 {"type": "text", "data": {"text": "hello"}},
@@ -930,6 +946,7 @@ async def test_receive_ntv2_record_and_video_elements(tmp_path: Path) -> None:
                 "md5": "00112233445566778899aabbccddeeff",
                 "sha1": "b" * 40,
                 "duration": 8,
+                "voice_format": 1,
                 "element_id": "sig:0",
             }
             video = payload["elements"][1]["data"]
@@ -945,6 +962,7 @@ async def test_receive_ntv2_record_and_video_elements(tmp_path: Path) -> None:
                 "element_id": "sig:1",
             }
             assert 464646464647 in engine.message_ids
+            assert engine._messages.records[464646464647].native_msg_id == 7
         finally:
             engine.stop()
             await engine.wait_done(timeout=5)
@@ -1178,7 +1196,10 @@ async def test_send_group_text_at_reply_request_and_sent_event(tmp_path: Path) -
                     seq=10,
                     card="AliceCard",
                     group_name="Test Group",
-                    elements=[_elem_text("original")],
+                    elements=[
+                        _elem_text("original"),
+                        _elem_reply(9, 999000111, 123456, "u_alice"),
+                    ],
                 ),
             )
             await _wait_envelope(events, "message.group")
@@ -1223,10 +1244,17 @@ async def test_send_group_text_at_reply_request_and_sent_event(tmp_path: Path) -
             # 3) reply source message
             source = pb_fields(pb_first(elems[2], 45).as_bytes())
             assert _pb_varint(source, 1) == 10
+            assert _pb_varint(source, 2) == 123456
             source_reserve = pb_fields(pb_first(source, 8).as_bytes())
-            assert _pb_varint(source_reserve, 2) == 2
-            assert _pb_varint(source_reserve, 3) == target_id
-            assert pb_first(source_reserve, 6).as_text() == "u_alice"
+            assert _pb_varint(source_reserve, 1) == 2
+            assert _pb_varint(source_reserve, 2) == target_id
+            assert pb_first(source_reserve, 3).as_text() == "u_alice"
+            quoted = source.get(5, [])
+            assert len(quoted) == 1
+            quoted_elem = pb_fields(quoted[0].as_bytes())
+            quoted_text = pb_fields(pb_first(quoted_elem, 1).as_bytes())
+            assert pb_first(quoted_text, 1).as_text() == "original"
+            assert pb_first(quoted_elem, 45) is None
             # 4) reply's companion mention of the original sender
             reply_mention = pb_fields(pb_first(elems[3], 1).as_bytes())
             reply_reserve = pb_fields(pb_first(reply_mention, 12).as_bytes())
@@ -1243,6 +1271,7 @@ async def test_send_group_text_at_reply_request_and_sent_event(tmp_path: Path) -
             assert result["time"] == server.send_time
             assert result["message_id"] > 0
             assert result["client_sequence"] == request_client_sequence
+            assert engine.messages.get(result["message_id"]).raw_elements
 
             sent = await _wait_envelope(events, "message.sent")
             payload = sent["payload"]
@@ -1711,12 +1740,12 @@ async def test_recall_builds_group_and_c2c_requests_from_cached_records() -> Non
     assert _pb_varint(fields, 1) == 1
     assert pb_first(fields, 3).as_text() == "u_bob"
     info = pb_fields(pb_first(fields, 4).as_bytes())
-    assert _pb_varint(info, 1) == 40
+    assert _pb_varint(info, 1) == 30
     assert _pb_varint(info, 2) == 55
     assert _pb_varint(info, 3) == (0x01000000 << 32) | 55
     assert _pb_varint(info, 4) == 1700000000
     assert _pb_varint(info, 5) == 0
-    assert _pb_varint(info, 6) == 30
+    assert _pb_varint(info, 6) == 40
     settings = pb_fields(pb_first(fields, 5).as_bytes())
     assert _pb_varint(settings, 1) == 0
     assert _pb_varint(settings, 2) == 0
@@ -1759,6 +1788,270 @@ async def test_engine_recalls_a_cached_group_message(tmp_path: Path) -> None:
             assert _pb_varint(fields, 2) == group_id
             info = pb_fields(pb_first(fields, 3).as_bytes())
             assert _pb_varint(info, 1) == 11
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
+async def test_read_builds_group_and_c2c_read_reports() -> None:
+    layer = MessageLayer(AppProfile.for_platform("linux"), lambda _event: None)
+
+    class Client:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, bytes, dict[str, Any]]] = []
+
+        async def call(self, command, payload, **kwargs):
+            self.calls.append((command, payload, kwargs))
+            return SimpleNamespace(ret_code=0, extra="", payload=b"")
+
+    client = Client()
+    layer.records[7001] = CachedMessage(
+        message_id=7001,
+        seq=10,
+        time=1700000000,
+        chat_type="group",
+        chat_id=12345,
+        sender_uin=1,
+        sender_uid="u_sender",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[],
+        account="999",
+        server_sequence=10,
+    )
+    result = await layer.read(client, {"message_id": 7001})
+    command, payload, kwargs = client.calls[0]
+    assert command == READED_REPORT_COMMAND
+    assert kwargs.get("encrypt_type") == "d2"
+    fields = pb_fields(payload)
+    group = pb_fields(pb_first(fields, 1).as_bytes())
+    assert _pb_varint(group, 1) == 12345
+    assert _pb_varint(group, 2) == 10
+    assert pb_first(fields, 2) is None
+    assert result["read"] is True
+    assert result["via"] == "SsoReadedReport"
+    assert result["chat_type"] == "group"
+
+    layer.uid_by_uin[20001] = "u_bob"
+    layer.records[7002] = CachedMessage(
+        message_id=7002,
+        seq=20,
+        time=1700000000,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=999,
+        sender_uid="u_self",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[],
+        account="999",
+        self_sent=True,
+        client_sequence=40,
+        server_sequence=20,
+    )
+    result = await layer.read(client, {"message_id": 7002})
+    command, payload, kwargs = client.calls[1]
+    assert command == READED_REPORT_COMMAND
+    assert kwargs.get("encrypt_type") == "d2"
+    fields = pb_fields(payload)
+    assert pb_first(fields, 1) is None
+    info = pb_fields(pb_first(fields, 2).as_bytes())
+    assert pb_first(info, 2).as_text() == "u_bob"
+    assert _pb_varint(info, 3) == 1700000000
+    assert _pb_varint(info, 4) == 40
+    assert result["message_seq"] == "40"
+
+    # Milky can supply only the peer and the sequence; no cached message id.
+    await layer.read(client, {"group_id": 12345, "message_seq": 42})
+    command, payload, kwargs = client.calls[2]
+    assert command == READED_REPORT_COMMAND
+    fields = pb_fields(payload)
+    group = pb_fields(pb_first(fields, 1).as_bytes())
+    assert _pb_varint(group, 1) == 12345
+    assert _pb_varint(group, 2) == 42
+
+    with pytest.raises(MessageSendError):
+        await layer.read(client, {"message_id": 9999})
+
+
+async def test_engine_exposes_login_info_cached_message_get_and_read(tmp_path: Path) -> None:
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine, events = await _start_online(server, tmp_path)
+        try:
+            group_id = 987654329
+            message_id = 333333333335
+            await server.push(
+                MSG_PUSH_COMMAND,
+                group_push(
+                    from_uin=123456,
+                    from_uid="u_alice",
+                    group_id=group_id,
+                    msg_uid=message_id,
+                    seq=12,
+                    elements=[_elem_text("read me")],
+                ),
+            )
+            await _wait_envelope(events, "message.group")
+
+            login = await engine.send("login.info", {})
+            assert login["uin"] == server.uin
+            assert "nickname" in login
+
+            cached = await engine.send("message.get", {"message_id": message_id})
+            assert cached["message_id"] == message_id
+            assert cached["chat"]["id"] == group_id
+
+            before = len(server.requests)
+            result = await engine.send("message.read", {"message_id": message_id})
+            assert result["read"] is True
+            assert result["via"] == "SsoReadedReport"
+            request = next(
+                item
+                for item in server.requests[before:]
+                if item["command"] == READED_REPORT_COMMAND
+            )
+            fields = pb_fields(request["payload"])
+            group = pb_fields(pb_first(fields, 1).as_bytes())
+            assert _pb_varint(group, 1) == group_id
+            assert _pb_varint(group, 2) == 12
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
+async def test_engine_group_essence_uses_cached_seq_and_random(tmp_path: Path) -> None:
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine, events = await _start_online(server, tmp_path)
+        try:
+            group_id = 987654329
+            message_id = 333333333335
+            await server.push(
+                MSG_PUSH_COMMAND,
+                group_push(
+                    from_uin=123456,
+                    from_uid="u_alice",
+                    group_id=group_id,
+                    msg_uid=message_id,
+                    seq=12,
+                    random=777,
+                    elements=[_elem_text("essence me")],
+                ),
+            )
+            await _wait_envelope(events, "message.group")
+
+            before = len(server.requests)
+            result = await engine.send(
+                "set_essence_msg",
+                {"message_id": message_id},
+            )
+            assert result == {
+                "group_id": group_id,
+                "message_id": str(message_id),
+                "ok": True,
+            }
+            request = next(
+                item
+                for item in server.requests[before:]
+                if item["command"] == "OidbSvcTrpcTcp.0xeac_1"
+            )
+            envelope = pb_fields(request["payload"])
+            assert _pb_varint(envelope, 1) == 0xEAC
+            assert _pb_varint(envelope, 2) == 1
+            assert _pb_varint(envelope, 12) == 0
+            body = pb_fields(pb_first(envelope, 4).as_bytes())
+            assert _pb_varint(body, 1) == group_id
+            assert _pb_varint(body, 2) == 12
+            assert _pb_varint(body, 3) == 777
+
+            before = len(server.requests)
+            result = await engine.send(
+                "delete_essence_msg",
+                {"message_id": message_id},
+            )
+            assert result["ok"] is True
+            request = next(
+                item
+                for item in server.requests[before:]
+                if item["command"] == "OidbSvcTrpcTcp.0xeac_2"
+            )
+            envelope = pb_fields(request["payload"])
+            assert _pb_varint(envelope, 2) == 2
+
+            # QSICK and the signature message cache can use different message
+            # ids; group + seq is enough to recover the cached random value.
+            before = len(server.requests)
+            result = await engine.send(
+                "group.essence.set",
+                {
+                    "message_id": 424242,
+                    "group_id": group_id,
+                    "msg_seq": 12,
+                },
+            )
+            assert result["ok"] is True
+            request = next(
+                item
+                for item in server.requests[before:]
+                if item["command"] == "OidbSvcTrpcTcp.0xeac_1"
+            )
+            envelope = pb_fields(request["payload"])
+            body = pb_fields(pb_first(envelope, 4).as_bytes())
+            assert _pb_varint(body, 1) == group_id
+            assert _pb_varint(body, 2) == 12
+            assert _pb_varint(body, 3) == 777
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
+async def test_group_reactions_resolve_anchor_and_use_0x9083_1(
+    tmp_path: Path,
+) -> None:
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine, events = await _start_online(server, tmp_path)
+        try:
+            group_id = 987654326
+            message_id = 464646464651
+            await server.push(
+                MSG_PUSH_COMMAND,
+                group_push(
+                    from_uin=123456,
+                    from_uid="u_alice",
+                    group_id=group_id,
+                    msg_uid=message_id,
+                    seq=56,
+                    elements=[_elem_text("react to this too")],
+                ),
+            )
+            await _wait_envelope(events, "message.group")
+            result = await engine.send(
+                "message.reactions",
+                {"message_id": message_id, "emoji_id": "76"},
+            )
+            assert result == {
+                "users": [],
+                "cookie": "",
+                "is_last_page": True,
+                "is_first_page": False,
+            }
+            request = next(
+                item
+                for item in server.requests
+                if item["command"] == "OidbSvcTrpcTcp.0x9083_1"
+            )
+            envelope = pb_fields(request["payload"])
+            body = pb_fields(pb_first(envelope, 4).as_bytes())
+            assert _pb_varint(envelope, 1) == 0x9083
+            assert _pb_varint(envelope, 2) == 1
+            assert _pb_varint(envelope, 12) == 0
+            assert _pb_varint(body, 2) == group_id
+            assert _pb_varint(body, 3) == 56
+            assert _pb_varint(body, 4) == 1
+            assert pb_first(body, 5).as_text() == "76"
+            assert pb_first(body, 6).as_text() == ""
+            assert _pb_varint(body, 8) == 20
         finally:
             engine.stop()
             await engine.wait_done(timeout=5)
@@ -2481,7 +2774,7 @@ async def test_send_group_forward_uploads_nodes_then_posts_preview_card(
             group = pb_fields(pb_first(routing, 8).as_bytes())
             assert pb_first(routing, 1).as_int() == 20001
             assert _pb_varint(group, 1) == 123456789
-            assert pb_first(group, 2).as_text() == "Alice"
+            assert pb_first(group, 2) is None
             assert pb_first(group, 4).as_text() == "Alice"
             content = pb_fields(pb_first(nodes[0], 2).as_bytes())
             assert _pb_varint(content, 1) == 82
@@ -2515,7 +2808,7 @@ async def test_send_group_forward_uploads_nodes_then_posts_preview_card(
             await engine.wait_done(timeout=5)
 
 
-async def test_send_private_forward_uses_self_uid_in_long_msg_node(
+async def test_send_private_forward_uses_target_uid_in_long_msg_peer(
     tmp_path: Path,
 ) -> None:
     async with FakeQqServer(poll_states=[48, 0]) as server:
@@ -2562,7 +2855,7 @@ async def test_send_private_forward_uses_self_uid_in_long_msg_node(
             info, nodes = _forward_nodes(request)
             assert _pb_varint(info, 1) == 1
             peer = pb_fields(pb_first(info, 2).as_bytes())
-            assert pb_first(peer, 2).as_text() == server.credentials.uid
+            assert pb_first(peer, 2).as_text() == "u_bob"
             assert 3 not in info
             routing = pb_fields(pb_first(nodes[0], 1).as_bytes())
             assert pb_first(routing, 1).as_int() == 20002
@@ -2869,3 +3162,213 @@ def test_video_upload_sign_policy_follows_scene_and_platform() -> None:
     assert windows._video_upload_needs_signature(required, is_group=True) is True
     off = SimpleNamespace(sign_mode="off")
     assert linux._video_upload_needs_signature(off, is_group=True) is False
+
+
+def test_quoted_source_elements_filter_nested_reply_companions_and_reactions() -> None:
+    outer = _elem_text("outer")
+    nested = _elem_reply(9, 999000111, 123456, "u_alice")
+    companion = _elem_mention("@Alice", 123456, "u_alice")
+    space = _elem_text(" ")
+    tail = _elem_text("tail")
+    reaction = pb_message(53, pb_varint(1, 38) + pb_bytes(2, b"reaction"))
+    assert _quoted_source_elements(
+        [outer, nested, companion, space, tail, reaction], is_group=True
+    ) == [outer, tail]
+    assert _quoted_source_elements(
+        [outer, nested, companion, space, tail], is_group=False
+    ) == [outer, companion, space, tail]
+
+
+async def test_self_echo_updates_local_send_fields_for_recall_by_local_id() -> None:
+    layer = MessageLayer(AppProfile.for_platform("linux"), lambda _event: None)
+    layer.uid_by_uin[20001] = "u_bob"
+    local_id = (0x10000000 << 32) | 55
+    local = CachedMessage(
+        message_id=local_id,
+        seq=20,
+        time=1700000000,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=999,
+        sender_uid="u_self",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[{"type": "text", "data": {"text": "self"}}],
+        account="999",
+        self_sent=True,
+        random=55,
+        client_sequence=777,
+        server_sequence=0,
+    )
+    layer.records[local_id] = local
+    layer._remember_send(55, 777)
+    echo = CachedMessage(
+        message_id=888888,
+        seq=30,
+        time=1700000001,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=999,
+        sender_uid="u_self",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[{"type": "text", "data": {"text": "self"}}],
+        account="999",
+        self_sent=True,
+        random=66,
+        client_sequence=777,
+        nt_sequence=777,
+        server_sequence=30,
+        native_msg_id=66,
+        raw_elements=[b"echo-raw"],
+    )
+    assert layer._reconcile_echo(echo) is True
+    assert local.message_id == local_id
+    assert local.server_sequence == 30
+    assert local.client_sequence == 777
+    assert local.nt_sequence == 777
+    assert local.random == 66
+    assert local.time == 1700000001
+    assert local.native_msg_id == 66
+    assert local.raw_elements == [b"echo-raw"]
+    assert not layer._pending_echoes
+
+    class Client:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, bytes]] = []
+
+        async def call(self, command, payload, **kwargs):
+            self.calls.append((command, payload))
+            return SimpleNamespace(ret_code=0, extra="", payload=b"")
+
+    client = Client()
+    await layer.recall(client, {"message_id": local_id})
+    command, payload = client.calls[0]
+    assert command == C2C_RECALL_COMMAND
+    info = pb_fields(pb_first(pb_fields(payload), 4).as_bytes())
+    assert _pb_varint(info, 1) == 30
+    assert _pb_varint(info, 2) == 66
+    assert _pb_varint(info, 4) == 1700000001
+    assert _pb_varint(info, 6) == 777
+
+
+def test_self_echo_before_send_record_is_applied_when_record_is_created() -> None:
+    layer = MessageLayer(AppProfile.for_platform("linux"), lambda _event: None)
+    local_id = (0x10000000 << 32) | 88
+    layer._remember_send(88, 9999)
+    echo = CachedMessage(
+        message_id=424242,
+        seq=40,
+        time=1700000002,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=999,
+        sender_uid="u_self",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[{"type": "text", "data": {"text": "self"}}],
+        account="999",
+        self_sent=True,
+        random=99,
+        client_sequence=9999,
+        nt_sequence=9999,
+        server_sequence=40,
+        native_msg_id=99,
+    )
+    assert layer._reconcile_echo(echo) is True
+    assert local_id in layer._pending_echoes
+    assert local_id not in layer.records
+    local = CachedMessage(
+        message_id=local_id,
+        seq=21,
+        time=1700000000,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=999,
+        sender_uid="u_self",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[{"type": "text", "data": {"text": "self"}}],
+        account="999",
+        self_sent=True,
+        random=88,
+        client_sequence=9999,
+        server_sequence=0,
+    )
+    layer.records[local_id] = local
+    layer._apply_pending_echo(local)
+    assert local.server_sequence == 40
+    assert local.client_sequence == 9999
+    assert local.nt_sequence == 9999
+    assert local.random == 99
+    assert local.time == 1700000002
+    assert local.native_msg_id == 99
+    assert not layer._pending_echoes
+
+
+def test_history_self_message_reuses_local_send_id() -> None:
+    layer = MessageLayer(AppProfile.for_platform("linux"), lambda _event: None)
+    local_id = (0x10000000 << 32) | 55
+    local = CachedMessage(
+        message_id=local_id,
+        seq=20,
+        time=1700000000,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=999,
+        sender_uid="u_self",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[{"type": "text", "data": {"text": "self"}}],
+        account="999",
+        self_sent=True,
+        random=55,
+        client_sequence=777,
+        server_sequence=30,
+    )
+    layer.records[local_id] = local
+    history_self = CachedMessage(
+        message_id=888888,
+        seq=30,
+        time=1700000001,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=999,
+        sender_uid="u_self",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[{"type": "text", "data": {"text": "self"}}],
+        account="999",
+        self_sent=True,
+        random=66,
+        client_sequence=777,
+        nt_sequence=777,
+        server_sequence=30,
+    )
+    incoming = CachedMessage(
+        message_id=999999,
+        seq=31,
+        time=1700000002,
+        chat_type="private",
+        chat_id=20001,
+        sender_uin=20001,
+        sender_uid="u_bob",
+        sender_nickname="",
+        sender_card="",
+        sender_role="member",
+        elements=[{"type": "text", "data": {"text": "hello"}}],
+        account="999",
+        client_sequence=778,
+        server_sequence=31,
+    )
+    layer.remember_history([history_self, incoming])
+    assert history_self.message_id == local_id
+    assert layer.get(local_id) is not None
+    assert layer.get(888888) is None
+    assert layer.get(999999) is not None

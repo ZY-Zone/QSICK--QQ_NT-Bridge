@@ -602,7 +602,7 @@
           "name": "pinned",
           "kind": "bool",
           "required": false,
-          "default": true,
+          "default": null,
           "desc": "是否置顶（is_pinned 的兼容别名）"
         },
         {
@@ -1676,7 +1676,7 @@
           "kind": "str",
           "required": false,
           "default": "all",
-          "desc": ""
+          "desc": "talkative | performer | legend | strong_newbie | emotion | all"
         }
       ],
       "wire": "core"

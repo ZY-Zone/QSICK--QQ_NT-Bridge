@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,6 +45,7 @@ from qsick.signature.protocol.sso import (
     parse_register_message,
 )
 from qsick.signature.protocol.wtlogin import WtLoginCodec
+from qsick.signature.protocol.transport import QqSsoClient
 
 from signature_protocol_helpers import classic_qq_tea_encrypt
 
@@ -338,7 +342,7 @@ def test_login_tgtgt_tlv100_uses_reference_field_widths() -> None:
     assert tlvs[0x100] == (
         ByteWriter()
         .u16(0)  # db buf ver
-        .u32(5)  # sso ver (int32 in the reference implementation)
+        .u32(5)  # sso ver (int32)
         .u32(profile.app_id)
         .u32(profile.sub_app_id)
         .u32(profile.app_client_version)
@@ -363,6 +367,74 @@ def test_sso_request_includes_msg_type_reserved_field() -> None:
     decoded = decode_request(request)
     reserved = decode_reserved(decoded.reserved)
     assert reserved["msg_type"] == 32
+
+
+def _client_reserved(profile, **kwargs):
+    client = QqSsoClient(profile, sign_mode="off")
+    frames: list[bytes] = []
+
+    async def request(frame: bytes, sequence: int, timeout=None):
+        frames.append(frame)
+        return SimpleNamespace(ret_code=0, extra="", payload=b"")
+
+    client.transport = SimpleNamespace(request=request)
+    asyncio.run(
+        client.call(
+            "OidbSvcTrpcTcp.0xfe1_2",
+            b"\x00",
+            encrypt_type="empty",
+            sign=False,
+            **kwargs,
+        )
+    )
+    return decode_reserved(decode_request(frames[0]).reserved)
+
+
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+def test_pc_profiles_omit_android_reserved_fields(platform: str) -> None:
+    reserved = _client_reserved(AppProfile.for_platform(platform))
+    assert "msg_type" not in reserved
+    assert "nt_core_version" not in reserved
+
+
+def test_android_profile_uses_reserved_msg_type_and_core_version() -> None:
+    profile = dataclasses.replace(
+        AppProfile.for_platform("linux"), platform="android"
+    )
+    reserved = _client_reserved(profile)
+    assert reserved["msg_type"] == 32
+    assert reserved["nt_core_version"] == 100
+    overridden = _client_reserved(profile, msg_type=0, nt_core_version=7)
+    assert overridden["msg_type"] == 0
+    assert overridden["nt_core_version"] == 7
+
+
+def test_sso_client_defaults_to_d2_encryption() -> None:
+    profile = AppProfile.for_platform("linux")
+    client = QqSsoClient(
+        profile,
+        sign_mode="off",
+        d2=b"D" * 16,
+        d2_key=b"K" * 16,
+    )
+    frames: list[bytes] = []
+
+    async def request(frame: bytes, sequence: int, timeout=None):
+        frames.append(frame)
+        return SimpleNamespace(ret_code=0, extra="", payload=b"")
+
+    client.transport = SimpleNamespace(request=request)
+    asyncio.run(
+        client.call(
+            "OidbSvcTrpcTcp.0xfe1_2",
+            b"\x08\x01",
+            sign=False,
+        )
+    )
+    decoded = decode_request(frames[0], d2_key=b"K" * 16)
+    assert decoded.auth_flag == 1
+    assert decoded.command == "OidbSvcTrpcTcp.0xfe1_2"
+    assert decoded.payload == b"\x08\x01"
 
 
 def _decrypt_code2d_request(packet: bytes, server_secret: int) -> tuple[int, bytes]:

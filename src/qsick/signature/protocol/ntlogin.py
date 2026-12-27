@@ -5,10 +5,9 @@ A1 ticket into fresh A2/D2 tickets.  It is intentionally separate from the
 WTLogin QR/TGTGT flow in :mod:`qsick.signature.protocol.wtlogin`: the two use
 different cryptography and different packet envelopes.
 
-The wire layout follows Lagrange.Core's ``KeyExchangeService`` and
-``EasyLoginService``.  Cryptography uses the standard P-256 ECDH shared
-secret and AES-256-GCM with a ``12-byte nonce || ciphertext || 16-byte tag``
-envelope, matching ``AesGcmProvider``.
+The wire layout follows the ``KeyExchangeService`` and ``EasyLoginService``
+messages.  Cryptography uses the standard P-256 ECDH shared secret and
+AES-256-GCM with a ``12-byte nonce || ciphertext || 16-byte tag`` envelope.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from .sso import AppProfile
 KEY_EXCHANGE_COMMAND = "trpc.login.ecdh.EcdhService.SsoKeyExchange"
 EASY_LOGIN_COMMAND = "trpc.login.ecdh.EcdhService.SsoNTLoginEasyLogin"
 
-#: Lagrange.Core's static P-256 public key for the key-exchange request.
+#: Static P-256 public key for the key-exchange request.
 KEY_EXCHANGE_SERVER_PUBLIC_KEY = bytes.fromhex(
     "04"
     "9D1423332735980EDABE7E9EA451B339"
@@ -40,7 +39,7 @@ KEY_EXCHANGE_SERVER_PUBLIC_KEY = bytes.fromhex(
     "92BB17AA303AF652313D17C1AC815E79"
 )
 
-#: Lagrange.Core's verify-hash AES key.
+#: Verify-hash AES key.
 KEY_EXCHANGE_VERIFY_KEY = bytes.fromhex(
     "e2733bf403149913cbf80c7a95168bd4"
     "ca6935ee53cd39764beebe2e007e3aee"

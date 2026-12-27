@@ -551,10 +551,10 @@ def parse_code2d_body(payload: bytes, *, st_key: bytes = b"") -> tuple[int, byte
     """Return ``(command, body)`` from a WTLogin 0x812 response payload.
 
     Real responses start with a 4-byte inner length and a flag byte inside the
-    outer WTLogin payload; the reference implementations slice the same region
-    in slightly different ways.  This parser follows the length field when it
-    is sane and falls back to the visible remainder, then validates the 43-byte
-    code2d header and returns its trailing body.
+    outer WTLogin payload; the visible region may be sliced in slightly
+    different ways.  This parser follows the length field when it is sane and
+    falls back to the visible remainder, then validates the 43-byte code2d
+    header and returns its trailing body.
     """
 
     if len(payload) < 5:

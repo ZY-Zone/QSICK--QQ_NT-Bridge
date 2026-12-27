@@ -320,7 +320,9 @@ class SignatureManager:
         if refresher is not None:
             result = refresher()
             if asyncio.iscoroutine(result):
-                await result
+                result = await result
+            if result is False:
+                raise ConfigError("当前不在等待二维码阶段")
             return
         # The login engine has no dedicated refresh verb, so restart its
         # non-blocking login task.  This is equivalent to closing/reopening the

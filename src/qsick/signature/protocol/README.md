@@ -87,6 +87,7 @@ from qsick.signature.protocol import QrLoginEngine
 
 engine = QrLoginEngine(config, session_path, on_state=..., on_event=...)
 engine.start()                # synchronous, non-blocking; needs a running asyncio loop
+engine.refresh_qr()           # while waiting for a scan; fetches a fresh QR code
 snapshot = engine.snapshot()  # or engine.status
 engine.stop()                 # sync cancel; await engine.wait_done() for cleanup
 ```
@@ -98,12 +99,15 @@ engine.stop()                 # sync cancel; await engine.wait_done() for cleanu
 `qq_version`, `started_at`, `updated_at`, `starts`.
 
 Phases: `starting`, `auto_login`, `qr_ready`, `scanned`, `confirmed`,
-`cancelled`, `expired`, `online`, `offline`, `error` (plus `idle` before the
-first start and after a successful stop).  `on_state(snapshot)` is called on
-every observable change; `on_event(event)` receives OneBot/QSICK-style
-dictionaries for phase changes (`meta_event` lifecycle/`signature_login`) and
-for raw non-login server pushes (`signature_push`).  QR URL, token and PNG are
-also available as `engine.qr_url`, `engine.qr_data`, `engine.qr_token` and
+`qr_expired`, `cancelled`, `online`, `offline`, `error` (plus `idle` before the
+first start and after a successful stop).  A QR expiry or QR wait timeout is
+recoverable: the engine stays running with `phase="qr_expired"`, clears the old
+QR, and waits for `refresh_qr()` to fetch a fresh code.  Cancelled and invalid
+QRs still terminate the login attempt (`cancelled` / `error`).  `on_state(snapshot)`
+is called on every observable change; `on_event(event)` receives OneBot/QSICK-
+style dictionaries for phase changes (`meta_event` lifecycle/`signature_login`)
+and for raw non-login server pushes (`signature_push`).  QR URL, token and PNG
+are also available as `engine.qr_url`, `engine.qr_data`, `engine.qr_token` and
 `engine.qr_png`.
 
 After a verified login, a network-level loss does not fail the engine.  It keeps
@@ -159,7 +163,9 @@ Implemented:
   elements, JSON/XML rich cards and forward cards), outgoing
   text/@/reply/face and NTV2 image/voice uploads via `message.send`, and a bounded
   received/sent message cache; unsupported-only rich messages are preserved as
-  an `unknown` placeholder so they still reach the runtime cache;
+  an `unknown` placeholder so they still reach the runtime cache; group file
+  messages also synthesize the headless-equivalent `notice.group_upload`
+  (never replayed from history);
 - non-message MsgPush frames (group membership/admin/mute, recalls, pokes,
   reactions, friend/group requests) are forwarded as `olpush.push` bridge
   events and decoded by the same `olpush.PushEventMapper` used by the injected
@@ -175,7 +181,19 @@ Implemented:
   policy: `0x89a_0`/`0x89a_15` are signed even on Linux, `0x8fc_3` only on
   non-Linux platforms, and the rest are unsigned unless `sign_mode=required`;
   `sign_mode=off` always disables signing.  `group.leave` supports normal
-  leave but not `is_dismiss`;
+  leave but not `is_dismiss`; `set_group_search` and
+  `set_group_add_option` reuse `0x89a_0` (search tags 35/36, add-option tags
+  16/30/31, 55 mapped to 5) under the same signed policy;
+  `set_group_kick_members` sends the batch `0x8a0_1` body and checks each
+  result row; `set_group_robot_add_option` uses `0xf00_3` with uin-form
+  `reserved=1` and EXT tags 29/30; those last two default to unsigned and can
+  be forced with `sign_mode=required`; `input.status` sends friend-chat
+  `0xcd4_1` with the target UID, chat type 0 and event type, unsigned by
+  default; `get_group_admin_settings` reads `0x88d_0` group detail plus
+  `0xef0_1` robot-add options (uin-form `reserved=1`), while
+  `set_group_member_permissions`, `set_group_member_invite_policy` and
+  `set_group_new_member_history_visibility` read the current privilege flag
+  where needed and write masked `0x89a_0` settings under the signed path;
 - friend-request handling: `friend.approve` (OIDB `0xB5D_44`) and
   `friend.approve.doubt` (approve `0xD72_0`, reject `0xD69_0`) match a pending
   request from `friend.requests` / `friend.requests.doubt` before acting, and
@@ -206,7 +224,9 @@ Implemented:
   the generic `oidb.call` bridge is also available for unmapped OIDB commands;
 - `qzone.credentials` (`0x102a_0` per-domain pskey + `0x102a_1` client key),
   which lets the existing Qzone, guild and group-web read actions mint their
-  HTTP cookies without a QQNT native hook;
+  HTTP cookies without a QQNT native hook.  Group-honor reads were migrated to
+  the current qun.qq.com interactive SPA JSON APIs and continue to use this
+  credential path; no dedicated signature op is needed;
 - `history.group` and `history.private` (latest pages via group tail sequence or
   `SsoGetRoamMsg`, explicit anchors via `SsoGetGroupMsg`/`SsoGetC2cMsg`); fetched
   messages are remembered in the engine's reply/deduplication cache;
@@ -222,6 +242,25 @@ Implemented:
   `friend.requests.doubt` (`0xd69_0`) returning the filtered bucket;
 - `group.file.download`/`private.file.download_url` (`0x6d6_2`/`0xe37_1200`)
   resolving download URLs for group and private files;
+- `group.file.list`/`group.files.folder` (`0x6d8_1`) returning separated
+  `files`/`folders` for OneBot/Milky, with the flat `get_group_files` helper
+  keeping folder entries in `files`; list/folder requests carry appId 7 and
+  field17/field18 where required by the QQNT schema; `group.folder.create`
+  (`0x6d7_0`), folder delete (`0x6d7_1`) and rename (`0x6d7_2`) omit the extra
+  appId the old implementation sent; and `get_group_file_system_info` uses
+  `0x6d8_2` count (appId 7, busId 6) and `0x6d8_3` space (appId 7) with
+  envelope `reserved=0`, returning `file_count`, `limit_count`, `used_space`,
+  `total_space`.
+  Group-file delete/rename/move use `0x6d6_3/4/5` with the headless default
+  `busId=102`, and these mutation/list/folder OIDB envelopes use `reserved=1`
+  like the headless `headless_groupfile` implementation.  `trans_group_file`
+  uses `0x6d9_0` with appId 7, busId 102 and envelope `reserved=0`.
+  Wrapper probes confirmed the
+  `0x6d6`/`0x6d7`/`0x6d8` commands use `B48[3]=0x88`/counter 0 and the pure
+  block cipher matches their signatures;
+- `group.shut_list` filtering cached group members by future
+  `shut_up_timestamp` and exposing `shut_up_time` for OneBot's
+  `get_group_shut_list`;
 - `upload_group_file` (OIDB `0x6d6_0` preflight, HttpConn/Highway command 71,
   then OIDB `0x6d9_4` publish) for local group files.  Files are hashed and
   streamed in Highway blocks; the preflight is unsigned, publish is signed for
@@ -233,14 +272,52 @@ Implemented:
   the referenced Lagrange/WeQ file-extension hashes; the `0xe37_800` finalize
   (optional `FileExtra.field6`) is not implemented yet;
 - `flash.file_url`/`flash.list` (`0x93d4_1` + `0x12a9_200`) resolving flash
-  fileset members and main-file download URLs;
+  fileset members and main-file download URLs; `flash.delete` (OIDB
+  `0x9407_1`, fields filesetUuid/empty/7, reserved 0) and `flash.rename`
+  (OIDB `0x9427_0`, sub-command 0, reserved 1, filesetUuid plus matching
+  new/display names and flag `{field1: 0}`);
 - `forward.get`/`forward.get.by_resid` (`SsoRecvLongMsg`) for merged-forward
   retrieval; `ForwardFakePrivateMessage` (`msgType=9`) nodes are accepted as
   private-style nodes, matching SnowLuma's `PkgType.ForwardFakePrivateMessage`;
 - outbound merged-forward (`SsoSendLongMsg` + preview card), rich-card XML/JSON
   (`LightApp`/`RichMsg`) and video sends via NTV2 (OIDB/Highway, metadata,
   thumbnail extraction and chunked SHA1); forward nodes cover text/at/face/image/
-  record/video/mface/reply/json/xml;
+  record/video/mface/reply/json/xml; nested node arrays are accepted up to
+  SnowLuma's three-level limit, uploaded recursively with LightApp previews
+  that carry the inner uniseq and outer UUID piggyback actions; a forward
+  element directly inside a node becomes a flat card with the supplied resId,
+  while source-message copying recursively re-scopes fetched forward trees;
+- `forward_group_single_msg` and `forward_friend_single_msg` copy one message's
+  content (not a merged forward card) to a group or private chat through the
+  normal `message.send` path and return the new `message_id`.  The signature
+  cache is preferred; when its
+  bounded cache has evicted the source but QSICK's persistent message store
+  still has it, the action adapter supplies the source elements to the engine;
+- `ocr_image` (OIDB `0xE07_0`) asks the server to OCR an http(s) image URL or a
+  cached image file_id/md5 and returns SnowLuma-shaped `{texts, language}`;
+  local-file/Windows OCR is not part of the signature transport;
+- `modify_custom_face` (OIDB `0x902E_1`, opType=3) updates one saved custom
+  face description with the QSICK hook contract (`emoji_id`, `res_id`, `md5`,
+  `desc`);
+- `fetch_custom_face` reads the Faceroam.OpReq list (unsigned per the reference
+  sign policy) and returns the QSICK hook shape `{count, faces}`; native
+  local-path fields are left empty because no local files exist;
+- `fetch_custom_face_detail` resolves the same Faceroam ids and reads their
+  descriptions through OIDB `0x902E_1` opType=2 (`reserved=1`), returning the
+  SnowLuma-shaped array while the engine keeps a `{count, faces}` wrapper for
+  the transport contract;
+- `fetch_ptt_text` resolves a cached voice record's native msgId and voice
+  fingerprint, sends the unsigned `pttTrans.TransC2CPttReq` /
+  `TransGroupPttReq`, then waits for the internal MsgPush `0x210/61` result
+  (byte-offset chunk reassembly) and returns `{message_id, text}`; the result
+  push is consumed instead of being emitted as an OneBot event;
+- `_upload_group_notice_image` and `_del_group_notice` use qun.qq.com web
+  endpoints (`upload_img` / `del_feed`) with qun cookies minted from the signed
+  account's existing `qzone.credentials`; they do not require new signed SSO
+  commands;
+- `peer.pin` sets friend/group pin state with OIDB `0x5D6_18` / `0x5D6_1`;
+  it is unsigned by default (`sign_mode=required` uses the generic OIDB
+  profile) and returns the headless-compatible peer-pin result;
 - `media.download` for cached inbound image/record/video and group/private files,
   with fresh-rkey/image resolution and explicit local paths;
 - PC A1 ticket refresh (`SsoKeyExchange` + `SsoNTLoginEasyLogin`, secp256r1/
@@ -251,14 +328,59 @@ Implemented:
   title/recall/essence, friend add/recall, private poke); literal QQNT
   `elementType=8` tips are not carried on the SSO wire;
 - `friend.relations` SNS flags (`isMsgDisturb`, `isSpecialCareOpen`,
-  `isSpecialCareZone`) from OIDB `0xfd4_1`; block/blocked flags have no
-  discovered wire source and stay `None`;
+  `isSpecialCareZone`) from OIDB `0xfd4_1`; missing SNS keys report false,
+  while block/blocked flags have no discovered wire source and stay `None`;
 - `online.clients` from `RegisterProxy.PushParams` or MsgPush `0x210`/`349`
   online-device snapshots;
 - `service.methods` capability survey for the synthetic `Signature` service
   (the QQNT native service graph is not present in pure-protocol mode);
 - `peer.pins` (`0x12b3_0`) returning the account's pinned friend UIDs and
   group UINs;
+- `message.read` (`trpc.msg.msg_svc.MsgService.SsoReadedReport`) for group and
+  private read receipts, plus cached `message.get` and local `login.info` for
+  the shared OneBot/Milky action layer;
+- `friend.like` (`0x7e5_104`) for OneBot `send_like` / Milky
+  `send_profile_like`: target UID in field 11, source 71 in field 12 and count
+  clamped to 1–20 in field 13, with envelope `reserved=0`; the target UIN is
+  resolved through the signature friend/group-member cache;
+- group essence set/remove for OneBot `set_essence_msg` / `delete_essence_msg`
+  and `group.essence.set` / `group.essence.remove`: OIDB `0xeac_1/2` with
+  group in field 1, sequence in field 2 and random in field 3.  Missing
+  sequence/random values are recovered from the signature message cache by
+  message id or by group + sequence;
+- `set_group_sign` (`0xeb7_1`) for group clock-in, with the outer body field 2
+  wrapping `{uin, groupUin, "9.0.90"}` and envelope `reserved=0`;
+- `friend.unidirectional` for `get_unidirectional_friend_list`: the custom SSO
+  command `MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0`, request field 2 = 0 and
+  field 3 = JSON; the response JSON is read from WebSsoResponse field 4 with a
+  balanced-object fallback for truncated client envelopes;
+- group message reaction lists for `message.reactions` via OIDB `0x9083_1`
+  (group, sequence, emoji type/id, cookie and count; response rows carry
+  tiny-id, nickname, head URL, cookie and page flags).  The engine fills the
+  group/sequence anchor from the signature message cache; private-message
+  reaction lists are not covered;
+- `user.status` / `nc_get_user_status` via OIDB `0xfe1_2`: resolve the cached
+  target UID first and use UID-form (field1 string UID, property key 27372,
+  envelope `reserved=0`); fall back to UIN-form (`reserved=1`) when no UID is
+  cached.  The Linux 3.2.36 account rejected the UIN-form with OIDB 316 and
+  accepted the UID-form; response is `{status, ext_status}`;
+- `friend.share_ark` via OIDB `0x12b6_0` with UIN, phone number and jump URL,
+  returning the server-built `ark_msg` for the friend share-card path;
+- profile writes via OIDB `0x112a_2`: `set_qq_profile` sends only the supplied
+  nickname (20002), personal-note (102) and sex (20009) field profiles so
+  omitted fields are not rewritten; `set_self_longnick` uses the single
+  profile `{tag: 102, value}` form;
+- personal avatar via `set_qq_avatar`: after the existing
+  `HttpConn.0x6ff_501` session fetch, the image is uploaded over Highway HTTP
+  with command id 90, empty `extend`, and the full-file MD5.  This is distinct
+  from the group-avatar `GroupAvatarExtra` path.  The result matches headless:
+  `{ok, file_path, result}`.  The session fetch follows the non-linux sign
+  policy; the Highway POST itself is not an SSO packet;
+- profile-like reads via OIDB `0x7ed_13` (self) and `0x7ed_12` (another UID):
+  target UIDs resolve from the identity or friend/group-member caches, and the
+  SnowLuma-compatible favorite/vote statistics and user rows are returned.
+  User UINs are filled best-effort from the identity, friend, member and
+  stranger caches;
 - signer v1/v2/OneBot formats, qskey auth, Windows platform field, 401/503
   handling and retry/backoff for transient signer transports;
 - synthetic TCP QQ server tests, exact-body/header regression tests and a
@@ -283,6 +405,11 @@ Not implemented yet (extension points):
   from raw protocol; signature mode emits the OLPush equivalents listed above;
 - live validation on Windows (the deployed signing server currently answers
   503 for Windows).
+- `peer.pin` is implemented. OneBot/Milky action ops still missing include the
+  online-file actions, `clean_cache`, `service_call` and `set_group_portrait`;
+  `message.emoji_like`/`message.reactions` support only
+  group chats.  QQ's client has no private C2C reaction entry/display, so C2C
+  reactions are skipped and rejected here rather than treated as an open gap.
 
 ## Message layer
 
@@ -415,6 +542,7 @@ python -m pytest tests/test_signature_protocol_crypto.py \
   tests/test_signature_protocol_signer.py \
   tests/test_signature_protocol_engine.py \
   tests/test_signature_protocol_messaging.py \
+  tests/test_signature_protocol_events.py \
   tests/test_signature_rich_media.py -q
 ```
 

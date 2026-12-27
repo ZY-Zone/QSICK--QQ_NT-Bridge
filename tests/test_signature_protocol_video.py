@@ -192,7 +192,12 @@ def _oidb_reply(command: int, service: int, body: bytes) -> bytes:
 
 
 def _http_conn_response() -> bytes:
-    return pb_bytes(0x501, pb_bytes(1, b"sig-session-123"))
+    address = pb_varint(2, 0x0100007F) + pb_varint(3, 8080)
+    service = pb_varint(1, 1) + pb_message(2, address)
+    return pb_bytes(
+        0x501,
+        pb_bytes(1, b"sig-session-123") + pb_message(3, service),
+    )
 
 
 def _address(ip: int, port: int) -> bytes:
@@ -338,13 +343,18 @@ async def test_video_upload_streams_main_and_thumbnail(
     assert result.width == 1280 and result.height == 720
     assert result.duration == 8
     assert result.compat_qmsg == b"legacy-video-compat"
-    assert len(frames) == 3
+    assert len(frames) == 4
     main_chunks: list[bytes] = []
     thumb_chunks: list[bytes] = []
+    query_frames: list[tuple[int, bytes]] = []
     for head, body in frames:
         head_fields = pb_fields(head)
         base = pb_fields(pb_first(head_fields, 1).as_bytes())
+        command = pb_first(base, 3).as_text()
         command_id = pb_first(base, 8).as_int()
+        if command == "PicUp.QueryOffset":
+            query_frames.append((command_id, body))
+            continue
         extend = pb_fields(pb_first(head_fields, 3).as_bytes())
         if command_id == 1005:
             main_chunks.append(body)
@@ -364,6 +374,7 @@ async def test_video_upload_streams_main_and_thumbnail(
             raise AssertionError(f"unexpected highway command {command_id}")
     assert b"".join(main_chunks) == content
     assert b"".join(thumb_chunks) == thumb_content
+    assert query_frames == [(1005, b"")]
 
 
 async def test_video_fast_upload_skips_highway(

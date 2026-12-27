@@ -215,6 +215,48 @@ class SignatureMediaDownloader:
             return stored
         raise MessageSendError("image has no downloadable URL")
 
+    async def resolve_image_url(self, client: Any, image: str) -> str:
+        """Resolve an OCR/action image handle to an http(s) URL.
+
+        The public OneBot action accepts an http(s) URL or an image file_id
+        from the bounded signature message cache.  Cached image elements are
+        searched newest first; a bare
+        MD5 falls back to QQ's public gchatpic URL pattern.  Local files are
+        deliberately not read or uploaded by this method.
+        """
+
+        value = str(image or "").strip()
+        if not value:
+            raise MessageSendError("image must not be empty")
+        if value.startswith(("http://", "https://")):
+            return value
+        for record in reversed(tuple(self._messages.records.values())):
+            elements = getattr(record, "elements", None)
+            if not isinstance(elements, list):
+                continue
+            for item in elements:
+                if not isinstance(item, Mapping):
+                    continue
+                if str(item.get("type") or "") != "image":
+                    continue
+                data = item.get("data")
+                if not isinstance(data, Mapping):
+                    continue
+                candidates = {
+                    str(data.get(key) or "").strip()
+                    for key in ("file_id", "file", "md5", "file_name")
+                }
+                if value in candidates:
+                    return await self._image_url(
+                        client, data, str(record.chat_type)
+                    )
+        if _MD5_HEX.match(value):
+            return await self._image_url(client, {"md5": value}, "group")
+        raise MessageSendError(
+            "ocr_image needs an http(s) image url or a cached image file_id; "
+            "local-file OCR is not supported by the signature transport"
+        )
+
     async def _ntv2_url(
         self,
         client: Any,

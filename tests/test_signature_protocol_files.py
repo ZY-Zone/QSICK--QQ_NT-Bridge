@@ -18,6 +18,7 @@ from qsick.signature.protocol.files import (
     FILE_MD5_HEAD_LIMIT,
     GroupFileUploader,
     PrivateFileUploader,
+    _hash_file,
     _hash_private_file,
     build_private_file_extra,
     build_private_file_upload_ext,
@@ -50,7 +51,9 @@ def _oidb_reply(command: int, service: int, body: bytes, *, result: int = 0) -> 
 
 
 def _http_conn_response() -> bytes:
-    inner = pb_bytes(1, b"sig-session-123")
+    address = pb_varint(2, 0x0100007F) + pb_varint(3, 8080)
+    service = pb_varint(1, 1) + pb_message(2, address)
+    inner = pb_bytes(1, b"sig-session-123") + pb_message(3, service)
     return pb_bytes(0x501, inner)
 
 
@@ -103,6 +106,7 @@ def _highway_response_frame() -> bytes:
 class FakeClient:
     def __init__(self, *, fast: bool = False) -> None:
         self.fast = fast
+        self.profile = SimpleNamespace(app_id=1600001615)
         self.calls: list[tuple[str, bytes, dict[str, Any]]] = []
 
     async def call(self, command: str, payload: bytes, **kwargs: Any):
@@ -186,6 +190,7 @@ def test_group_file_request_shapes() -> None:
         file_name="demo.bin",
         file_size=99,
         md5=md5,
+        head_md5=b"H" * 16,
         check_key=b"check",
         file_id="file-id-123",
         upload_key=b"upload-key",
@@ -206,7 +211,7 @@ def test_group_file_request_shapes() -> None:
     assert oidb.field_int(file_entry, 100) == 99
     assert oidb.field_bytes(file_entry, 200) == md5
     assert oidb.field_bytes(file_entry, 300) == b"check"
-    assert oidb.field_bytes(file_entry, 400) == md5
+    assert oidb.field_bytes(file_entry, 400) == b"H" * 16
     assert oidb.field_text(file_entry, 600) == "file-id-123"
     assert oidb.field_bytes(file_entry, 700) == b"upload-key"
     client_info = pb_fields(oidb.field_bytes(entry, 300))
@@ -314,6 +319,7 @@ async def test_group_file_upload_streams_chunks_and_publishes(tmp_path: Path) ->
         assert request.url.params["uin"] == "10001"
         head, body = _highway_head_and_body(request.content)
         base = pb_fields(oidb.field_bytes(pb_fields(head), 1))
+        assert oidb.field_int(base, 6) == 1600001615
         assert oidb.field_int(base, 8) == 71
         bodies.append(body)
     assert b"".join(bodies) == content
@@ -644,3 +650,15 @@ def test_private_file_hashes_use_the_first_10mb_md5(tmp_path: Path) -> None:
     assert hashes.tri_sha1 == hashlib.sha1(
         content + len(content).to_bytes(8, "little")
     ).digest()
+
+
+def test_group_file_hashes_use_the_first_10mb_md5(tmp_path: Path) -> None:
+    content = b"1" * (FILE_MD5_HEAD_LIMIT + 137)
+    path = tmp_path / "large-group.bin"
+    path.write_bytes(content)
+    size, md5, sha1, head_md5 = _hash_file(path)
+    assert size == len(content)
+    assert md5 == hashlib.md5(content).digest()
+    assert sha1 == hashlib.sha1(content).digest()
+    assert head_md5 == hashlib.md5(content[:FILE_MD5_HEAD_LIMIT]).digest()
+    assert head_md5 != md5

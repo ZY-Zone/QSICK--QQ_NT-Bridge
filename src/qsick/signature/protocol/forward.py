@@ -5,7 +5,7 @@ service when no conversation context is available.  The request and response
 shapes follow the QQNT LongMsg protocol; the compressed payload contains one
 ``MultiMsg`` action whose message bodies are CommonMessages.  Forward nodes
 also use ``msgType=9`` (ForwardFakePrivateMessage), which the message layer
-accepts as a private-style message, matching SnowLuma's node handling.
+accepts as a private-style message.
 """
 
 from __future__ import annotations

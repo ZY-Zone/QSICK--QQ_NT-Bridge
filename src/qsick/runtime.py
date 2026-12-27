@@ -409,7 +409,8 @@ class Runtime:
         self.loop_lag: dict[str, float] = {"now": 0.0, "p95": 0.0, "max": 0.0}
         #: 账号 -> {群号: 本号经包推送入群的时刻}。见 `feed_packet`。
         self._olpush_self_joins: dict[str, dict[int, float]] = {}
-        #: `(账号, 群号, 号码)` -> `{sex, age, level, title}`。见 `note_members`。
+        #: `(账号, 群号, 号码)` -> `{nickname, card, role, sex, age, level, title}`。
+        #: 见 `note_members`。
         self._member_facts: dict[tuple[str, int, int], dict[str, Any]] = {}
         self.deduper = EventDeduper(self.config.onebot.dedupe_seconds, self.config.onebot.dedupe_max)
         # 通知类事件有**两条**来源：灰条消息与包推送（olpush）。两者会对同一件事各报一次
@@ -1327,10 +1328,10 @@ class Runtime:
     MEMBER_FACTS_MAX = 20000
 
     def note_members(self, account: Any, group_id: Any, members: Any) -> int:
-        """记住一批成员事实（`sex` / `age` / `level` / `title`）。
+        """记住一批成员事实（nickname/card/role/sex/age/level/title）。
 
         这些字段**只**出现在群成员列表/成员详情里；消息事件里没有，所以事件想带上它们就得有人
-        先查过一次。这里在每次成员查询返回时顺手记下，之后同一个人的消息事件就能补上这四项。
+        先查过一次。这里在每次成员查询返回时顺手记下，之后同一个人的消息事件就能补上。
 
         键里带账号：同一个群被两个号看到时，两份成员数据是各自会话的事实。
         """
@@ -1354,12 +1355,14 @@ class Runtime:
             if number <= 0:
                 continue
             facts = {
+                "nickname": row.get("nickname"),
                 "sex": row.get("sex"),
                 "age": row.get("age"),
                 "level": row.get("level"),
                 "title": row.get("title", row.get("special_title")),
                 # 名片也记下来：群名片变更事件（`notice/group_card`）靠它比较前后值。
                 "card": row.get("card"),
+                "role": row.get("role"),
             }
             if all(value in (None, "", 0) for value in facts.values()):
                 continue

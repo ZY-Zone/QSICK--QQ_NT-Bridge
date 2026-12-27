@@ -45,11 +45,11 @@ class EventMapper:
         #: Set by the runtime; `login` above answers for the runtime as a whole and is only the
         #: fallback when this is absent.
         self.account_status: Any = None
-        #: 成员事实缓存：`(account|group|uin) -> {sex, age, level, title}`。
+        #: 成员事实缓存：`(account|group|uin) -> {nickname, card, role, sex, age, level, title}`。
         #:
-        #: OneBot 的 `sender` 除 user_id/nickname/card/role 外还有 sex/age/level/title，而消息
-        #: 事件本身**不带**这四项（原生消息里只有名片与昵称）。它们只出现在群成员列表/成员详情里，
-        #: 所以由运行时的成员缓存提供：查得到就补上，查不到就不写——不编一个默认值出来。
+        #: OneBot 的 `sender` 除 user_id 外还有昵称/名片/角色和 sex/age/level/title，而消息
+        #: 事件本身不一定带齐（ExtraInfo 缺失时尤其如此）。它们只出现在群成员列表/成员详情里，
+        #: 所以由运行时的成员缓存提供：查得到就补上，查不到就不编一个默认值出来。
         #: 设置者：`Runtime`（见 `note_members`）。
         self.member_facts: Any = None
         #: uid → uin。设置者：`Runtime`（`_resolve_uid`）。
@@ -203,6 +203,26 @@ class EventMapper:
                     value = facts.get(key)
                     if value not in (None, "", 0):
                         out["sender"][key] = value
+                sender = out["sender"]
+                # Message.from_payload uses the card as nickname when the native
+                # nickname is empty.  If the member cache knows the actual
+                # nickname, replace that fallback; never replace an explicit
+                # nickname.
+                cached_nickname = str(facts.get("nickname") or "")
+                if cached_nickname and (
+                    not sender.get("nickname")
+                    or sender.get("nickname") == sender.get("card")
+                ):
+                    sender["nickname"] = cached_nickname
+                cached_card = str(facts.get("card") or "")
+                if cached_card and not sender.get("card"):
+                    sender["card"] = cached_card
+                cached_role = str(facts.get("role") or "").lower()
+                if cached_role and str(sender.get("role") or "").lower() in (
+                    "",
+                    "member",
+                ):
+                    sender["role"] = cached_role
         else:
             out["target_id"] = message.chat_id
         return out

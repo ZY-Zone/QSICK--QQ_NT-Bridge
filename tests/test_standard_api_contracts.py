@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from qsick.onebot.actions.base import ActionError, member_json
+from qsick.onebot.actions.extended.rename_flash_file import RenameFlashFileAction
 from qsick.onebot.actions.friend.delete_friend import _handle as delete_friend_handle
 from qsick.onebot.actions.message.get_forward_msg import _handle as forward_handle
 from qsick.onebot.actions.system.get_image import _handle as image_handle
@@ -150,3 +151,34 @@ async def test_delete_friend_routes_block_through_oidb_and_falls_back():
     )
     assert [op for op, _ in calls] == ["friend.delete.oidb"]
     assert calls[0][1]["block"] is True
+
+
+async def test_rename_flash_file_accepts_new_name_and_legacy_fields():
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_call(op, params, *, timeout=None):
+        calls.append((op, dict(params)))
+        return ok({})
+
+    ctx = SimpleNamespace(call=fake_call, account="")
+    action = RenameFlashFileAction()
+    await action.run(ctx, fileset_id="fileset-1", new_name="New name")
+    await action.run(
+        ctx,
+        fileset_id="fileset-1",
+        name="Old name",
+        file_id="file-1",
+    )
+    assert calls == [
+        ("flash.rename", {"fileset_id": "fileset-1", "name": "New name"}),
+        (
+            "flash.rename",
+            {
+                "fileset_id": "fileset-1",
+                "name": "Old name",
+                "file_id": "file-1",
+            },
+        ),
+    ]
+    with pytest.raises(ActionError):
+        await action.run(ctx, fileset_id="fileset-1")

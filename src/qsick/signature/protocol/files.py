@@ -25,22 +25,37 @@ import httpx
 
 from . import oidb
 from .errors import MessageSendError
-from .proto import pb_bytes, pb_fields, pb_message, pb_string, pb_varint
+from .proto import (
+    pb_bytes,
+    pb_fields,
+    pb_first,
+    pb_message,
+    pb_string,
+    pb_varint,
+)
 from .rich_media import (
     HIGHWAY_BLOCK_SIZE,
-    HIGHWAY_URL_PATH,
-    HIGHWAY_USER_AGENT,
+    HIGHWAY_APP_ID,
     HighwaySession,
-    _build_highway_head,
-    _pack_highway_frame,
-    _parse_highway_response,
+    _highway_app_id,
+    _upload_highway_blocks,
     fetch_highway_session,
 )
 
 logger = logging.getLogger(__name__)
 
 GROUP_FILE_UPLOAD_COMMAND = (0x6D6, 0)
+GROUP_FILE_TRANS_COMMAND = (0x6D9, 0)
 GROUP_FILE_PUBLISH_COMMAND = (0x6D9, 4)
+GROUP_FILE_LIST_COMMAND = (0x6D8, 1)
+GROUP_FILE_COUNT_COMMAND = (0x6D8, 2)
+GROUP_FILE_SPACE_COMMAND = (0x6D8, 3)
+GROUP_FILE_DELETE_COMMAND = (0x6D6, 3)
+GROUP_FILE_RENAME_COMMAND = (0x6D6, 4)
+GROUP_FILE_MOVE_COMMAND = (0x6D6, 5)
+GROUP_FOLDER_CREATE_COMMAND = (0x6D7, 0)
+GROUP_FOLDER_DELETE_COMMAND = (0x6D7, 1)
+GROUP_FOLDER_RENAME_COMMAND = (0x6D7, 2)
 GROUP_FILE_HIGHWAY_COMMAND = 71
 PRIVATE_FILE_UPLOAD_COMMAND = (0xE37, 1700)
 PRIVATE_FILE_FINISH_COMMAND = (0xE37, 800)
@@ -52,9 +67,11 @@ SHA1_SAMPLE_LIMIT = 30 * 1024 * 1024
 SHA1_SAMPLE_SIZE = 10 * 1024 * 1024
 
 
-def _hash_file(path: Path) -> tuple[int, bytes, bytes]:
+def _hash_file(path: Path) -> tuple[int, bytes, bytes, bytes]:
     md5 = hashlib.md5()
     sha1 = hashlib.sha1()
+    head_md5 = hashlib.md5()
+    head_remaining = FILE_MD5_HEAD_LIMIT
     size = 0
     with path.open("rb") as handle:
         while True:
@@ -64,7 +81,11 @@ def _hash_file(path: Path) -> tuple[int, bytes, bytes]:
             size += len(chunk)
             md5.update(chunk)
             sha1.update(chunk)
-    return size, md5.digest(), sha1.digest()
+            if head_remaining > 0:
+                head = chunk[:head_remaining]
+                head_md5.update(head)
+                head_remaining -= len(head)
+    return size, md5.digest(), sha1.digest(), head_md5.digest()
 
 
 @dataclasses.dataclass(slots=True)
@@ -158,6 +179,7 @@ def build_group_file_upload_ext(
     file_name: str,
     file_size: int,
     md5: bytes,
+    head_md5: bytes,
     check_key: bytes,
     file_id: str,
     upload_key: bytes,
@@ -173,7 +195,7 @@ def build_group_file_upload_ext(
         pb_varint(100, int(file_size))
         + pb_bytes(200, md5)
         + pb_bytes(300, check_key)
-        + pb_bytes(400, md5)
+        + pb_bytes(400, head_md5)
         + pb_string(600, file_id)
         + pb_bytes(700, upload_key)
     )
@@ -453,6 +475,365 @@ def parse_group_file_upload_response(body: bytes) -> dict[str, Any]:
     }
 
 
+def _optional_int(fields: dict[int, list[Any]], number: int) -> int | None:
+    field = pb_first(fields, number)
+    if field is None or not isinstance(field.value, int):
+        return None
+    return field.as_int()
+
+
+def _optional_text(fields: dict[int, list[Any]], number: int) -> str | None:
+    field = pb_first(fields, number)
+    if field is None or isinstance(field.value, int):
+        return None
+    return field.as_text()
+
+
+def _group_file_entry(fields: dict[int, list[Any]], group_id: int) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "group_id": int(group_id),
+        "is_folder": False,
+        "file_id": _optional_text(fields, 1) or "",
+        "file_name": _optional_text(fields, 2) or "",
+        "parent_folder_id": _optional_text(fields, 16) or "",
+        "uploader_name": _optional_text(fields, 14) or "",
+    }
+    for key, number in (
+        ("file_size", 3),
+        ("bus_id", 4),
+        ("upload_time", 6),
+        ("dead_time", 7),
+        ("modify_time", 8),
+        ("download_times", 9),
+        ("uploader", 15),
+    ):
+        value = _optional_int(fields, number)
+        if value is not None:
+            entry[key] = value
+    return entry
+
+
+def _group_folder_entry(fields: dict[int, list[Any]], group_id: int) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "group_id": int(group_id),
+        "is_folder": True,
+        "file_id": _optional_text(fields, 1) or "",
+        "file_name": _optional_text(fields, 3) or "",
+        "parent_folder_id": _optional_text(fields, 2) or "",
+        "uploader_name": _optional_text(fields, 7) or "",
+    }
+    for key, number in (
+        ("upload_time", 4),
+        ("modify_time", 5),
+        ("uploader", 6),
+        ("total_file_count", 8),
+    ):
+        value = _optional_int(fields, number)
+        if value is not None:
+            entry[key] = value
+    return entry
+
+
+def build_group_file_list_request(
+    group_id: int,
+    folder_id: str = "/",
+    *,
+    start_index: int = 0,
+    file_count: int = 50,
+) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_varint(2, 7)
+        + pb_string(3, str(folder_id or "/"))
+        + pb_varint(5, int(file_count))
+        + pb_varint(9, 1)
+        + pb_varint(13, int(start_index))
+        + pb_varint(17, 2)
+        + pb_varint(18, 0)
+    )
+    return pb_message(2, request)
+
+
+def build_group_folder_create_request(
+    group_id: int,
+    folder_name: str,
+    *,
+    parent_folder_id: str = "/",
+) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_string(3, str(parent_folder_id or "/"))
+        + pb_string(4, str(folder_name))
+    )
+    return pb_message(1, request)
+
+
+def build_group_folder_delete_request(group_id: int, folder_id: str) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_string(3, str(folder_id))
+    )
+    return pb_message(2, request)
+
+
+def build_group_folder_rename_request(
+    group_id: int,
+    folder_id: str,
+    new_name: str,
+) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_string(3, str(folder_id))
+        + pb_string(4, str(new_name))
+    )
+    return pb_message(3, request)
+
+
+def build_group_file_count_request(group_id: int) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_varint(2, 7)
+        + pb_varint(3, 6)
+    )
+    return pb_message(3, request)
+
+
+def build_group_file_space_request(group_id: int) -> bytes:
+    request = pb_varint(1, int(group_id)) + pb_varint(2, 7)
+    return pb_message(4, request)
+
+
+def parse_group_file_list_response(
+    body: bytes,
+    *,
+    group_id: int,
+    folder_id: str,
+) -> dict[str, Any]:
+    root = pb_fields(body)
+    listing = pb_fields(oidb.field_bytes(root, 2))
+    if not listing:
+        raise MessageSendError("group file list response has no listing block")
+    code = oidb.field_int(listing, 1)
+    if code:
+        message = oidb.field_text(listing, 2) or oidb.field_text(listing, 3)
+        raise MessageSendError(
+            f"group file list rejected: {message or code}", code=code
+        )
+
+    files: list[dict[str, Any]] = []
+    folders: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    for raw_item in oidb.all_bytes(listing, 5):
+        item = pb_fields(raw_item)
+        item_type = oidb.field_int(item, 1)
+        folder_bytes = oidb.field_bytes(item, 2)
+        file_bytes = oidb.field_bytes(item, 3)
+        if item_type == 1:
+            if not file_bytes:
+                continue
+            entry = _group_file_entry(pb_fields(file_bytes), group_id)
+            files.append(entry)
+            items.append(entry)
+        elif item_type == 2:
+            if not folder_bytes:
+                continue
+            entry = _group_folder_entry(pb_fields(folder_bytes), group_id)
+            folders.append(entry)
+            items.append(entry)
+        elif folder_bytes:
+            entry = _group_folder_entry(pb_fields(folder_bytes), group_id)
+            folders.append(entry)
+            items.append(entry)
+        elif file_bytes:
+            entry = _group_file_entry(pb_fields(file_bytes), group_id)
+            files.append(entry)
+            items.append(entry)
+
+    all_file_count = _optional_int(listing, 7)
+    return {
+        "group_id": int(group_id),
+        "folder_id": str(folder_id),
+        "files": files,
+        "folders": folders,
+        "items": items,
+        "all_file_count": len(items) if all_file_count is None else all_file_count,
+        "next_index": _optional_int(listing, 13) or 0,
+        "is_end": bool(oidb.field_int(listing, 4)),
+    }
+
+
+def _parse_group_folder_response(body: bytes, field: int, label: str) -> dict[str, Any]:
+    root = pb_fields(body)
+    response = pb_fields(oidb.field_bytes(root, field))
+    if not response:
+        raise MessageSendError(f"group folder {label} response has no {label} block")
+    code = oidb.field_int(response, 1)
+    if code:
+        message = oidb.field_text(response, 2) or oidb.field_text(response, 3)
+        raise MessageSendError(
+            f"group folder {label} rejected: {message or code}", code=code
+        )
+    return {}
+
+
+def parse_group_folder_create_response(body: bytes) -> dict[str, Any]:
+    return _parse_group_folder_response(body, 1, "create")
+
+
+def parse_group_folder_delete_response(body: bytes) -> dict[str, Any]:
+    return _parse_group_folder_response(body, 2, "delete")
+
+
+def parse_group_folder_rename_response(body: bytes) -> dict[str, Any]:
+    return _parse_group_folder_response(body, 3, "rename")
+
+
+def _group_file_system_response(body: bytes, field: int, label: str) -> dict[str, Any]:
+    root = pb_fields(body)
+    response = pb_fields(oidb.field_bytes(root, field))
+    if not response:
+        raise MessageSendError(f"group file {label} response has no {label} block")
+    code = oidb.field_int(response, 1)
+    if code:
+        message = oidb.field_text(response, 2) or oidb.field_text(response, 3)
+        raise MessageSendError(
+            f"group file {label} rejected: {message or code}", code=code
+        )
+    return response
+
+
+def parse_group_file_count_response(body: bytes) -> dict[str, Any]:
+    response = _group_file_system_response(body, 3, "count")
+    return {
+        "file_count": oidb.field_int(response, 4),
+        "file_too_many": bool(oidb.field_int(response, 5)),
+        "limit_count": oidb.field_int(response, 6),
+        "is_full": bool(oidb.field_int(response, 7)),
+    }
+
+
+def parse_group_file_space_response(body: bytes) -> dict[str, Any]:
+    response = _group_file_system_response(body, 4, "space")
+    return {
+        "total_space": oidb.field_int(response, 4),
+        "used_space": oidb.field_int(response, 5),
+    }
+
+
+def build_group_file_delete_request(
+    group_id: int,
+    file_id: str,
+    *,
+    bus_id: int = DEFAULT_GROUP_FILE_BUS_ID,
+    parent_folder_id: str = "",
+) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_varint(3, int(bus_id))
+        + (pb_string(4, str(parent_folder_id)) if parent_folder_id else b"")
+        + pb_string(5, str(file_id))
+    )
+    return pb_message(4, request)
+
+
+def build_group_file_rename_request(
+    group_id: int,
+    file_id: str,
+    new_name: str,
+    *,
+    parent_folder_id: str = "/",
+    bus_id: int = DEFAULT_GROUP_FILE_BUS_ID,
+) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_varint(3, int(bus_id))
+        + pb_string(4, str(file_id))
+        + pb_string(5, str(parent_folder_id or "/"))
+        + pb_string(6, str(new_name))
+    )
+    return pb_message(5, request)
+
+
+def build_group_file_move_request(
+    group_id: int,
+    file_id: str,
+    *,
+    parent_folder_id: str = "/",
+    target_folder_id: str = "/",
+    bus_id: int = DEFAULT_GROUP_FILE_BUS_ID,
+) -> bytes:
+    request = (
+        pb_varint(1, int(group_id))
+        + pb_varint(2, 5)
+        + pb_varint(3, int(bus_id))
+        + pb_string(4, str(file_id))
+        + pb_string(5, str(parent_folder_id or "/"))
+        + pb_string(6, str(target_folder_id or "/"))
+    )
+    return pb_message(6, request)
+
+
+def build_group_file_trans_request(group_id: int, file_id: str) -> bytes:
+    trans_file = (
+        pb_varint(1, int(group_id))
+        + pb_varint(2, 7)
+        + pb_varint(3, DEFAULT_GROUP_FILE_BUS_ID)
+        + pb_string(4, str(file_id))
+    )
+    return pb_message(1, trans_file)
+
+
+def _parse_group_file_operation_response(
+    body: bytes,
+    field: int,
+    label: str,
+) -> dict[str, Any]:
+    root = pb_fields(body)
+    response = pb_fields(oidb.field_bytes(root, field))
+    if not response:
+        raise MessageSendError(
+            f"group file {label} response has no {label} block"
+        )
+    code = oidb.field_int(response, 1)
+    if code:
+        message = oidb.field_text(response, 2) or oidb.field_text(response, 3)
+        raise MessageSendError(
+            f"group file {label} rejected: {message or code}", code=code
+        )
+    return {}
+
+
+def parse_group_file_delete_response(body: bytes) -> dict[str, Any]:
+    return _parse_group_file_operation_response(body, 4, "delete")
+
+
+def parse_group_file_rename_response(body: bytes) -> dict[str, Any]:
+    return _parse_group_file_operation_response(body, 5, "rename")
+
+
+def parse_group_file_move_response(body: bytes) -> dict[str, Any]:
+    return _parse_group_file_operation_response(body, 6, "move")
+
+
+def parse_group_file_trans_response(body: bytes) -> dict[str, Any]:
+    root = pb_fields(body)
+    trans = pb_fields(oidb.field_bytes(root, 1))
+    if not trans:
+        raise MessageSendError(
+            "group file transfer response has no result block"
+        )
+    code = oidb.field_int(trans, 1)
+    if code:
+        message = oidb.field_text(trans, 2) or oidb.field_text(trans, 3)
+        raise MessageSendError(
+            f"group file transfer rejected: {message or code}", code=code
+        )
+    return {
+        "save_bus_id": oidb.field_int(trans, 4),
+        "save_file_path": oidb.field_text(trans, 5),
+    }
+
+
 class GroupFileUploader:
     """Upload and publish one group file using the legacy file pipeline."""
 
@@ -479,60 +860,30 @@ class GroupFileUploader:
         file_md5: bytes,
         extend: bytes,
         command_id: int = GROUP_FILE_HIGHWAY_COMMAND,
+        app_id: int = HIGHWAY_APP_ID,
         label: str = "group file",
     ) -> None:
-        if not session.servers:
-            raise MessageSendError("highway group-file upload has no server")
-        host, port = session.servers[0]
-        path_part = HIGHWAY_URL_PATH.format(uin=uin)
-        url = f"http://{host}:{port}{path_part}"
-        offset = 0
         async with self._http_client() as client:
             with path.open("rb") as handle:
-                while offset < file_size:
-                    chunk = await asyncio.to_thread(handle.read, HIGHWAY_BLOCK_SIZE)
-                    if not chunk:
-                        raise MessageSendError(
-                            "group file ended before its declared size"
-                        )
-                    if offset + len(chunk) > file_size:
-                        chunk = chunk[: file_size - offset]
-                    head = _build_highway_head(
-                        uin=uin,
-                        command_id=command_id,
-                        file_size=file_size,
-                        offset=offset,
-                        chunk=chunk,
-                        file_md5=file_md5,
-                        sig_session=session.sig_session,
-                        extend=extend,
-                    )
-                    frame = _pack_highway_frame(head, chunk)
-                    last_error: Exception | None = None
-                    response_frame: bytes | None = None
-                    for _ in range(3):
-                        try:
-                            response = await client.post(
-                                url,
-                                content=frame,
-                                headers={
-                                    "Connection": "keep-alive",
-                                    "Accept-Encoding": "identity",
-                                    "User-Agent": HIGHWAY_USER_AGENT,
-                                },
-                            )
-                            response.raise_for_status()
-                            response_frame = response.content
-                            break
-                        except (httpx.HTTPError, OSError) as exc:
-                            last_error = exc
-                            await asyncio.sleep(0.3)
-                    if response_frame is None:
-                        raise MessageSendError(
-                            f"highway {label} upload transport failed: {last_error}"
-                        )
-                    _parse_highway_response(response_frame, label=label)
-                    offset += len(chunk)
+                async def read(offset: int, size: int) -> bytes:
+                    def _read() -> bytes:
+                        handle.seek(offset)
+                        return handle.read(size)
+
+                    return await asyncio.to_thread(_read)
+
+                await _upload_highway_blocks(
+                    client,
+                    session=session,
+                    uin=uin,
+                    command_id=command_id,
+                    file_size=file_size,
+                    file_md5=file_md5,
+                    extend=extend,
+                    app_id=app_id,
+                    label=label,
+                    read=read,
+                )
 
     async def upload_group_file(
         self,
@@ -571,7 +922,9 @@ class GroupFileUploader:
         folder = str(folder_id or "/").strip() or "/"
 
         try:
-            file_size, md5, sha1 = await asyncio.to_thread(_hash_file, path)
+            file_size, md5, sha1, head_md5 = await asyncio.to_thread(
+                _hash_file, path
+            )
         except OSError as exc:
             raise MessageSendError(f"cannot hash group file source: {exc}") from exc
         if file_size != stat.st_size:
@@ -605,6 +958,7 @@ class GroupFileUploader:
                 file_name=name,
                 file_size=file_size,
                 md5=md5,
+                head_md5=head_md5,
                 check_key=upload["check_key"],
                 file_id=upload["file_id"],
                 upload_key=upload["file_key"],
@@ -619,6 +973,7 @@ class GroupFileUploader:
                 file_size=file_size,
                 file_md5=md5,
                 extend=extend,
+                app_id=_highway_app_id(client),
             )
 
         publish_body = await oidb.call(
@@ -646,11 +1001,10 @@ class GroupFileUploader:
             "published": True,
         }
 
-
 class PrivateFileUploader(GroupFileUploader):
     """Upload a private file through 0xE37_1700 and Highway command 95.
 
-    Mirrors Lagrange.Core's ``SendFriendFile`` / ``BuildTrans0X211`` flow.
+    Uses the private-file trans0x211 flow.
     The optional 0xE37_800 finalize and ``FileExtra.field6`` are not invoked;
     the file reference itself is sufficient for delivery.
     """
@@ -737,6 +1091,7 @@ class PrivateFileUploader(GroupFileUploader):
                 file_md5=hashes.md5,
                 extend=extend,
                 command_id=PRIVATE_FILE_HIGHWAY_COMMAND,
+                app_id=_highway_app_id(client),
                 label="private file",
             )
         return {
@@ -754,8 +1109,18 @@ class PrivateFileUploader(GroupFileUploader):
 
 __all__ = [
     "GROUP_FILE_HIGHWAY_COMMAND",
+    "GROUP_FILE_DELETE_COMMAND",
+    "GROUP_FILE_COUNT_COMMAND",
+    "GROUP_FILE_LIST_COMMAND",
+    "GROUP_FILE_MOVE_COMMAND",
     "GROUP_FILE_PUBLISH_COMMAND",
+    "GROUP_FILE_RENAME_COMMAND",
+    "GROUP_FILE_SPACE_COMMAND",
+    "GROUP_FILE_TRANS_COMMAND",
     "GROUP_FILE_UPLOAD_COMMAND",
+    "GROUP_FOLDER_CREATE_COMMAND",
+    "GROUP_FOLDER_DELETE_COMMAND",
+    "GROUP_FOLDER_RENAME_COMMAND",
     "PRIVATE_FILE_FINISH_COMMAND",
     "PRIVATE_FILE_HIGHWAY_COMMAND",
     "PRIVATE_FILE_UPLOAD_COMMAND",
@@ -764,10 +1129,30 @@ __all__ = [
     "build_private_file_extra",
     "build_private_file_upload_ext",
     "build_private_file_upload_request",
+    "build_group_file_list_request",
+    "build_group_file_delete_request",
+    "build_group_file_count_request",
+    "build_group_file_move_request",
+    "build_group_file_rename_request",
+    "build_group_file_space_request",
+    "build_group_file_trans_request",
+    "build_group_folder_create_request",
+    "build_group_folder_delete_request",
+    "build_group_folder_rename_request",
     "build_group_file_publish_request",
     "build_group_file_upload_ext",
     "build_group_file_upload_request",
     "parse_group_file_publish_response",
     "parse_group_file_upload_response",
     "parse_private_file_upload_response",
+    "parse_group_file_list_response",
+    "parse_group_file_delete_response",
+    "parse_group_file_count_response",
+    "parse_group_file_move_response",
+    "parse_group_file_rename_response",
+    "parse_group_file_space_response",
+    "parse_group_file_trans_response",
+    "parse_group_folder_create_response",
+    "parse_group_folder_delete_response",
+    "parse_group_folder_rename_response",
 ]

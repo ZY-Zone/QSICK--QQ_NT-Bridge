@@ -207,6 +207,7 @@ class FakeQqServer:
         self.qr_url = qr_url
         self.qr_token = qr_token
         self.qr_png = qr_png
+        self.qr_fetches = 0
         self.uin = uin
         self.d2_key = b""
         self.login_completed = False
@@ -639,6 +640,7 @@ class FakeQqServer:
         return ByteWriter().u8(2).u16(len(body) + 3).raw(body).build()
 
     def _qr_fetch_response(self, shared_key: bytes) -> bytes:
+        self.qr_fetches += 1
         qr_tlv = (
             pb_message(1, pb_string(1, "Linux") + pb_string(2, "QSICK-TEST"))
             + pb_string(2, self.qr_url)

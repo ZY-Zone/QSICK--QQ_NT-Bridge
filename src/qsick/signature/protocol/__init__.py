@@ -1,8 +1,8 @@
 """Pure-protocol QQNT login (QR + session) for QSICK's signature mode.
 
 This package talks to QQ's SSO endpoint itself.  It does not inject into a QQ
-client, does not read a QQ process and does not use Lagrange binaries.  The
-signing server only signs SSO packets.
+client, does not read a QQ process, and does not use external QQ client
+binaries.  The signing server only signs SSO packets.
 
 Primary integration API::
 

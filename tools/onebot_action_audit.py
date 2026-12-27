@@ -85,8 +85,9 @@ for entry in cat['actions']:
     tree=ast.parse(text(path))
     klass=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name==entry['class'])
     bases=[ast.unparse(x) for x in klass.bases]
+    payload_base=any(b=='PayloadAction' or b.endswith('.PayloadAction') for b in bases)
     ops=[]; evidence=[]; used_helpers=[]
-    if 'PayloadAction' in bases:
+    if payload_base:
         for n in klass.body:
             if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='op' for t in n.targets):
                 ops.append(ast.literal_eval(n.value)); evidence.append({'line':n.lineno,'expression':ast.unparse(n)})
@@ -94,7 +95,7 @@ for entry in cat['actions']:
     for n in ast.walk(tree):
         if not isinstance(n,ast.Call): continue
         func=ast.unparse(n.func)
-        if func=='call' and len(n.args)>1 and isinstance(n.args[1],ast.Constant):
+        if func in ('call','base.call') and len(n.args)>1 and isinstance(n.args[1],ast.Constant):
             ops.append(n.args[1].value); evidence.append({'line':n.lineno,'expression':ast.unparse(n)})
         elif func in ('send_message','media_info','ctx.rkey.refresh'):
             op={'send_message':'message.send','media_info':'media.url','ctx.rkey.refresh':'rkey'}[func]
@@ -112,7 +113,7 @@ for entry in cat['actions']:
     for op in canonical:
         if op in unresolved: caveats.append(unresolved[op])
     if cls=='adapter_only': caveats.append('Registered Python adapter only: no matching verified native headless handler; headless fails UNSUPPORTED. Catalog implemented does not establish QQ capability.')
-    if 'PayloadAction' in bases and not entry.get('params'): caveats.append('Generic passthrough with empty catalog parameter schema; no action-specific validation in Python.')
+    if payload_base and not entry.get('params'): caveats.append('Generic passthrough with empty catalog parameter schema; no action-specific validation in Python.')
     mock=[]
     for op in ops:
         handler=mock_ops.get(op)

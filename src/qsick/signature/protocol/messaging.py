@@ -18,6 +18,7 @@ UIN->UID mappings learned from inbound messages.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import html
 import json
@@ -32,8 +33,13 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
+from . import oidb
 from .errors import MessageSendError, SignatureError
-from .files import PrivateFileUploader, build_private_file_extra
+from .files import (
+    DEFAULT_GROUP_FILE_BUS_ID,
+    PrivateFileUploader,
+    build_private_file_extra,
+)
 from .rich_media import RichMediaUploader
 from .proto import (
     ByteReader,
@@ -46,6 +52,16 @@ from .proto import (
     pb_string,
     pb_varint,
 )
+from .ptt_trans import (
+    PTT_TRANS_C2C_COMMAND,
+    PTT_TRANS_GROUP_COMMAND,
+    PTT_TRANS_PUSH_SUBTYPE,
+    PTT_TRANS_TIMEOUT,
+    PttTransWaiter,
+    build_ptt_trans_request,
+    parse_ptt_trans_ack,
+    parse_ptt_trans_push,
+)
 from .sso import AppProfile, SsoResponse
 from .transport import QqSsoClient
 
@@ -56,6 +72,8 @@ PUSH_PARAMS_COMMAND = "trpc.msg.register_proxy.RegisterProxy.PushParams"
 SEND_MESSAGE_COMMAND = "MessageSvc.PbSendMsg"
 GROUP_RECALL_COMMAND = "trpc.msg.msg_svc.MsgService.SsoGroupRecallMsg"
 C2C_RECALL_COMMAND = "trpc.msg.msg_svc.MsgService.SsoC2CRecallMsg"
+READED_REPORT_COMMAND = "trpc.msg.msg_svc.MsgService.SsoReadedReport"
+GROUP_ESSENCE_COMMAND = 0xEAC
 MAX_CACHE = 4096
 _SENDABLE_ELEMENTS = frozenset(
     {
@@ -83,7 +101,7 @@ _XML_ATTRIBUTE = re.compile(
 
 _GROUP_TYPE = 82
 # 9 is ForwardFakePrivateMessage: the structure QQ uses for LongMsg forward
-# nodes (subType 4), and SnowLuma treats it as a private message.
+# nodes (subType 4), treated as a private message.
 _PRIVATE_TYPES = {9, 166, 208, 529}
 _SYS_MSG_0X210 = 528
 _ONLINE_DEVICES_SUBTYPE = 349
@@ -378,6 +396,8 @@ class CachedMessage:
     client_sequence: int = 0
     nt_sequence: int = 0
     server_sequence: int = 0
+    native_msg_id: int = 0
+    raw_elements: list[bytes] = dataclasses.field(default_factory=list)
 
     def payload(self) -> dict[str, Any]:
         chat: dict[str, Any] = {"type": self.chat_type, "id": self.chat_id}
@@ -400,6 +420,102 @@ class CachedMessage:
         }
 
 
+def _sender_extra_from_rich_text(rich_text: bytes) -> dict[str, object]:
+    """Extract sender metadata from the first Elem.extraInfo entry.
+
+    QQNT carries this metadata on one of the message's elements (Elem f16).
+    The fields are nick f1, groupCard f2, flags f4.
+    """
+
+    if not rich_text:
+        return {}
+    for raw_element in _all_bytes(pb_fields(rich_text), 2):
+        extra_bytes = _first_bytes(pb_fields(raw_element), 16)
+        if not extra_bytes:
+            continue
+        extra = pb_fields(extra_bytes)
+        flags = _first_int(extra, 4)
+        if flags & 0b01000:
+            role = "owner"
+        elif flags & 0b10000:
+            role = "admin"
+        else:
+            role = "member"
+        return {
+            "nickname": _first_text(extra, 1),
+            "group_card": _first_text(extra, 2),
+            "role": role,
+        }
+    return {}
+
+
+def _is_quoted_companion_mention(
+    raw_element: bytes, sender_uin: int, sender_uid: str
+) -> bool:
+    elem = pb_fields(raw_element)
+    text = pb_fields(_first_bytes(elem, 1))
+    if not text:
+        return False
+    reserve = pb_fields(_first_bytes(text, 12))
+    if _first_int(reserve, 3) != 2:
+        return False
+    return bool(
+        (sender_uin and _first_int(reserve, 4) == sender_uin)
+        or (sender_uid and _first_text(reserve, 9) == sender_uid)
+    )
+
+
+def _is_quoted_space(raw_element: bytes) -> bool:
+    elem = pb_fields(raw_element)
+    text = pb_fields(_first_bytes(elem, 1))
+    return bool(
+        text and _first_text(text, 1) == " " and not _first_bytes(text, 12)
+    )
+
+
+def _quoted_source_elements(
+    raw_elements: list[bytes], *, is_group: bool
+) -> list[bytes]:
+    """Return content elements suitable for SourceMsg.elems.
+
+    Drop a nested quoted SourceMsg together with its auto-inserted
+    @mention/space companions, and drop reaction metadata (CommonElem
+    serviceType=38) from the quoted preview.
+    """
+
+    quoted: list[bytes] = []
+    index = 0
+    while index < len(raw_elements):
+        fields = pb_fields(raw_elements[index])
+        source = _first_bytes(fields, 45)
+        if source:
+            nested = pb_fields(source)
+            reserve = pb_fields(_first_bytes(nested, 8))
+            if _first_int(reserve, 1) == 2:
+                sender_uid = _first_text(reserve, 3)
+            else:
+                sender_uid = _first_text(reserve, 6)
+            sender_uin = _first_int(nested, 2)
+            index += 1
+            if is_group:
+                if index < len(raw_elements) and _is_quoted_companion_mention(
+                    raw_elements[index], sender_uin, sender_uid
+                ):
+                    index += 1
+                    if index < len(raw_elements) and _is_quoted_space(
+                        raw_elements[index]
+                    ):
+                        index += 1
+            continue
+        common = _first_bytes(fields, 53)
+        if common and _first_int(pb_fields(common), 1) == 38:
+            index += 1
+            continue
+        quoted.append(raw_elements[index])
+        index += 1
+    return quoted
+
+
 class MessageLayer:
     """Decode message pushes and send canonical messages over the SSO client."""
 
@@ -418,7 +534,9 @@ class MessageLayer:
         self._recent_sends: "OrderedDict[tuple[int, int], float]" = OrderedDict()
         self._recent_send_random: dict[int, int] = {}
         self._recent_send_clients: dict[int, int] = {}
+        self._pending_echoes: dict[int, CachedMessage] = {}
         self._online_devices: list[dict[str, Any]] | None = None
+        self._ptt_waiters: dict[int, PttTransWaiter] = {}
 
     # ------------------------------------------------------------- identity
     def bind_identity(self, uin: int, uid: str, nickname: str) -> None:
@@ -430,7 +548,12 @@ class MessageLayer:
             self._recent_sends.clear()
             self._recent_send_random.clear()
             self._recent_send_clients.clear()
+            self._pending_echoes.clear()
             self._online_devices = None
+            for waiter in self._ptt_waiters.values():
+                if not waiter.future.done():
+                    waiter.future.cancel()
+            self._ptt_waiters.clear()
         self.self_uin = uin
         self.self_uid = str(uid or "")
         self.self_nickname = str(nickname or "")
@@ -477,6 +600,59 @@ class MessageLayer:
             self._emit({"qsick_cmd": command, "payload": message.payload()})
         except Exception:  # noqa: BLE001 - emission must not break the read loop
             logger.exception("signature message event callback failed")
+        self._emit_group_upload_notices(message)
+
+    def _emit_group_upload_notices(self, message: CachedMessage) -> None:
+        """Mirror the headless host's file-message→group_upload extraction.
+
+        Headless/pipe notice extractors turn a file element in a group message
+        into ``notice.group_upload``.  Signature messages carry canonical
+        elements instead of QQNT's native fileElement, so synthesize the same
+        notice here.  History loads never call ``_emit_message`` and therefore
+        do not replay these notices.
+        """
+
+        if message.chat_type != "group":
+            return
+        for element in message.elements:
+            if not isinstance(element, Mapping) or element.get("type") != "file":
+                continue
+            data = element.get("data")
+            if not isinstance(data, Mapping):
+                continue
+            name = str(data.get("file_name") or data.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                size = int(data.get("file_size", data.get("size")) or 0)
+            except (TypeError, ValueError):
+                size = 0
+            busid_raw = data.get("bus_id", data.get("busid"))
+            try:
+                busid = (
+                    int(busid_raw)
+                    if busid_raw not in (None, "")
+                    else DEFAULT_GROUP_FILE_BUS_ID
+                )
+            except (TypeError, ValueError):
+                busid = DEFAULT_GROUP_FILE_BUS_ID
+            payload = {
+                "group_id": int(message.chat_id),
+                "user_id": int(message.sender_uin),
+                "file": {
+                    "id": str(data.get("file_id") or data.get("md5") or ""),
+                    "name": name,
+                    "size": max(0, size),
+                    "busid": max(0, busid),
+                },
+            }
+            try:
+                self._emit({
+                    "qsick_cmd": "notice.group_upload",
+                    "payload": payload,
+                })
+            except Exception:  # noqa: BLE001 - notice must not block the message
+                logger.exception("signature group upload notice callback failed")
 
     def _emit_olpush(self, payload: bytes) -> None:
         """Forward a non-chat MsgPush payload to the runtime's OLPush decoder.
@@ -515,7 +691,7 @@ class MessageLayer:
         if message is None:
             self._emit_olpush(response.payload)
             return True
-        if message.self_sent and self._is_echo(message):
+        if message.self_sent and self._reconcile_echo(message):
             return True
         if message.message_id in self.records:
             return True
@@ -538,14 +714,30 @@ class MessageLayer:
             return False
         common = pb_fields(common_bytes)
         content = pb_fields(_first_bytes(common, 2))
-        if (
-            _first_int(content, 1) != _SYS_MSG_0X210
-            or _first_int(content, 2) != _ONLINE_DEVICES_SUBTYPE
-        ):
+        if _first_int(content, 1) != _SYS_MSG_0X210:
+            return False
+        subtype = _first_int(content, 2)
+        if subtype == PTT_TRANS_PUSH_SUBTYPE:
+            body = pb_fields(_first_bytes(common, 3))
+            self._handle_ptt_trans_push(_first_bytes(body, 2))
+            # Transcription results are internal completion signals, not
+            # OneBot events.  Never let them fall through to the OLPush bridge.
+            return True
+        if subtype != _ONLINE_DEVICES_SUBTYPE:
             return False
         body = pb_fields(_first_bytes(common, 3))
         self._online_devices = self._decode_online_devices(_first_bytes(body, 2))
         return True
+
+    def _handle_ptt_trans_push(self, content: bytes) -> None:
+        push = parse_ptt_trans_push(content)
+        if push is None:
+            return
+        waiter = self._ptt_waiters.get(push.msg_id)
+        if waiter is None:
+            return
+        if waiter.feed(push):
+            self._ptt_waiters.pop(push.msg_id, None)
 
     def handle_push_params(self, payload: bytes) -> bool:
         """Handle RegisterProxy.PushParams, the older online-device push shape."""
@@ -580,6 +772,128 @@ class MessageLayer:
         self._online_devices = devices
         return True
 
+    async def fetch_ptt_text(
+        self,
+        client: QqSsoClient,
+        params: Mapping[str, Any],
+        *,
+        timeout: float = PTT_TRANS_TIMEOUT,
+    ) -> dict[str, Any]:
+        """Translate a cached voice message and await the 0x210/61 result."""
+
+        if not isinstance(params, Mapping):
+            raise MessageSendError("fetch_ptt_text parameters must be an object")
+        raw_id = params.get("message_id", params.get("id"))
+        try:
+            message_id = int(raw_id)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("fetch_ptt_text requires a message_id") from exc
+        if message_id <= 0:
+            raise MessageSendError("fetch_ptt_text requires a positive message_id")
+        record = self.records.get(message_id)
+        if record is None:
+            raise MessageSendError(
+                "语音转文字需要先见过这条消息（消息引用不在本会话里）"
+            )
+        element = next(
+            (
+                item for item in record.elements
+                if isinstance(item, Mapping) and item.get("type") == "record"
+            ),
+            None,
+        )
+        if element is None:
+            raise MessageSendError("这条消息里没有语音")
+        data = element.get("data")
+        if not isinstance(data, Mapping):
+            raise MessageSendError("语音元素缺少字段")
+        native_msg_id = int(record.native_msg_id or 0)
+        if not native_msg_id and not record.self_sent:
+            native_msg_id = int(record.random or 0)
+        if native_msg_id <= 0:
+            raise MessageSendError("这条语音缺少原生 msgId，无法请求转写")
+        self_uin = int(self.self_uin or getattr(client, "uin", 0) or 0)
+        sender_uin = int(record.sender_uin or 0)
+        if sender_uin <= 0:
+            raise MessageSendError("这条语音缺少发送者信息")
+        is_group = record.chat_type == "group"
+        if is_group or record.self_sent:
+            peer_uin = int(record.chat_id or 0)
+        else:
+            peer_uin = self_uin
+        if peer_uin <= 0:
+            raise MessageSendError("这条语音缺少会话信息")
+        file_uuid = str(data.get("file_id") or "").strip()
+        md5 = str(data.get("md5") or "").strip().lower()
+        if not file_uuid:
+            raise MessageSendError("语音缺少 uuid/file token")
+        if not md5:
+            raise MessageSendError("语音缺少 md5")
+        body = build_ptt_trans_request(
+            is_group=is_group,
+            msg_id=native_msg_id,
+            sender_uin=sender_uin,
+            peer_uin=peer_uin,
+            uuid=file_uuid,
+            md5=md5,
+            duration=int(data.get("duration") or 0),
+            size=int(data.get("file_size") or 0),
+            voice_format=int(data.get("voice_format") or 1),
+        )
+        command = PTT_TRANS_GROUP_COMMAND if is_group else PTT_TRANS_C2C_COMMAND
+        loop = asyncio.get_running_loop()
+        existing = self._ptt_waiters.get(native_msg_id)
+        if existing is not None and not existing.future.done():
+            existing.future.set_exception(
+                MessageSendError("语音转文字请求被新的请求取代")
+            )
+        waiter = PttTransWaiter(native_msg_id, loop.create_future())
+        self._ptt_waiters[native_msg_id] = waiter
+        text = ""
+        try:
+            response = await client.call(
+                command,
+                body,
+                encrypt_type="d2",
+                sign=False,
+            )
+            if response.ret_code != 0:
+                raise MessageSendError(
+                    f"{command} rejected: {response.extra or response.ret_code}",
+                    code=response.ret_code,
+                )
+            raw = getattr(response, "payload", b"") or b""
+            if isinstance(raw, str):
+                raw = raw.encode("latin-1", "replace")
+            try:
+                ack = parse_ptt_trans_ack(bytes(raw), is_group=is_group)
+            except Exception as exc:  # noqa: BLE001 - malformed upstream payload
+                raise MessageSendError(
+                    f"{command} returned a malformed response"
+                ) from exc
+            if ack is None:
+                raise MessageSendError(f"{command} returned no result item")
+            if ack.err_code:
+                raise MessageSendError(
+                    f"ptt translate failed: error={ack.err_code}",
+                    code=ack.err_code,
+                )
+            if ack.text:
+                text = ack.text
+            else:
+                try:
+                    text = await asyncio.wait_for(waiter.future, timeout)
+                except asyncio.TimeoutError:
+                    raise MessageSendError(
+                        "语音转文字超时（未收到结果推送）"
+                    ) from None
+        finally:
+            if self._ptt_waiters.get(native_msg_id) is waiter:
+                self._ptt_waiters.pop(native_msg_id, None)
+        if not text:
+            raise MessageSendError("语音转文字没有结果（可能未开启该功能）")
+        return {"message_id": str(message_id), "text": str(text)}
+
     @staticmethod
     def _decode_online_devices(raw: bytes) -> list[dict[str, Any]]:
         fields = pb_fields(raw) if raw else {}
@@ -612,18 +926,71 @@ class MessageLayer:
             })
         return devices
 
-    def _is_echo(self, message: CachedMessage) -> bool:
+    @staticmethod
+    def _echo_local_id(random: int) -> int:
+        return (0x10000000 << 32) | int(random)
+
+    def _reconcile_echo(self, message: CachedMessage) -> bool:
+        """Match a self echo to its optimistic local send record.
+
+        The send response has no server message UID, so the send path uses a
+        local synthetic ID and reserves (random, client_sequence).  When the
+        self echo arrives we merge the server-assigned fields into that local
+        record while keeping the outward local ID stable; this makes later
+        recall/read calls by the send-result ID carry the real sequence,
+        random and timestamp.
+        """
+
+        matched_random = 0
         if message.random and message.random in self._recent_send_random:
-            client = self._recent_send_random.pop(message.random, 0)
+            matched_random = message.random
+            client = self._recent_send_random.pop(matched_random, 0)
             self._recent_send_clients.pop(client, None)
-            self._recent_sends.pop((message.random, client), None)
+            self._recent_sends.pop((matched_random, client), None)
+        elif (
+            message.client_sequence
+            and message.client_sequence in self._recent_send_clients
+        ):
+            client = message.client_sequence
+            matched_random = self._recent_send_clients.pop(client, 0)
+            self._recent_send_random.pop(matched_random, None)
+            self._recent_sends.pop((matched_random, client), None)
+        if not matched_random:
+            return False
+        local_id = self._echo_local_id(matched_random)
+        local = self.records.get(local_id)
+        if local is None:
+            self._pending_echoes[local_id] = message
             return True
-        if message.client_sequence and message.client_sequence in self._recent_send_clients:
-            random = self._recent_send_clients.pop(message.client_sequence, 0)
-            self._recent_send_random.pop(random, None)
-            self._recent_sends.pop((random, message.client_sequence), None)
-            return True
-        return False
+        self._apply_echo(local, message)
+        return True
+
+    @staticmethod
+    def _apply_echo(local: CachedMessage, echo: CachedMessage) -> None:
+        """Copy server-assigned addressing fields from an echo to a send row."""
+
+        server_sequence = echo.server_sequence or echo.seq
+        if server_sequence:
+            local.server_sequence = int(server_sequence)
+        if echo.client_sequence:
+            local.client_sequence = int(echo.client_sequence)
+        if echo.nt_sequence:
+            local.nt_sequence = int(echo.nt_sequence)
+        elif echo.client_sequence:
+            local.nt_sequence = int(echo.client_sequence)
+        if echo.random:
+            local.random = int(echo.random)
+        if echo.native_msg_id:
+            local.native_msg_id = int(echo.native_msg_id)
+        if echo.raw_elements and not local.raw_elements:
+            local.raw_elements = list(echo.raw_elements)
+        if echo.time:
+            local.time = int(echo.time)
+
+    def _apply_pending_echo(self, message: CachedMessage) -> None:
+        echo = self._pending_echoes.pop(message.message_id, None)
+        if echo is not None:
+            self._apply_echo(message, echo)
 
     def _parse_msg_push(self, payload: bytes) -> CachedMessage | None:
         push_fields = pb_fields(payload)
@@ -655,16 +1022,18 @@ class MessageLayer:
         card = ""
         nickname = ""
         role = "member"
+        rich_text = _first_bytes(body, 1)
         if chat_type == "group":
             group = pb_fields(_first_bytes(routing, 8))
             group_code = _first_int(group, 1)
             if not group_code:
                 return None
             chat_id = group_code
-            history_name = _first_text(group, 2)
-            card = _first_text(group, 4) or history_name
+            extra = _sender_extra_from_rich_text(rich_text)
+            card = str(extra.get("group_card") or _first_text(group, 4))
             chat_name = _first_text(group, 7)
-            nickname = history_name
+            nickname = str(extra.get("nickname") or "")
+            role = str(extra.get("role") or "member")
         else:
             common_c2c = pb_fields(_first_bytes(routing, 7))
             c2c_name = _first_text(common_c2c, 6)
@@ -698,7 +1067,7 @@ class MessageLayer:
         if not message_id:
             return None
         elements = self._parse_elements(
-            _first_bytes(body, 1), file_extra=_first_bytes(body, 2)
+            rich_text, file_extra=_first_bytes(body, 2)
         )
         if not elements:
             return None
@@ -714,6 +1083,7 @@ class MessageLayer:
             sender_card=card,
             sender_role=role,
             elements=elements,
+            raw_elements=_all_bytes(pb_fields(rich_text), 2),
             account=str(self.self_uin),
             chat_name=chat_name,
             self_sent=is_self,
@@ -721,13 +1091,61 @@ class MessageLayer:
             client_sequence=int(client_sequence),
             nt_sequence=int(nt_sequence),
             server_sequence=int(sequence),
+            native_msg_id=int(random),
         )
 
     def remember_history(self, messages: list[CachedMessage]) -> None:
         """Keep fetched history in the reply/dedup cache without emitting events."""
 
         for message in messages:
+            if message.self_sent:
+                local = self._match_local_sent(message)
+                if local is not None:
+                    server_id = int(message.message_id)
+                    message.message_id = int(local.message_id)
+                    previous = self.records.get(server_id)
+                    if (
+                        previous is not None
+                        and previous is not local
+                        and previous.self_sent
+                        and message.client_sequence
+                        and previous.client_sequence == message.client_sequence
+                    ):
+                        self.records.pop(server_id, None)
             self._remember(message)
+
+    def _match_local_sent(
+        self, message: CachedMessage
+    ) -> CachedMessage | None:
+        """Map an in-process self message from history to its local send row."""
+
+        for local in reversed(list(self.records.values())):
+            if not local.self_sent:
+                continue
+            if (
+                local.chat_type != message.chat_type
+                or int(local.chat_id) != int(message.chat_id)
+            ):
+                continue
+            if (
+                message.client_sequence
+                and int(local.client_sequence or 0)
+                == int(message.client_sequence)
+            ):
+                return local
+            if (
+                message.random
+                and int(local.random or 0) == int(message.random)
+            ):
+                return local
+            if (
+                message.server_sequence
+                and local.server_sequence
+                and int(local.server_sequence)
+                == int(message.server_sequence)
+            ):
+                return local
+        return None
 
     def private_nt_sequence(self, user_id: int, message_seq: int) -> int:
         """Resolve a cached private message anchor to its NT sequence.
@@ -887,9 +1305,9 @@ class MessageLayer:
         * serviceType 37 + QFaceExtra (field 3 = qsid/face id, optional field 6
           = inner id/result id) for animated/super faces.
 
-        The reference implementations emit the same face id/result pair as
-        their OneBot face element; keeping the result id matters for dice/RPS
-        and for forwarding a super face.
+        The corresponding OneBot face element uses the same face id/result
+        pair; keeping the result id matters for dice/RPS and for forwarding a
+        super face.
         """
 
         pb_elem = _first_bytes(common, 2)
@@ -1009,6 +1427,10 @@ class MessageLayer:
         duration = _first_int(file_info, 8)
         if duration:
             data["duration"] = duration
+        file_type = pb_fields(_first_bytes(file_info, 5))
+        voice_format = _first_int(file_type, 4)
+        if voice_format:
+            data["voice_format"] = voice_format
         return {"type": "record", "data": data}
 
     def _parse_common_video(
@@ -1435,8 +1857,16 @@ class MessageLayer:
             source = pb_fields(source_bytes)
             seqs = _all_ints(source, 1)
             attr = pb_fields(_first_bytes(source, 8))
-            source_id = _first_int(attr, 3)
-            sender_uid = _first_text(attr, 6)
+            if _first_int(attr, 1) == 2:
+                # Current SourceMsgResvAttr: oriMsgType=f1,
+                # sourceMsgId=f2, senderUid=f3.
+                source_id = _first_int(attr, 2)
+                sender_uid = _first_text(attr, 3)
+            else:
+                # Compatibility with the legacy reserve shape previously
+                # written by this implementation.
+                source_id = _first_int(attr, 3)
+                sender_uid = _first_text(attr, 6)
             sender_uin = _first_int(source, 2)
             seq = int(seqs[0]) if seqs else 0
             if seq and (not source_id or not sender_uid or not sender_uin):
@@ -2008,6 +2438,7 @@ class MessageLayer:
             sender_card="",
             sender_role="member",
             elements=canonical,
+            raw_elements=list(built),
             account=str(self.self_uin),
             self_sent=True,
             random=random,
@@ -2015,6 +2446,7 @@ class MessageLayer:
             server_sequence=int(server_sequence or selected_sequence),
         )
         self._remember(message)
+        self._apply_pending_echo(message)
         self._emit_message("message.sent", message)
         return {
             "message_id": int(message_id),
@@ -2136,6 +2568,7 @@ class MessageLayer:
             server_sequence=int(server_sequence or selected_sequence),
         )
         self._remember(message)
+        self._apply_pending_echo(message)
         self._emit_message("message.sent", message)
         return {
             "file_id": str(uploaded["file_id"]),
@@ -2194,20 +2627,24 @@ class MessageLayer:
                 raise MessageSendError(
                     f"recall target {message_id} needs the peer UID, which is unknown"
                 )
-            sequence = int(record.server_sequence or record.seq)
-            client_sequence = int(record.client_sequence)
-            if sequence <= 0:
+            content_sequence = int(record.server_sequence or record.seq)
+            conversation_sequence = int(
+                record.client_sequence or record.nt_sequence
+            )
+            if content_sequence <= 0:
                 raise MessageSendError(
                     f"recall target {message_id} has no usable message sequence"
                 )
             random = int(record.random) & 0xFFFFFFFF
             info = (
-                pb_varint(1, client_sequence)
+                # C2C recall: Info f1 is ContentHead.sequence
+                # (f5) and f6 is the C2C conversation/NT sequence (f11).
+                pb_varint(1, content_sequence)
                 + pb_varint(2, random)
                 + pb_varint(3, (0x01000000 << 32) | random)
                 + pb_varint(4, int(record.time))
                 + pb_varint(5, 0)
-                + pb_varint(6, sequence)
+                + pb_varint(6, conversation_sequence)
             )
             request = (
                 pb_varint(1, 1)
@@ -2224,6 +2661,240 @@ class MessageLayer:
                 code=response.ret_code,
             )
         return {}
+
+    async def read(self, client: QqSsoClient, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Mark a group or private conversation read up to one message sequence."""
+
+        raw_id = params.get("message_id", params.get("id"))
+        try:
+            message_id = int(raw_id) if raw_id not in (None, "") else 0
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("message.read message_id must be an integer") from exc
+        record = self.records.get(message_id) if message_id else None
+
+        def _peer_int(key: str) -> int:
+            value = params.get(key)
+            if value in (None, "", 0, "0"):
+                return 0
+            try:
+                return int(value)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(f"message.read {key} must be an integer") from exc
+
+        sequence = 0
+        sent_at = 0
+        if record is not None:
+            chat_type = record.chat_type
+            chat_id = int(record.chat_id)
+            sequence = int(record.server_sequence or record.seq or 0)
+            if chat_type == "private":
+                # The C2C read report takes the conversation/NT sequence
+                # (ContentHead f11), not the sender-local f5 sequence.
+                sequence = int(
+                    record.client_sequence
+                    or record.nt_sequence
+                    or sequence
+                )
+            sent_at = int(record.time or 0)
+        else:
+            group_id = _peer_int("group_id")
+            user_id = _peer_int("user_id")
+            if group_id:
+                chat_type, chat_id = "group", group_id
+            elif user_id:
+                chat_type, chat_id = "private", user_id
+            else:
+                raise MessageSendError(
+                    "message.read requires a cached message_id or "
+                    "group_id/user_id with message_seq"
+                )
+            try:
+                sequence = int(params.get("message_seq") or 0)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(
+                    "message.read message_seq must be an integer"
+                ) from exc
+        if sequence <= 0:
+            try:
+                sequence = int(params.get("message_seq") or 0)
+            except (TypeError, ValueError):
+                sequence = 0
+            if sequence <= 0:
+                raise MessageSendError(
+                    "message.read requires a positive message sequence"
+                )
+        if chat_id <= 0:
+            raise MessageSendError("message.read requires a positive conversation id")
+
+        if chat_type == "group":
+            request = pb_message(
+                1,
+                pb_varint(1, chat_id) + pb_varint(2, sequence),
+            )
+        elif chat_type == "private":
+            target_uid = await self._lookup_uid(client, chat_id)
+            if not target_uid:
+                raise MessageSendError(
+                    "message.read needs the peer UID, which is unknown"
+                )
+            if sent_at <= 0:
+                raw_time = params.get("time")
+                try:
+                    sent_at = int(raw_time) if raw_time not in (None, "") else 0
+                except (TypeError, ValueError) as exc:
+                    raise MessageSendError(
+                        "message.read time must be an integer"
+                    ) from exc
+            if sent_at <= 0:
+                sent_at = int(time.time())
+            request = pb_message(
+                2,
+                pb_string(2, target_uid)
+                + pb_varint(3, sent_at)
+                + pb_varint(4, sequence),
+            )
+        else:
+            raise MessageSendError(
+                "message.read supports only group and private conversations"
+            )
+
+        response = await client.call(
+            READED_REPORT_COMMAND, request, encrypt_type="d2"
+        )
+        if response.ret_code != 0:
+            raise MessageSendError(
+                f"SsoReadedReport rejected: {response.extra or response.ret_code}",
+                code=response.ret_code,
+            )
+        return {
+            "message_id": str(message_id),
+            "message_seq": str(sequence),
+            "chat_type": chat_type,
+            "read": True,
+            "via": "SsoReadedReport",
+        }
+
+    async def group_essence(
+        self,
+        client: QqSsoClient,
+        params: Mapping[str, Any],
+        *,
+        remove: bool = False,
+    ) -> dict[str, Any]:
+        """Set or remove a group essence message via OIDB 0xEAC_1/2."""
+
+        raw_message_id = params.get("message_id", params.get("id"))
+        message_id = 0
+        if raw_message_id not in (None, ""):
+            try:
+                message_id = int(raw_message_id)
+            except (TypeError, ValueError):
+                message_id = 0
+        record = self.records.get(message_id) if message_id else None
+        if record is not None and record.chat_type != "group":
+            raise MessageSendError("group essence requires a group message")
+
+        def _positive(value: Any, label: str) -> int:
+            if value in (None, ""):
+                return 0
+            try:
+                number = int(value)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(
+                    f"group essence {label} must be an integer"
+                ) from exc
+            return number if number > 0 else 0
+
+        group_value = params.get("group_id")
+        group_id = _positive(group_value, "group_id")
+        if group_id and record is not None and int(record.chat_id) != group_id:
+            raise MessageSendError(
+                "group essence group_id does not match the cached message"
+            )
+        if not group_id and record is not None:
+            group_id = int(record.chat_id or 0)
+        if group_id <= 0:
+            raise MessageSendError("group essence requires group_id")
+
+        sequence = _positive(
+            params.get("msg_seq", params.get("message_seq")), "msg_seq"
+        )
+        random = _positive(
+            params.get("msg_random", params.get("message_random")),
+            "msg_random",
+        )
+        if record is not None:
+            if not sequence:
+                sequence = int(record.server_sequence or record.seq or 0)
+            if not random:
+                random = int(record.random or 0)
+
+        # A caller may only have message_id plus group and sequence (for
+        # example when the QSICK message ids and the signature cache keys
+        # differ).  In that case the cached record still carries the random
+        # value the server needs.  Only scan when at least one anchor exists;
+        # picking an arbitrary group record would be guessing.
+        if (not sequence or not random) and (sequence or random):
+            candidates = [record] if record is not None else list(
+                reversed(self.records.values())
+            )
+            for cached in candidates:
+                if cached is None or cached.chat_type != "group":
+                    continue
+                if int(cached.chat_id or 0) != group_id:
+                    continue
+                cached_sequence = int(
+                    cached.server_sequence or cached.seq or 0
+                )
+                cached_random = int(cached.random or 0)
+                if sequence and cached_sequence and cached_sequence != sequence:
+                    continue
+                if random and cached_random and cached_random != random:
+                    continue
+                if not sequence and cached_sequence:
+                    sequence = cached_sequence
+                if not random and cached_random:
+                    random = cached_random
+                if sequence and random:
+                    break
+
+        if sequence <= 0:
+            raise MessageSendError(
+                "group essence requires msg_seq or a cached message sequence"
+            )
+        if random <= 0:
+            raise MessageSendError(
+                "group essence requires msg_random or a cached message random"
+            )
+
+        body = (
+            pb_varint(1, group_id)
+            + pb_varint(2, sequence)
+            + pb_varint(3, random)
+        )
+        result = await oidb.call(
+            client,
+            GROUP_ESSENCE_COMMAND,
+            2 if remove else 1,
+            body,
+            reserved=0,
+        )
+        fields = pb_fields(result)
+        error_code = oidb.field_int(fields, 10)
+        if error_code:
+            wording = oidb.field_text(fields, 1)
+            raise MessageSendError(
+                f"group essence {'remove' if remove else 'set'} rejected: "
+                f"{wording or error_code}",
+                code=error_code,
+            )
+        return {
+            "group_id": group_id,
+            "message_id": str(
+                raw_message_id if raw_message_id not in (None, "") else message_id
+            ),
+            "ok": True,
+        }
 
     # --------------------------------------------------------------- mention
     def _mention_target(
@@ -2279,18 +2950,32 @@ class MessageLayer:
         if target is not None:
             sender_name = target.sender_nickname or target.sender_card
         source_reserve = bytearray()
-        source_reserve += pb_varint(2, 2)  # OriMsgType = 2
-        source_reserve += pb_varint(3, target_id)
+        # Current SourceMsgResvAttr layout:
+        # f1 oriMsgType, f2 sourceMsgId, f3 senderUid.
+        source_reserve += pb_varint(1, 2)
+        source_reserve += pb_varint(2, target_id)
         if sender_uid:
-            source_reserve += pb_string(6, sender_uid)
-        # Match the Lagrange layout: only the sequence, current time and the
-        # reserve attribute are needed; SenderUin/Flag stay zero and the
-        # original content is fetched by the client because Flag is 0.
-        source_msg = (
-            pb_varint(1, seq)
-            + pb_varint(3, int(time.time()))
-            + pb_bytes(8, bytes(source_reserve))
-        )
+            source_reserve += pb_string(3, sender_uid)
+        # Flag stays 0.  Embedded quoted elements
+        # let clients render the preview; the flag remains a fetch fallback.
+        source_msg = pb_varint(1, seq)
+        sender_uin_value = 0
+        if target is not None:
+            sender_uin_value = int(target.sender_uin or 0)
+        if not sender_uin_value:
+            try:
+                sender_uin_value = int(data.get("sender_uin") or 0)
+            except (TypeError, ValueError):
+                sender_uin_value = 0
+        if sender_uin_value:
+            source_msg += pb_varint(2, sender_uin_value)
+        source_msg += pb_varint(3, int(time.time()))
+        if target is not None:
+            for raw_element in _quoted_source_elements(
+                target.raw_elements, is_group=target.chat_type == "group"
+            ):
+                source_msg += pb_message(5, raw_element)
+        source_msg += pb_bytes(8, bytes(source_reserve))
         source_elem = pb_message(45, source_msg)
         elems = [source_elem]
         canonical_data: dict[str, Any] = {"message_id": target_id, "seq": seq}
@@ -2394,6 +3079,7 @@ class MessageLayer:
         self._recent_sends.pop((random, client_sequence), None)
         self._recent_send_random.pop(random, None)
         self._recent_send_clients.pop(client_sequence, None)
+        self._pending_echoes.pop(self._echo_local_id(random), None)
 
 
 __all__ = ["CachedMessage", "MessageLayer", "MSG_PUSH_COMMAND", "SEND_MESSAGE_COMMAND"]

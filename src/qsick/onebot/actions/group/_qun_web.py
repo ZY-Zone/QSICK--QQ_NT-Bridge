@@ -1,7 +1,9 @@
 """qun.qq.com 的只读 Web 接口。
 
 群公告、群荣誉和群精华在 QQNT 里没有可用的内核读取方法；两类参考实现都走
-qun.qq.com 的登录态 HTTP 接口。这里复用 QSICK 已有的 cookie 链：
+qun.qq.com 的登录态 HTTP 接口。群荣誉页面已改为 interactive SPA，当前数据由
+`honor_talkative`/`honor_continuous`/`honor_emotion` JSON 接口提供。这里复用
+QSICK 已有的 cookie 链：
 
     qzone.credentials -> clientKey/keyIndex -> ptlogin2 -> qun.qq.com cookie
 
@@ -29,6 +31,8 @@ BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+HONOR_REFERER = "https://qun.qq.com/interactive/honorlist"
+HONOR_LIMIT = 3000
 
 __all__ = [
     "get_essence_list",
@@ -41,6 +45,7 @@ _HONOR_TYPES = {
     "talkative": 1,
     "performer": 2,
     "legend": 3,
+    "strong_newbie": 5,
     "emotion": 6,
 }
 
@@ -117,21 +122,6 @@ async def _request_json(
             f"qun.qq.com returned non-JSON for {url.split('?', 1)[0]}",
             models.UPSTREAM,
         ) from None
-
-
-async def _request_text(url: str, *, jar: dict[str, str]) -> str:
-    headers = _headers(jar)
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-            response = await client.get(url, headers=headers)
-    except httpx.HTTPError as exc:
-        raise ActionError(f"qun.qq.com request failed: {exc}", models.UPSTREAM) from None
-    if response.status_code != 200:
-        raise ActionError(
-            f"qun.qq.com returned HTTP {response.status_code} for {url.split('?', 1)[0]}",
-            models.UPSTREAM,
-        )
-    return response.text
 
 
 async def send_group_notice(
@@ -284,47 +274,93 @@ async def get_group_notices(ctx: Any, group_id: int) -> list[dict[str, Any]]:
     return rows
 
 
-def _honor_row(row: Any) -> dict[str, Any] | None:
-    if not isinstance(row, dict):
-        return None
-    uin = row.get("uin")
+def _rows(value: Any) -> list[dict[str, Any]]:
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def _honor_avatar(row: dict[str, Any]) -> str:
+    avatar = _text(row.get("avatar"))
+    if not avatar:
+        return ""
+    size = row.get("avatar_size")
+    return avatar + (str(size) if size else "140")
+
+
+def _honor_description(row: dict[str, Any], kind: int) -> str:
+    text = _text(row.get("desc") or row.get("description"))
+    if text:
+        return text
+    if kind == 1:
+        history = row.get("day_count_history")
+        if history is None:
+            return ""
+        result = f"{history}天"
+        maximum = row.get("day_count_max")
+        if maximum:
+            result += f"，最长蝉联{maximum}天"
+        return result
+    day = row.get("day_count")
+    if day is None:
+        return ""
+    if kind in (2, 3):
+        return f"连续发消息{day}天"
+    if kind in (4, 5):
+        return f"新入群并连续发消息{day}天"
+    if kind == 6:
+        return f"已连续发送表情包{day}天"
+    return ""
+
+
+def _honor_row(row: dict[str, Any], kind: int) -> dict[str, Any]:
+    uin = row.get("uin", row.get("user_id"))
     user_id: Any = _positive(uin)
     if user_id is None and uin is not None:
         user_id = _text(uin)
     return {
         "user_id": user_id,
-        "nickname": _text(row.get("name")),
-        "avatar": _text(row.get("avatar")),
-        "description": _text(row.get("desc")),
+        "nickname": _text(row.get("nick") or row.get("nickname") or row.get("name")),
+        "avatar": _honor_avatar(row),
+        "description": _honor_description(row, kind),
     }
 
 
-def _honor_state(html: str, type_number: int) -> list[dict[str, Any]]:
-    match = re.search(r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\});", html, re.S)
-    if not match:
+async def _honor_request(
+    jar: dict[str, str],
+    bkn: int,
+    path: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    query = dict(params)
+    query["bkn"] = bkn
+    payload = await _request_json(
+        f"https://qun.qq.com{path}?{urllib.parse.urlencode(query)}",
+        jar=jar,
+        referer=HONOR_REFERER,
+    )
+    if not isinstance(payload, dict):
+        raise ActionError("qun.qq.com honor response is not an object", models.UPSTREAM)
+    retcode = payload.get("retcode")
+    if str(retcode) != "0":
+        message = _text(payload.get("msg"))
         raise ActionError(
-            "qun.qq.com honor page no longer contains window.__INITIAL_STATE__",
+            f"qun.qq.com honor failed: retcode={retcode} {message}".strip(),
             models.UPSTREAM,
         )
-    try:
-        state = json.loads(match.group(1))
-    except ValueError:
-        raise ActionError("qun.qq.com honor page contains invalid JSON", models.UPSTREAM) from None
-    if not isinstance(state, dict):
-        raise ActionError("qun.qq.com honor page state is not an object", models.UPSTREAM)
-    raw = state.get("talkativeList") if type_number == 1 else state.get("actorList")
-    if not isinstance(raw, list):
-        return []
-    return [row for entry in raw if (row := _honor_row(entry)) is not None]
+    data = payload.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _honor_list(data: dict[str, Any], key: str, kind: int) -> list[dict[str, Any]]:
+    return [_honor_row(row, kind) for row in _rows(data.get(key))]
 
 
 async def get_group_honor_info(ctx: Any, group_id: int, type: str = "all") -> dict[str, Any]:
-    """群荣誉信息；返回 Go-CQHTTP/参考实现的字段形状。"""
+    """群荣誉信息；适配当前 qun.qq.com interactive SPA 的 JSON API。"""
     requested = str(type or "all").strip().lower()
     if requested != "all" and requested not in _HONOR_TYPES:
         allowed = ", ".join(["all", *_HONOR_TYPES])
         raise ActionError(f"type must be one of {allowed}", models.BAD_REQUEST)
-    jar, _, _ = await _jar(ctx)
+    jar, bkn, _ = await _jar(ctx)
     selected = list(_HONOR_TYPES.items()) if requested == "all" else [(requested, _HONOR_TYPES[requested])]
     result: dict[str, Any] = {
         "group_id": group_id,
@@ -336,14 +372,51 @@ async def get_group_honor_info(ctx: Any, group_id: int, type: str = "all") -> di
         "strong_newbie_list": [],
     }
     for name, number in selected:
-        query = urllib.parse.urlencode({"gc": str(group_id), "type": str(number)})
-        rows = _honor_state(
-            await _request_text(f"https://qun.qq.com/interactive/honorlist?{query}", jar=jar),
-            number,
-        )
-        result[f"{name}_list"] = rows
-        if name == "talkative" and rows:
-            result["current_talkative"] = rows[0]
+        if number == 1:
+            data = await _honor_request(
+                jar,
+                bkn,
+                "/cgi-bin/qunapp/honor_talkative",
+                {"gc": group_id, "num": HONOR_LIMIT},
+            )
+            raw_rows = _rows(data.get("talkative_list"))
+            rows = [_honor_row(row, 1) for row in raw_rows]
+            result["talkative_list"] = rows
+            raw_current = data.get("current_talkative")
+            current: dict[str, Any] = {}
+            if isinstance(raw_current, dict) and raw_current:
+                current_id = _text(raw_current.get("uin", raw_current.get("user_id")))
+                matched = next(
+                    (
+                        normalized
+                        for raw, normalized in zip(raw_rows, rows)
+                        if current_id
+                        and _text(raw.get("uin", raw.get("user_id"))) == current_id
+                    ),
+                    None,
+                )
+                current = matched or _honor_row(raw_current, 1)
+            elif rows:
+                # OneBot implementations historically exposed the first talkative
+                # row as current_talkative when the page did not provide one.
+                current = rows[0]
+            result["current_talkative"] = current
+        elif number in (2, 3, 4, 5):
+            data = await _honor_request(
+                jar,
+                bkn,
+                "/cgi-bin/qunapp/honor_continuous",
+                {"gc": group_id, "num": HONOR_LIMIT, "continuous_type": number},
+            )
+            result[f"{name}_list"] = _honor_list(data, "continuous_list", number)
+        elif number == 6:
+            data = await _honor_request(
+                jar,
+                bkn,
+                "/cgi-bin/qunapp/honor_emotion",
+                {"gc": group_id, "num": HONOR_LIMIT},
+            )
+            result["emotion_list"] = _honor_list(data, "emotion_list", 6)
     return result
 
 

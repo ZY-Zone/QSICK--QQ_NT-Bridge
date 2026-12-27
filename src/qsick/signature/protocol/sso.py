@@ -49,7 +49,7 @@ class AppProfile:
     """Client-version constants used inside packets.
 
     Linux matches the version exposed by QSICK-sign's ``/appinfo`` for Linux
-    QQ 3.2.36-55723.  Windows uses the Lagrange-style 9.9.x client identity;
+    QQ 3.2.36-55723.  Windows uses the 9.9.x client identity;
     its signing agent is not deployed yet, so that path is best-effort.
     """
 
@@ -69,6 +69,14 @@ class AppProfile:
     os: str
     kernel: str
     vendor_os: str
+
+    @property
+    def reserved_msg_type(self) -> int | None:
+        return 32 if self.platform == "android" else None
+
+    @property
+    def nt_core_version(self) -> int | None:
+        return 100 if self.platform == "android" else None
 
     @classmethod
     def for_platform(
@@ -494,8 +502,8 @@ def _register_info(profile: AppProfile, guid_hex: str, device_name: str) -> byte
     device = _device_info(profile, device_name)
     business = pb_varint(1, 1) + pb_varint(2, 1)
     out = bytearray()
-    # Lagrange's InfoSync/Register builders use Convert.ToHexString (upper
-    # case); the SSO head uses its own lower-case guid separately.
+    # InfoSync/Register fields use uppercase hex; the SSO head uses its own
+    # lower-case guid separately.
     out += pb_string(1, guid_hex.upper())
     out += pb_varint(2, 0)  # kick PC
     out += pb_string(3, profile.qq_version)
@@ -609,6 +617,8 @@ def decode_reserved(reserved: bytes) -> dict[str, object]:
                 out["sec_sign"] = pb_first(secure, 1).as_bytes() if pb_first(secure, 1) else b""
                 out["sec_token"] = pb_first(secure, 2).as_bytes() if pb_first(secure, 2) else b""
                 out["sec_extra"] = pb_first(secure, 3).as_bytes() if pb_first(secure, 3) else b""
+            elif item.number == 26:
+                out["nt_core_version"] = item.as_int()
     return out
 
 

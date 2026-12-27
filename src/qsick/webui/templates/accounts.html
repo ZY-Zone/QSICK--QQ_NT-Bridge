@@ -193,10 +193,16 @@
       modal.hidden = false;
     }
 
-    function refreshQR() {
+    async function refreshQR() {
       var frame = document.getElementById("qr-frame");
       if (!frame) return;
       if (qrCurrentKind === "signature") {
+        try {
+          await call("/api/signature-instance/qr/refresh", { method: "POST" });
+        } catch (error) {
+          alert("刷新二维码失败：" + error.message);
+          return;
+        }
         frame.src = "/signature-instance/qr?refresh=" + Date.now();
       } else if (qrCurrentId) {
         frame.src = "/sessions/" + encodeURIComponent(qrCurrentId) + "/qr?refresh=" + Date.now();
@@ -622,6 +628,10 @@
         badge.className = "badge warn";
         badge.textContent = "已登录·离线";
         badge.title = "连接已断开，网络恢复后会自动重连；登录态保留";
+      } else if (!status.logged_in && (status.phase === "qr_expired" || status.phase === "expired")) {
+        badge.className = "badge warn";
+        badge.textContent = "需刷新二维码";
+        badge.title = "二维码已过期，请点击登录二维码窗口中的刷新按钮";
       } else if (status.logged_in) {
         badge.className = "badge ok";
         badge.textContent = "已登录";
@@ -644,7 +654,9 @@
         var labels = { starting: "正在启动", auto_login: "正在自动登录", waiting_qr: "等待扫码",
                        qr_ready: "等待扫码", scanned: "已扫码", confirmed: "已确认",
                        online: "已登录", offline: "已离线", error: "错误",
-                       expired: "二维码已过期", cancelled: "已取消", idle: "等待启动" };
+                       qr_expired: "二维码已过期，请刷新",
+                       expired: "二维码已过期，请刷新",
+                       cancelled: "已取消", idle: "等待启动" };
         return labels[phase] || phase || "等待登录";
       }
       return "未启动";

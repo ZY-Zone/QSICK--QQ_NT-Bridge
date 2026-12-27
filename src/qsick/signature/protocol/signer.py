@@ -1,12 +1,12 @@
-"""HTTP client for the QSICK signing server (Lagrange v1/v2 and OneBot roots).
+"""HTTP client for the QSICK signing server.
 
 The signer only produces ``sign/token/extra`` values for QQ SSO packets; it
 does not perform login.  The three selectable flavours mirror the deployment's
 paths:
 
-* ``lagrange_v1`` — ``{root}`` with ``{cmd, seq, src}`` (``Lagrangev1``);
-* ``lagrange_v2`` — ``{root}/sign/sec-sign`` with
-  ``{uin, command, seq, body, guid, qua, platform}`` (``Lagrangev2``);
+* v1 — ``{root}`` with ``{cmd, seq, src}``;
+* v2 — ``{root}/sign/sec-sign`` with
+  ``{uin, command, seq, body, guid, qua, platform}``;
 * ``onebot``      — OneBot root, preferring v2 and falling back to v1.
 
 Every request carries the qskey in both ``Authorization: Bearer`` and the JSON
@@ -98,10 +98,9 @@ class SignerClient:
     """Async signing-server client.
 
     Parameters mirror QSICK's persisted signature configuration.  ``protocol``
-    accepts either the internal names (``lagrange_v1`` / ``lagrange_v2`` /
-    ``onebot``) or the labels shown in the WebUI (``Lagrangev1`` /
-    ``Lagrangev2`` / ``onebot``).  ``base_url`` may already end in ``/milky`` or
-    ``/onebot``; that root is then reused for whichever flavour is selected.
+    accepts either the configured names (v1/v2/onebot) or the labels shown in
+    the WebUI.  ``base_url`` may already end in ``/milky`` or ``/onebot``;
+    that root is then reused for whichever flavour is selected.
     """
 
     def __init__(

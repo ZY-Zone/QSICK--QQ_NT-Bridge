@@ -2,12 +2,13 @@
 
 The first slice covers the group/friend/stranger reads used by OneBot's
 ``get_group_*``, ``get_friend_list`` and ``get_stranger_info`` actions.  The
-wire layouts follow Lagrange.Core's OIDB services; responses are normalized
+wire layouts follow the OIDB service schemas; responses are normalized
 into the field names the QSICK action layer already consumes.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
@@ -16,8 +17,47 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import oidb
+from .avatar import SelfAvatarUploader
+from .custom_face import (
+    fetch_custom_face,
+    fetch_custom_face_detail,
+    modify_custom_face,
+)
 from .errors import MessageSendError
-from .files import GroupFileUploader
+from .files import (
+    DEFAULT_GROUP_FILE_BUS_ID,
+    GROUP_FILE_COUNT_COMMAND,
+    GROUP_FILE_DELETE_COMMAND,
+    GROUP_FILE_LIST_COMMAND,
+    GROUP_FILE_MOVE_COMMAND,
+    GROUP_FILE_RENAME_COMMAND,
+    GROUP_FILE_SPACE_COMMAND,
+    GROUP_FILE_TRANS_COMMAND,
+    GROUP_FOLDER_CREATE_COMMAND,
+    GROUP_FOLDER_DELETE_COMMAND,
+    GROUP_FOLDER_RENAME_COMMAND,
+    GroupFileUploader,
+    build_group_file_delete_request,
+    build_group_file_count_request,
+    build_group_file_list_request,
+    build_group_file_move_request,
+    build_group_file_rename_request,
+    build_group_file_space_request,
+    build_group_file_trans_request,
+    build_group_folder_create_request,
+    build_group_folder_delete_request,
+    build_group_folder_rename_request,
+    parse_group_file_delete_response,
+    parse_group_file_count_response,
+    parse_group_file_list_response,
+    parse_group_file_move_response,
+    parse_group_file_rename_response,
+    parse_group_file_space_response,
+    parse_group_file_trans_response,
+    parse_group_folder_create_response,
+    parse_group_folder_delete_response,
+    parse_group_folder_rename_response,
+)
 from .proto import (
     pb_bytes,
     pb_fields,
@@ -42,7 +82,17 @@ GROUP_FILE_URL_COMMAND = (0x6D6, 2)
 PRIVATE_FILE_URL_COMMAND = (0xE37, 1200)
 FLASH_FILE_META_COMMAND = (0x93D4, 1)
 FLASH_FILE_DOWNLOAD_COMMAND = (0x12A9, 200)
+FLASH_FILE_DELETE_COMMAND = (0x9407, 1)
+FLASH_FILE_RENAME_COMMAND = (0x9427, 0)
 PEER_PINS_COMMAND = (0x12B3, 0)
+PEER_PIN_COMMAND = 0x5D6
+PEER_PIN_GROUP_SERVICE = 1
+PEER_PIN_FRIEND_SERVICE = 18
+PEER_PIN_GROUP_TYPE = 13569
+PEER_PIN_FRIEND_TYPE = 13578
+FRIEND_LIKE_COMMAND = (0x7E5, 104)
+GROUP_SIGN_COMMAND = (0xEB7, 1)
+UNIDIRECTIONAL_FRIENDS_COMMAND = "MQUpdateSvc_com_qq_ti.web.OidbSvc.0xe17_0"
 DOWNLOAD_RKEY_COMMAND = (0x9067, 202)
 GROUP_RECORD_URL_COMMAND = (0x126E, 200)
 PRIVATE_RECORD_URL_COMMAND = (0x126D, 200)
@@ -50,6 +100,7 @@ GROUP_VIDEO_URL_COMMAND = (0x11EA, 200)
 PRIVATE_VIDEO_URL_COMMAND = (0x11E9, 200)
 GROUP_MUTE_COMMAND = (0x1253, 1)
 GROUP_MUTE_ALL_COMMAND = (0x89A, 0)
+GROUP_OPTION_COMMAND = (0x89A, 0)
 GROUP_NAME_COMMAND = (0x89A, 15)
 GROUP_REMARK_COMMAND = (0xF16, 1)
 GROUP_ADMIN_COMMAND = (0x1096, 1)
@@ -57,6 +108,23 @@ GROUP_CARD_COMMAND = (0x8FC, 3)
 GROUP_SPECIAL_TITLE_COMMAND = (0x8FC, 2)
 GROUP_KICK_COMMAND = (0x8A0, 1)
 GROUP_LEAVE_COMMAND = (0x1097, 1)
+GROUP_ROBOT_OPTION_COMMAND = (0xF00, 3)
+INPUT_STATUS_COMMAND = (0xCD4, 1)
+GROUP_DETAIL_COMMAND = (0x88D, 0)
+GROUP_EXT_COMMAND = (0xEF0, 1)
+GROUP_MEMBER_INVITE_MASK = 0x06100000
+GROUP_MEMBER_PERMISSION_MASKS = {
+    "allow_member_upload_album": 0x1,
+    "allow_member_temporary_session": 0x10000,
+    "allow_member_create_group": 0x8000,
+}
+GROUP_MEMBER_INVITE_BITS = {
+    "disabled": 0x04000000,
+    "require_approval": 0,
+    "no_approval": 0x00100000,
+    "no_approval_under_100": 0x02000000,
+}
+GROUP_HISTORY_VISIBILITY_MASK = 0x4
 FRIEND_APPROVE_COMMAND = (0xB5D, 44)
 FRIEND_DOUBT_APPROVE_COMMAND = (0xD72, 0)
 FRIEND_DOUBT_REJECT_COMMAND = (0xD69, 0)
@@ -66,6 +134,13 @@ FRIEND_DELETE_COMMAND = (0x126B, 0)
 GROUP_REQUEST_OPERATE_COMMAND = 0x10C8
 POKE_COMMAND = (0xED3, 1)
 GROUP_REACTION_COMMAND = 0x9082
+GROUP_REACTION_LIST_COMMAND = (0x9083, 1)
+STRANGER_STATUS_COMMAND = (0xFE1, 2)
+FRIEND_SHARE_ARK_COMMAND = (0x12B6, 0)
+PROFILE_WRITE_COMMAND = (0x112A, 2)
+PROFILE_LIKE_COMMAND = 0x7ED
+PROFILE_LIKE_SELF_SERVICE = 13
+PROFILE_LIKE_USER_SERVICE = 12
 GROUP_MUTATION_OPS = frozenset({
     "group.mute",
     "group.whole_ban",
@@ -85,7 +160,7 @@ _GROUP_NOTICE_TYPES = {
     12: 4, 13: 11, 15: 12, 16: 13, 17: 14, 19: 15, 22: 5, 35: 6, 100: 17,
 }
 
-# Lagrange's FetchGroupsRequest requests every group detail it knows about.
+# Group config requests cover every group detail the client knows about.
 _GROUP_CONFIG_FIELDS_1 = (
     1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
     22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 5001, 5002, 5003,
@@ -102,7 +177,7 @@ _GROUP_MEMBER_FIELDS = (
 
 _FRIEND_BIZ_DATA_1 = (103, 102, 20002, 27394, 20009, 20037, 27372)
 _FRIEND_BIZ_DATA_4 = (100, 101, 102)
-_FRIEND_SNS_KEYS = (13578, 13579, 13573, 13572, 13568)
+_FRIEND_SNS_KEYS = (13578, 13579, 13573, 13572, 13568, 13580)
 _FRIEND_PRIVATE_KEYS = (4051,)
 
 _STRANGER_KEYS = (
@@ -223,7 +298,8 @@ def _parse_members(body: bytes, group_id: int) -> tuple[list[dict[str, Any]], by
         entry = pb_fields(raw)
         ident = pb_fields(oidb.field_bytes(entry, 1))
         uin = oidb.field_int(ident, 4)
-        if not uin:
+        uid = oidb.field_text(ident, 2)
+        if not uin and not uid:
             continue
         card = pb_fields(oidb.field_bytes(entry, 11))
         level = pb_fields(oidb.field_bytes(entry, 12))
@@ -233,7 +309,7 @@ def _parse_members(body: bytes, group_id: int) -> tuple[list[dict[str, Any]], by
             "group_id": int(group_id),
             "uin": uin,
             "user_id": uin,
-            "uid": oidb.field_text(ident, 2),
+            "uid": uid,
             "nickname": oidb.field_text(entry, 10),
             "card": oidb.field_text(card, 2),
             "role": role,
@@ -249,26 +325,20 @@ def _parse_members(body: bytes, group_id: int) -> tuple[list[dict[str, Any]], by
     return members, cookie, member_count
 
 
-def _parse_friend_sns(entry: dict[int, list[Any]]) -> dict[str, bool | None]:
+def _parse_friend_sns(entry: dict[int, list[Any]]) -> dict[str, bool]:
     attributes: dict[int, bytes] = {}
     for item in oidb.all_messages(entry, 10002):
         key = oidb.field_int(item, 1)
         if key:
             attributes[key] = oidb.field_bytes(item, 2)
-    flags: dict[str, bool | None] = {}
-    if 13579 in attributes:
-        value = attributes[13579]
-        if not value:
-            flags["isMsgDisturb"] = False
-        elif len(value) == 8 and value[4:] == b"\xff" * 4:
-            flags["isMsgDisturb"] = True
-        else:
-            flags["isMsgDisturb"] = None
-    if 13573 in attributes:
-        flags["isSpecialCareOpen"] = bool(attributes[13573])
-    if 13572 in attributes:
-        flags["isSpecialCareZone"] = bool(attributes[13572])
-    return flags
+    disturb = attributes.get(13579)
+    return {
+        "isMsgDisturb": disturb is not None and any(
+            byte == 0xFF for byte in disturb[4:]
+        ),
+        "isSpecialCareOpen": bool(attributes.get(13573)),
+        "isSpecialCareZone": bool(attributes.get(13572)),
+    }
 
 
 def _parse_friend_page(body: bytes) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bytes, bool]:
@@ -314,9 +384,7 @@ def _parse_friend_page(body: bytes) -> tuple[list[dict[str, Any]], list[dict[str
         _optional_text(row, "bio", strings.get(102, ""))
         if 27372 in numbers:
             row["status"], row["ext_status"] = _unpack_status(numbers[27372])
-        flags = _parse_friend_sns(entry)
-        if flags:
-            row["_sns_flags"] = flags
+        row["_sns_flags"] = _parse_friend_sns(entry)
         friends.append(row)
     cookie = oidb.field_bytes(fields, 2)
     is_end = bool(oidb.field_int(fields, 3))
@@ -371,11 +439,13 @@ class Directory:
         ttl: float = 30.0,
         uid_lookup: Callable[[int], str] | None = None,
         file_uploader: GroupFileUploader | None = None,
+        avatar_uploader: SelfAvatarUploader | None = None,
     ) -> None:
         self.profile = profile
         self._ttl = max(0.0, float(ttl))
         self._uid_lookup = uid_lookup
         self.file_uploader = file_uploader or GroupFileUploader()
+        self.avatar_uploader = avatar_uploader or SelfAvatarUploader()
         self._groups: tuple[float, list[dict[str, Any]]] | None = None
         self._members: dict[int, tuple[float, list[dict[str, Any]]]] = {}
         self._friends: tuple[float, list[dict[str, Any]], list[dict[str, Any]]] | None = None
@@ -406,6 +476,22 @@ class Directory:
         if op == "group.members":
             group_id = _int_param(params, "group_id")
             return {"members": await self._member_list(client, group_id, bool(params.get("no_cache")))}
+        if op == "group.shut_list":
+            group_id = _int_param(params, "group_id")
+            members = await self._member_list(
+                client, group_id, bool(params.get("no_cache"))
+            )
+            now = int(time.time())
+            return {
+                "members": [
+                    {
+                        **member,
+                        "shut_up_time": int(member.get("shut_up_timestamp") or 0),
+                    }
+                    for member in members
+                    if int(member.get("shut_up_timestamp") or 0) > now
+                ]
+            }
         if op == "group.member":
             group_id = _int_param(params, "group_id")
             user_id = _int_param(params, "user_id")
@@ -424,18 +510,44 @@ class Directory:
             return await self._group_at_all_remain(client, _int_param(params, "group_id"))
         if op in GROUP_MUTATION_OPS:
             return await self._group_mutation(client, op, params)
+        if op == "input.status":
+            return await self._input_status(client, params)
+        if op == "set_group_search":
+            return await self._group_search(client, params)
+        if op == "set_group_add_option":
+            return await self._group_add_option(client, params)
+        if op == "set_group_kick_members":
+            return await self._group_kick_members(client, params)
+        if op == "set_group_robot_add_option":
+            return await self._group_robot_add_option(client, params)
+        if op == "get_group_admin_settings":
+            return await self._get_group_admin_settings(client, params)
+        if op == "set_group_member_invite_policy":
+            return await self._set_group_member_invite_policy(client, params)
+        if op == "set_group_member_permissions":
+            return await self._set_group_member_permissions(client, params)
+        if op == "set_group_new_member_history_visibility":
+            return await self._set_group_new_member_history_visibility(
+                client, params
+            )
         if op == "group.request.operate":
             return await self._group_request_operate(client, params)
         if op == "message.emoji_like":
             return await self._message_emoji_like(client, params)
+        if op == "message.reactions":
+            return await self._message_reactions(client, params)
         if op == "poke.send":
             return await self._poke_send(client, params)
         if op == "group.notices":
             return await self._group_notices(client, params)
         if op == "group.share_ark":
             return await self._group_share_ark(client, _int_param(params, "group_id"))
+        if op == "friend.share_ark":
+            return await self._friend_share_ark(client, params)
         if op in ("group.share_link", "get_group_share_link"):
             return await self._group_share_link(client, params)
+        if op == "set_group_sign":
+            return await self._group_sign(client, params)
         if op in (
             "friend.list",
             "friend.categories",
@@ -475,6 +587,26 @@ class Directory:
             return {"categories": categories}
         if op == "friend.info":
             return await self._friend_info(client, _int_param(params, "user_id"), bool(params.get("no_cache")))
+        if op in ("user.status", "nc_get_user_status"):
+            return await self._user_status(client, params)
+        if op == "friend.unidirectional":
+            return await self._friend_unidirectional(client)
+        if op == "set_qq_profile":
+            return await self._set_qq_profile(client, params)
+        if op == "set_self_longnick":
+            return await self._set_self_longnick(client, params)
+        if op == "set_qq_avatar":
+            return await self._set_qq_avatar(client, params)
+        if op == "fetch_custom_face":
+            return await fetch_custom_face(client, params)
+        if op == "fetch_custom_face_detail":
+            return await fetch_custom_face_detail(client, params)
+        if op == "modify_custom_face":
+            return await modify_custom_face(client, params)
+        if op == "get_profile_like":
+            return await self._get_profile_like(client, params)
+        if op in ("friend.like", "send_like"):
+            return await self._friend_like(client, params)
         if op == "friend.requests":
             return await self._friend_requests(client)
         if op == "friend.requests.doubt":
@@ -489,6 +621,26 @@ class Directory:
             return await self._friend_delete(client, params)
         if op == "group.file.download":
             return await self._group_file_download_url(client, params)
+        if op in ("group.file.list", "group.files.root", "group.files.folder", "get_group_files"):
+            return await self._group_file_list(
+                client, params, flat=op == "get_group_files"
+            )
+        if op in ("group.folder.create", "group.files.create_folder"):
+            return await self._group_folder_create(client, params)
+        if op in ("delete_group_file_folder", "delete_group_folder", "group.folder.delete"):
+            return await self._group_folder_delete(client, params)
+        if op in ("rename_group_file_folder", "group.folder.rename"):
+            return await self._group_folder_rename(client, params)
+        if op in ("get_group_file_system_info", "get_group_file_count", "group.file.count"):
+            return await self._group_file_system_info(client, params)
+        if op in ("trans_group_file", "transfer_group_file", "group.file.trans"):
+            return await self._group_file_trans(client, params)
+        if op in ("delete_group_file", "group.file.delete.oidb"):
+            return await self._group_file_delete(client, params)
+        if op in ("rename_group_file", "group.file.rename.oidb"):
+            return await self._group_file_rename(client, params)
+        if op in ("move_group_file", "group.file.move.oidb"):
+            return await self._group_file_move(client, params)
         if op == "upload_group_file":
             return await self._upload_group_file(client, params)
         if op == "private.file.download_url":
@@ -497,8 +649,14 @@ class Directory:
             return await self._flash_file_url(client, params)
         if op == "flash.list":
             return await self._flash_list(client, params)
+        if op == "flash.delete":
+            return await self._flash_delete(client, params)
+        if op == "flash.rename":
+            return await self._flash_rename(client, params)
         if op == "peer.pins":
             return await self._peer_pins(client)
+        if op == "peer.pin":
+            return await self._set_peer_pin(client, params)
         if op == "media.url":
             return await self._media_url(client, params)
         if op == "rkey":
@@ -916,6 +1074,399 @@ class Directory:
             self._check_group_remark_result(response, group_id)
         return {}
 
+    async def _input_status(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        user_id = _int_param(params, "user_id")
+        raw_event = params.get("event_type", 1)
+        if raw_event in (None, ""):
+            raw_event = 1
+        try:
+            event_type = int(raw_event)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("event_type must be an integer") from exc
+        if event_type < 0 or event_type > 0xFFFFFFFF:
+            raise MessageSendError("event_type must be an unsigned 32-bit integer")
+        target_uid = await self.resolve_uid(client, user_id)
+        if not target_uid:
+            raise MessageSendError(
+                f"input.status target {user_id} has no usable UID"
+            )
+        body = pb_message(
+            1,
+            pb_string(1, target_uid)
+            + pb_varint(2, 0)
+            + pb_varint(3, event_type),
+        )
+        await oidb.call(
+            client,
+            *INPUT_STATUS_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "none"),
+        )
+        return {}
+
+    async def _group_search(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        settings = b""
+        finger = _optional_uint32_param(params, "no_finger_open")
+        code = _optional_uint32_param(params, "no_code_finger_open")
+        if finger is not None:
+            settings += pb_varint(35, finger)
+        if code is not None:
+            settings += pb_varint(36, code)
+        body = (
+            pb_varint(1, group_id)
+            + pb_message(2, settings)
+            + pb_varint(12, 0)
+        )
+        await oidb.call(
+            client,
+            *GROUP_OPTION_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        return {}
+
+    async def _group_add_option(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        raw_add_type = params.get("add_type", 0)
+        if raw_add_type in (None, ""):
+            raw_add_type = 0
+        try:
+            add_type = int(raw_add_type)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("add_type must be an integer") from exc
+        if add_type < 0 or add_type > 0xFFFFFFFF:
+            raise MessageSendError("add_type must be an unsigned 32-bit integer")
+        question_mode = add_type in (4, 5, 55)
+        settings = pb_varint(16, 5 if add_type == 55 else add_type)
+        if question_mode:
+            question = params.get("group_question")
+            question = "" if question is None else str(question)
+            if add_type == 4:
+                answer = params.get("group_answer")
+                answer = "" if answer is None else str(answer)
+            else:
+                answer = ""
+            settings += pb_string(30, question) + pb_string(31, answer)
+        body = (
+            pb_varint(1, group_id)
+            + pb_message(2, settings)
+            + pb_varint(12, 0)
+        )
+        await oidb.call(
+            client,
+            *GROUP_OPTION_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        return {}
+
+    async def _group_kick_members(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        raw_users = params.get("user_id")
+        if raw_users is None:
+            raw_users = params.get("user_ids")
+        if isinstance(raw_users, (list, tuple)):
+            users = list(raw_users)
+        elif raw_users is None:
+            users = []
+        else:
+            users = [raw_users]
+        if not users:
+            raise MessageSendError(
+                "set_group_kick_members requires a non-empty user_id list"
+            )
+        target_uids: list[str] = []
+        for raw_user in users:
+            try:
+                user_id = int(raw_user)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(
+                    "set_group_kick_members user_id entries must be integers"
+                ) from exc
+            if user_id <= 0:
+                raise MessageSendError(
+                    "set_group_kick_members user_id entries must be positive"
+                )
+            target_uids.append(
+                await self._group_target_uid(client, group_id, user_id)
+            )
+        reject = _bool_param(params, "reject_add_request", False)
+        body = pb_varint(1, group_id)
+        for target_uid in target_uids:
+            body += pb_string(3, target_uid)
+        body += (
+            pb_varint(4, 1 if reject else 0)
+            + pb_bytes(5, b"")
+            + pb_varint(12, 0)
+        )
+        response = await oidb.call(
+            client,
+            *GROUP_KICK_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "none"),
+        )
+        self._check_group_kick_result(response)
+        return {}
+
+    async def _group_robot_add_option(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        switch = _optional_uint32_param(params, "robot_member_switch")
+        examine = _optional_uint32_param(params, "robot_member_examine")
+        if switch is None and examine is None:
+            return {}
+        ext = b""
+        if switch is not None:
+            ext += pb_varint(29, switch)
+        if examine is not None:
+            ext += pb_varint(30, examine)
+        info = pb_varint(1, group_id) + pb_message(2, ext)
+        body = pb_varint(1, group_id) + pb_message(2, info)
+        response = await oidb.call(
+            client,
+            *GROUP_ROBOT_OPTION_COMMAND,
+            body,
+            reserved=1,
+            sign=self._auto_signature_policy(client, "none"),
+        )
+        result = oidb.field_int(pb_fields(response), 2)
+        if result:
+            raise MessageSendError(
+                f"set_group_robot_add_option rejected: result={result}",
+                code=result,
+            )
+        return {}
+
+    async def _fetch_group_detail(
+        self,
+        client: Any,
+        group_id: int,
+    ) -> dict[str, Any]:
+        flags = (
+            pb_varint(1, 1)
+            + pb_varint(2, 1)
+            + pb_varint(5, 1)
+            + pb_varint(6, 1)
+            + pb_varint(7, 1)
+            + pb_varint(10, 1)
+            + pb_string(15, "")
+            + pb_string(16, "")
+            + pb_varint(21, 1)
+            + pb_varint(22, 1)
+            + pb_varint(23, 1)
+            + pb_string(24, "")
+            + pb_string(25, "")
+            + pb_string(29, "")
+            + pb_varint(45, 1)
+            + pb_varint(56, 1)
+            + pb_varint(82, 1)
+            + pb_varint(83, 1)
+            + pb_varint(101, 1)
+        )
+        config = pb_varint(1, group_id) + pb_message(2, flags)
+        body = pb_varint(1, 537099973) + pb_message(2, config)
+        response = await oidb.call(
+            client,
+            *GROUP_DETAIL_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        root = pb_fields(response)
+        group_info = pb_fields(oidb.field_bytes(root, 1))
+        results = pb_fields(oidb.field_bytes(group_info, 3))
+        if not results:
+            raise MessageSendError(
+                "group detail response has no results block"
+            )
+        return {
+            "owner_uid": oidb.field_text(results, 1),
+            "add_type": oidb.field_int(results, 7),
+            "question": oidb.field_text(results, 24),
+            "answer": oidb.field_text(results, 25),
+            "privilege_flag": oidb.field_int(results, 56),
+            "group_flag_ext4": oidb.field_int(results, 101),
+            "no_finger_open": oidb.field_int(results, 82),
+            "no_code_finger_open": oidb.field_int(results, 83),
+        }
+
+    async def _fetch_group_robot_option(
+        self,
+        client: Any,
+        group_id: int,
+    ) -> dict[str, int]:
+        request = (
+            pb_varint(1, group_id)
+            + pb_message(2, pb_varint(29, 1) + pb_varint(30, 1))
+        )
+        response = await oidb.call(
+            client,
+            *GROUP_EXT_COMMAND,
+            request,
+            reserved=1,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        items = oidb.all_messages(pb_fields(response), 1)
+        if not items:
+            raise MessageSendError(
+                "group ext response has no robot-option item"
+            )
+        item = items[0]
+        code = oidb.field_int(item, 2)
+        if code:
+            raise MessageSendError(
+                f"group ext lookup rejected: result={code}",
+                code=code,
+            )
+        ext = pb_fields(oidb.field_bytes(item, 3))
+        return {
+            "robot_member_switch": oidb.field_int(ext, 29),
+            "robot_member_examine": oidb.field_int(ext, 30),
+        }
+
+    async def _get_group_admin_settings(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        detail = await self._fetch_group_detail(client, group_id)
+        robot = await self._fetch_group_robot_option(client, group_id)
+        privilege_flag = detail["privilege_flag"]
+        permissions = {
+            key: (privilege_flag & mask) == 0
+            for key, mask in GROUP_MEMBER_PERMISSION_MASKS.items()
+        }
+        return {
+            "add_type": detail["add_type"],
+            "group_question": detail["question"],
+            "group_answer": detail["answer"],
+            "robot_member_switch": robot["robot_member_switch"],
+            "robot_member_examine": robot["robot_member_examine"],
+            "member_invite_policy": _group_member_invite_policy(
+                privilege_flag
+            ),
+            **permissions,
+            "new_member_history_visible": _group_history_visibility(
+                detail["group_flag_ext4"]
+            ),
+            "no_finger_open": detail["no_finger_open"],
+            "no_code_finger_open": detail["no_code_finger_open"],
+        }
+
+    async def _set_group_member_invite_policy(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        policy = _group_invite_policy_value(params.get("policy"))
+        detail = await self._fetch_group_detail(client, group_id)
+        current = detail["privilege_flag"]
+        mask = GROUP_MEMBER_INVITE_MASK
+        selected = GROUP_MEMBER_INVITE_BITS[policy]
+        updated = (current & ~mask & 0xFFFFFFFF) | (selected & mask)
+        settings = (
+            pb_varint(23, updated)
+            + pb_varint(24, mask)
+            + pb_varint(29, 0 if policy == "disabled" else 1)
+        )
+        body = pb_varint(1, group_id) + pb_message(2, settings)
+        await oidb.call(
+            client,
+            *GROUP_OPTION_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        return {}
+
+    async def _set_group_member_permissions(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        updates: list[tuple[int, bool]] = []
+        for key, mask in GROUP_MEMBER_PERMISSION_MASKS.items():
+            if key not in params or params.get(key) is None:
+                continue
+            updates.append((mask, _bool_param(params, key, False)))
+        if not updates:
+            raise MessageSendError(
+                "set_group_member_permissions requires at least one permission"
+            )
+        detail = await self._fetch_group_detail(client, group_id)
+        current = detail["privilege_flag"]
+        for mask, allow in updates:
+            if allow:
+                updated = current & ~mask & 0xFFFFFFFF
+            else:
+                updated = current | mask
+            settings = pb_varint(23, updated) + pb_varint(24, mask)
+            body = pb_varint(1, group_id) + pb_message(2, settings)
+            await oidb.call(
+                client,
+                *GROUP_OPTION_COMMAND,
+                body,
+                reserved=0,
+                sign=self._auto_signature_policy(client, "all"),
+            )
+            current = updated
+        return {}
+
+    async def _set_group_new_member_history_visibility(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        if "visible" not in params or params.get("visible") is None:
+            raise MessageSendError(
+                "set_group_new_member_history_visibility requires visible"
+            )
+        visible = _bool_param(params, "visible", False)
+        settings = (
+            pb_varint(
+                42,
+                GROUP_HISTORY_VISIBILITY_MASK if visible else 0,
+            )
+            + pb_varint(43, GROUP_HISTORY_VISIBILITY_MASK)
+        )
+        body = pb_varint(1, group_id) + pb_message(2, settings)
+        await oidb.call(
+            client,
+            *GROUP_OPTION_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        return {}
+
     async def _group_list(self, client: Any, force: bool = False) -> list[dict[str, Any]]:
         if not force and self._groups is not None and self._fresh(self._groups[0]):
             return self._groups[1]
@@ -944,7 +1495,7 @@ class Directory:
         if not force and cached is not None and self._fresh(cached[0]):
             return cached[1]
         members: list[dict[str, Any]] = []
-        seen: set[int] = set()
+        seen: set[tuple[int, str]] = set()
         cookie = b""
         seen_cookies: set[bytes] = set()
         for _ in range(100):
@@ -955,8 +1506,12 @@ class Directory:
             page, cookie, _count = _parse_members(body, group_id)
             for member in page:
                 uin = int(member.get("user_id", 0))
-                if uin and uin not in seen:
-                    seen.add(uin)
+                uid = str(member.get("uid") or "")
+                if not uin and not uid:
+                    continue
+                key = (uin, "" if uin else uid)
+                if key not in seen:
+                    seen.add(key)
                     members.append(member)
             if not cookie or cookie in seen_cookies:
                 break
@@ -1051,42 +1606,56 @@ class Directory:
         seen: set[str] = set()
         for filtered in buckets:
             service = 2 if filtered else 1
-            body = pb_varint(1, count) + pb_varint(2, 0)
-            response = await oidb.call(
-                client, GROUP_NOTICES_COMMAND[0], service, body, reserved=0,
-            )
-            fields = pb_fields(response)
-            for entry in oidb.all_messages(fields, 1):
-                sequence = oidb.field_int(entry, 1)
-                flag = str(sequence)
-                if flag and flag in seen:
-                    continue
-                if flag:
-                    seen.add(flag)
-                group = pb_fields(oidb.field_bytes(entry, 4))
-                target = pb_fields(oidb.field_bytes(entry, 5))
-                inviter = pb_fields(oidb.field_bytes(entry, 6))
-                event_type = oidb.field_int(entry, 2)
-                row = {
-                    "flag": flag,
-                    "seq": flag,
-                    "type": _GROUP_NOTICE_TYPES.get(event_type, event_type),
-                    "event_type": event_type,
-                    "status": oidb.field_int(entry, 3),
-                    "group_id": oidb.field_int(group, 1),
-                    "group_name": oidb.field_text(group, 2),
-                    "user_id_uid": oidb.field_text(target, 1),
-                    "nickname": oidb.field_text(target, 2),
-                    "inviter_uid": oidb.field_text(inviter, 1),
-                    "inviter_nickname": oidb.field_text(inviter, 2),
-                    "comment": oidb.field_text(entry, 10),
-                    "action_time": str(oidb.field_int(entry, 8)),
-                    "doubt": filtered,
-                }
-                trans_info = oidb.field_bytes(entry, 14)
-                if trans_info:
-                    row["operate_trans_info_hex"] = trans_info.hex()
-                rows.append(row)
+            start_seq = 0
+            seen_cursors: set[int] = set()
+            bucket_added = 0
+            for _page in range(max(1, count)):
+                if bucket_added >= count:
+                    break
+                seen_cursors.add(start_seq)
+                remaining = count - bucket_added
+                body = pb_varint(1, remaining) + pb_varint(2, start_seq)
+                response = await oidb.call(
+                    client, GROUP_NOTICES_COMMAND[0], service, body, reserved=0,
+                )
+                fields = pb_fields(response)
+                for entry in oidb.all_messages(fields, 1):
+                    sequence = oidb.field_int(entry, 1)
+                    flag = str(sequence)
+                    if flag and flag in seen:
+                        continue
+                    if flag:
+                        seen.add(flag)
+                    group = pb_fields(oidb.field_bytes(entry, 4))
+                    target = pb_fields(oidb.field_bytes(entry, 5))
+                    inviter = pb_fields(oidb.field_bytes(entry, 6))
+                    event_type = oidb.field_int(entry, 2)
+                    row = {
+                        "flag": flag,
+                        "seq": flag,
+                        "type": _GROUP_NOTICE_TYPES.get(event_type, event_type),
+                        "event_type": event_type,
+                        "status": oidb.field_int(entry, 3),
+                        "group_id": oidb.field_int(group, 1),
+                        "group_name": oidb.field_text(group, 2),
+                        "user_id_uid": oidb.field_text(target, 1),
+                        "nickname": oidb.field_text(target, 2),
+                        "inviter_uid": oidb.field_text(inviter, 1),
+                        "inviter_nickname": oidb.field_text(inviter, 2),
+                        "comment": oidb.field_text(entry, 10),
+                        "action_time": str(oidb.field_int(entry, 8)),
+                        "doubt": filtered,
+                    }
+                    trans_info = oidb.field_bytes(entry, 14)
+                    if trans_info:
+                        row["operate_trans_info_hex"] = trans_info.hex()
+                    rows.append(row)
+                    bucket_added += 1
+                next_seq = oidb.field_int(fields, 2)
+                is_end = oidb.field_int(fields, 4)
+                if is_end or next_seq <= 0 or next_seq in seen_cursors:
+                    break
+                start_seq = next_seq
         return {
             "count": len(rows),
             "doubt": any(row["doubt"] for row in rows),
@@ -1143,6 +1712,56 @@ class Directory:
             raise MessageSendError("group share link contains a NUL byte")
         return {"url": url}
 
+    async def _group_sign(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        self_uin = int(getattr(client, "uin", 0) or 0)
+        if self_uin <= 0:
+            raise MessageSendError(
+                "signature account identity is not available"
+            )
+        inner = (
+            pb_string(1, str(self_uin))
+            + pb_string(2, str(group_id))
+            + pb_string(3, "9.0.90")
+        )
+        await oidb.call(
+            client,
+            *GROUP_SIGN_COMMAND,
+            pb_message(2, inner),
+            reserved=0,
+        )
+        return {"group_id": group_id, "signed": True}
+
+    async def _friend_share_ark(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        user_id = _int_param(params, "user_id")
+        phone = str(
+            params.get("phone_number") or params.get("phone") or ""
+        ).strip() or "-"
+        jump_url = (
+            "mqqapi://card/show_pslcard?src_type=internal&source=sharecard"
+            f"&version=1&uin={user_id}"
+        )
+        body = (
+            pb_varint(1, user_id)
+            + pb_string(2, phone)
+            + pb_string(3, jump_url)
+        )
+        response = await oidb.call(
+            client, *FRIEND_SHARE_ARK_COMMAND, body, reserved=0,
+        )
+        ark = oidb.field_text(pb_fields(response), 1)
+        if not ark:
+            raise MessageSendError("friend share ark returned no ark_msg")
+        return {"ark_msg": ark}
+
     async def _friend_data(
         self, client: Any, force: bool = False,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1187,6 +1806,485 @@ class Directory:
         self._friends = (time.monotonic(), friends, categories)
         self._friend_relations = relations_by_uin
         return friends, categories
+
+    @staticmethod
+    def _balanced_json_object(raw: bytes) -> str:
+        start = raw.find(b"{")
+        if start < 0:
+            return ""
+        depth = 0
+        quoted = False
+        escaped = False
+        end = -1
+        for index in range(start, len(raw)):
+            byte = raw[index]
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif byte == 0x5C:
+                    escaped = True
+                elif byte == 0x22:
+                    quoted = False
+            elif byte == 0x22:
+                quoted = True
+            elif byte == 0x7B:
+                depth += 1
+            elif byte == 0x7D:
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end <= start:
+            return ""
+        return raw[start:end].decode("utf-8", "replace")
+
+    async def _friend_unidirectional(
+        self,
+        client: Any,
+    ) -> dict[str, Any]:
+        self_uin = int(getattr(client, "uin", 0) or 0)
+        if self_uin <= 0:
+            raise MessageSendError(
+                "signature account identity is not available"
+            )
+        request = {
+            "uint64_uin": str(self_uin),
+            "uint64_top": 0,
+            "uint32_req_num": 99,
+            "bytes_cookies": "",
+        }
+        payload = (
+            pb_varint(2, 0)
+            + pb_bytes(
+                3,
+                json.dumps(
+                    request, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8"),
+            )
+        )
+        response = await client.call(
+            UNIDIRECTIONAL_FRIENDS_COMMAND,
+            payload,
+            encrypt_type="d2",
+        )
+        if response.ret_code != 0:
+            raise MessageSendError(
+                "unidirectional friend list transport rejected: "
+                f"{response.extra or response.ret_code}",
+                code=response.ret_code,
+            )
+        raw = getattr(response, "payload", b"") or b""
+        if isinstance(raw, str):
+            raw = raw.encode("latin-1", "replace")
+        raw = bytes(raw)
+        fields = None
+        try:
+            fields = pb_fields(raw)
+        except Exception:  # noqa: BLE001 - malformed native envelope falls back
+            fields = None
+        json_text = ""
+        if fields is not None:
+            error_code = oidb.field_int(fields, 3)
+            if error_code:
+                wording = oidb.field_text(fields, 5)
+                raise MessageSendError(
+                    f"unidirectional friend list failed: "
+                    f"{error_code} {wording}".strip(),
+                    code=error_code,
+                )
+            encoded = oidb.field_bytes(fields, 4)
+            if encoded:
+                json_text = encoded.decode("utf-8", "replace")
+
+        parsed: Any = None
+        candidates = [json_text] if json_text else []
+        fallback = self._balanced_json_object(raw)
+        if fallback and fallback not in candidates:
+            candidates.append(fallback)
+        for candidate in candidates:
+            try:
+                value = json.loads(candidate)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(value, dict):
+                parsed = value
+                break
+        if parsed is None:
+            raise MessageSendError(
+                "unidirectional friend list has no complete JSON body"
+            )
+        if not isinstance(parsed.get("rpt_block_list"), list):
+            raise MessageSendError(
+                "unidirectional friend list is missing rpt_block_list"
+            )
+        status = parsed.get("ActionStatus")
+        if status is not None and status != "OK":
+            raise MessageSendError(
+                "unidirectional friend list failed: "
+                f"{status} {parsed.get('ErrorInfo', '')}".strip()
+            )
+
+        def _decode_field(value: Any) -> str:
+            if not isinstance(value, str) or not value:
+                return ""
+            try:
+                return base64.b64decode(value).decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001 - malformed base64 field
+                return ""
+
+        rows: list[dict[str, Any]] = []
+        for block in parsed["rpt_block_list"]:
+            if not isinstance(block, dict):
+                raise MessageSendError(
+                    "unidirectional friend row is not an object"
+                )
+            raw_uin = block.get("uint64_uin")
+            try:
+                uin = int(raw_uin)
+            except (TypeError, ValueError):
+                uin = raw_uin
+            if isinstance(uin, int) and not (
+                -(2**53 - 1) <= uin <= 2**53 - 1
+            ):
+                uin = raw_uin
+            try:
+                age = int(block.get("uint32_age") or 0)
+            except (TypeError, ValueError):
+                age = 0
+            rows.append({
+                "uin": uin,
+                "uid": str(block.get("str_uid") or ""),
+                "nick_name": _decode_field(block.get("bytes_nick")),
+                "age": age,
+                "source": _decode_field(block.get("bytes_source")),
+            })
+        return {"friends": rows}
+
+    async def _user_status(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        user_id = _int_param(params, "user_id")
+        uid = await self.resolve_uid(client, user_id)
+        if uid:
+            # 0xFE1_2 is an either-UIN-or-UID command.  UIN-form was rejected
+            # by the 3.2.36 account with "[oidb] one of uid/openid is invalid";
+            # the UID-form body (reserved=0) is accepted.
+            body = pb_string(1, uid) + pb_message(3, pb_varint(1, 27372))
+            reserved = 0
+        else:
+            body = (
+                pb_varint(1, user_id)
+                + pb_message(3, pb_varint(1, 27372))
+            )
+            reserved = 1
+        response = await oidb.call(
+            client,
+            *STRANGER_STATUS_COMMAND,
+            body,
+            reserved=reserved,
+        )
+        root = pb_fields(response)
+        data = pb_fields(oidb.field_bytes(root, 1))
+        properties = pb_fields(oidb.field_bytes(data, 2))
+        raw: int | None = None
+        for entry in oidb.all_messages(properties, 1):
+            if oidb.field_int(entry, 1) == 27372:
+                if 2 in entry:
+                    raw = oidb.field_int(entry, 2)
+                break
+        if raw is None:
+            raise MessageSendError(
+                "No status property exists for this user"
+            )
+        status, ext_status = _unpack_status(raw)
+        return {"status": status, "ext_status": ext_status}
+
+    async def _set_qq_profile(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        self_uin = int(getattr(client, "uin", 0) or 0)
+        if self_uin <= 0:
+            raise MessageSendError(
+                "signature account identity is not available"
+            )
+        nickname = params.get("nickname")
+        note = params.get("personal_note")
+        if note is None:
+            note = params.get("long_nick")
+        raw_sex = params.get("sex")
+        if nickname is None and note is None and raw_sex is None:
+            raise MessageSendError(
+                "set_qq_profile requires nickname, personal_note or sex"
+            )
+        body = pb_varint(1, self_uin)
+        result: dict[str, Any] = {"ok": True}
+        if nickname is not None:
+            nickname = str(nickname)
+            if not nickname.strip():
+                raise MessageSendError(
+                    "set_qq_profile nickname must not be empty"
+                )
+            body += pb_message(
+                2,
+                pb_varint(1, 20002) + pb_string(2, nickname),
+            )
+            result["nickname"] = nickname
+        if note is not None:
+            note = str(note)
+            body += pb_message(
+                2,
+                pb_varint(1, 102) + pb_string(2, note),
+            )
+            result["personal_note"] = note
+        if raw_sex is not None:
+            try:
+                sex = int(raw_sex)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(
+                    "set_qq_profile sex must be 0, 1 or 2"
+                ) from exc
+            if sex not in (0, 1, 2):
+                raise MessageSendError(
+                    "set_qq_profile sex must be 0, 1 or 2"
+                )
+            body += pb_message(
+                3,
+                pb_varint(1, 20009) + pb_varint(2, sex),
+            )
+            result["sex"] = sex
+        await oidb.call(
+            client, *PROFILE_WRITE_COMMAND, body, reserved=0,
+        )
+        return result
+
+    async def _set_qq_avatar(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        self_uin = int(getattr(client, "uin", 0) or 0)
+        if self_uin <= 0:
+            raise MessageSendError(
+                "signature account identity is not available"
+            )
+        file_path = str(
+            params.get("file_path")
+            or params.get("file")
+            or params.get("path")
+            or ""
+        ).strip()
+        if not file_path:
+            raise MessageSendError(
+                "set_qq_avatar requires a local image path"
+            )
+        await self.avatar_uploader.upload_self_avatar(
+            client,
+            uin=self_uin,
+            file_path=file_path,
+            sign=self._auto_signature_policy(client, "non-linux"),
+        )
+        return {"ok": True, "file_path": file_path, "result": 0}
+
+    async def _set_self_longnick(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        self_uin = int(getattr(client, "uin", 0) or 0)
+        if self_uin <= 0:
+            raise MessageSendError(
+                "signature account identity is not available"
+            )
+        if "longNick" in params:
+            value = params.get("longNick")
+        else:
+            value = params.get("long_nick")
+        if value is None:
+            raise MessageSendError(
+                "set_self_longnick requires longNick or long_nick"
+            )
+        value = str(value)
+        body = (
+            pb_varint(1, self_uin)
+            + pb_message(
+                2,
+                pb_varint(1, 102) + pb_string(2, value),
+            )
+        )
+        await oidb.call(
+            client, *PROFILE_WRITE_COMMAND, body, reserved=0,
+        )
+        return {"ok": True, "long_nick": value}
+
+    def _uin_for_uid(self, client: Any, uid: str) -> int:
+        if not uid:
+            return 0
+        self_uid = str(getattr(client, "uid", "") or "").strip()
+        if self_uid and uid == self_uid:
+            return int(getattr(client, "uin", 0) or 0)
+        if self._friends is not None:
+            for friend in self._friends[1]:
+                if str(friend.get("uid") or "") == uid:
+                    return int(friend.get("user_id", 0) or 0)
+        for _, members in self._members.values():
+            for member in members:
+                if str(member.get("uid") or "") == uid:
+                    return int(member.get("user_id", 0) or 0)
+        for uin, (_, row) in self._strangers.items():
+            if str(row.get("uid") or "") == uid:
+                return int(uin)
+        return 0
+
+    def _profile_like_user(
+        self,
+        client: Any,
+        entry: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        uid = oidb.field_text(entry, 1)
+        if not uid:
+            raise MessageSendError(
+                "get_profile_like user entry has no uid"
+            )
+        return {
+            "uid": uid,
+            "uin": self._uin_for_uid(client, uid),
+            "src": oidb.field_int(entry, 2),
+            "latestTime": oidb.field_int(entry, 3),
+            "count": oidb.field_int(entry, 4),
+            "giftCount": oidb.field_int(entry, 5),
+            "customId": oidb.field_int(entry, 6),
+            "lastCharged": oidb.field_int(entry, 8),
+            "bAvailableCnt": oidb.field_int(entry, 21),
+            "bTodayVotedCnt": oidb.field_int(entry, 22),
+            "nick": oidb.field_text(entry, 101),
+            "gender": oidb.field_int(entry, 102),
+            "age": oidb.field_int(entry, 103),
+            "isFriend": bool(oidb.field_int(entry, 104)),
+            "isvip": bool(oidb.field_int(entry, 105)),
+            "isSvip": bool(oidb.field_int(entry, 106)),
+        }
+
+    async def _get_profile_like(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        self_uin = int(getattr(client, "uin", 0) or 0)
+        raw_user_id = params.get("user_id", 0)
+        if raw_user_id in (None, ""):
+            user_id = 0
+        else:
+            try:
+                user_id = int(raw_user_id)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError("user_id must be an integer") from exc
+            if user_id < 0:
+                raise MessageSendError("user_id must not be negative")
+        self_query = user_id == 0 or (self_uin > 0 and user_id == self_uin)
+        if self_query:
+            target_uid = str(getattr(client, "uid", "") or "").strip()
+            service = PROFILE_LIKE_SELF_SERVICE
+            if not target_uid:
+                raise MessageSendError(
+                    "get_profile_like self UID is not available"
+                )
+        else:
+            target_uid = await self.resolve_uid(client, user_id)
+            service = PROFILE_LIKE_USER_SERVICE
+            if not target_uid:
+                raise MessageSendError(
+                    f"get_profile_like target {user_id} has no usable UID"
+                )
+        start = _optional_uint32_param(params, "start")
+        if start is None:
+            start = 0
+        limit = _optional_uint32_param(params, "count")
+        if limit is None:
+            limit = 10
+        body = (
+            pb_string(1, target_uid)
+            + pb_varint(2, 1)
+            + pb_varint(3, 1)
+            + pb_varint(4, 0)
+            + pb_varint(101, 1)
+            + pb_varint(102, start)
+            + pb_varint(103, limit)
+        )
+        response = await oidb.call(
+            client,
+            PROFILE_LIKE_COMMAND,
+            service,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        root = pb_fields(response)
+        infos = oidb.all_messages(root, 1)
+        if not infos:
+            raise MessageSendError(
+                "get_profile_like response has no userLikeInfos"
+            )
+        info = infos[0]
+        favorite = pb_fields(oidb.field_bytes(info, 3))
+        vote = pb_fields(oidb.field_bytes(info, 4))
+        return {
+            "uid": oidb.field_text(info, 1),
+            "time": oidb.field_int(info, 2),
+            "favoriteInfo": {
+                "total_count": oidb.field_int(favorite, 1),
+                "last_time": oidb.field_int(favorite, 2),
+                "today_count": oidb.field_int(favorite, 3),
+                "userInfos": [
+                    self._profile_like_user(client, entry)
+                    for entry in oidb.all_messages(favorite, 4)
+                ],
+            },
+            "voteInfo": {
+                "total_count": oidb.field_int(vote, 1),
+                "new_count": oidb.field_int(vote, 2),
+                "new_nearby_count": oidb.field_int(vote, 3),
+                "last_visit_time": oidb.field_int(vote, 4),
+                "userInfos": [
+                    self._profile_like_user(client, entry)
+                    for entry in oidb.all_messages(vote, 5)
+                ],
+            },
+        }
+
+    async def _friend_like(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        user_id = _int_param(params, "user_id")
+        raw_count = params.get("times")
+        if raw_count in (None, ""):
+            raw_count = params.get("count", 1)
+        if raw_count in (None, ""):
+            raw_count = 1
+        try:
+            count = int(raw_count)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("friend.like times must be an integer") from exc
+        count = max(1, min(20, count))
+        uid = await self.resolve_uid(client, user_id)
+        if not uid:
+            raise MessageSendError(
+                f"friend.like target {user_id} UID is unknown"
+            )
+        body = (
+            pb_string(11, uid)
+            + pb_varint(12, 71)
+            + pb_varint(13, count)
+        )
+        await oidb.call(
+            client, *FRIEND_LIKE_COMMAND, body, reserved=0,
+        )
+        return {}
 
     async def _friend_info(self, client: Any, user_id: int, force: bool = False) -> dict[str, Any]:
         cached = self._strangers.get(int(user_id))
@@ -1857,6 +2955,97 @@ class Directory:
             "doubt": filtered,
         }
 
+    async def _message_reactions(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        raw_group = params.get("group_id")
+        if raw_group in (None, "", 0, "0"):
+            if params.get("user_id") not in (None, "", 0, "0"):
+                raise MessageSendError(
+                    "signature transport supports only group message reactions"
+                )
+            raise MessageSendError(
+                "message.reactions requires group_id and message_seq"
+            )
+        group_id = _int_param(params, "group_id")
+        raw_sequence = params.get("message_seq", params.get("msg_seq"))
+        try:
+            sequence = int(raw_sequence) if raw_sequence not in (None, "") else 0
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError(
+                "message.reactions message_seq must be an integer"
+            ) from exc
+        if sequence <= 0:
+            raise MessageSendError(
+                "message.reactions requires a positive message_seq"
+            )
+        emoji = str(
+            params.get("emoji_id") or params.get("emojiId") or ""
+        ).strip() or "128077"
+        raw_type = params.get("emoji_type", params.get("emojiType"))
+        if raw_type in (None, ""):
+            emoji_type = 2 if len(emoji) > 3 else 1
+        else:
+            try:
+                emoji_type = int(raw_type)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(
+                    "message.reactions emoji_type must be an integer"
+                ) from exc
+            if emoji_type < 0:
+                raise MessageSendError(
+                    "message.reactions emoji_type must not be negative"
+                )
+        raw_count = params.get("count")
+        if raw_count in (None, ""):
+            count = 20
+        else:
+            try:
+                count = int(raw_count)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(
+                    "message.reactions count must be an integer"
+                ) from exc
+            if count < 1 or count > 100:
+                raise MessageSendError(
+                    "message.reactions count must be between 1 and 100"
+                )
+        cookie = str(params.get("cookie") or "")
+        body = (
+            pb_varint(2, group_id)
+            + pb_varint(3, sequence)
+            + pb_varint(4, emoji_type)
+            + pb_string(5, emoji)
+            + pb_string(6, cookie)
+            + pb_varint(8, count)
+        )
+        response = await oidb.call(
+            client, *GROUP_REACTION_LIST_COMMAND, body, reserved=0,
+        )
+        root = pb_fields(response)
+        users: list[dict[str, str]] = []
+        for row in oidb.all_messages(root, 1):
+            uin = oidb.field_int(row, 1)
+            if uin <= 0:
+                continue
+            users.append({
+                "tiny_id": str(uin),
+                "nickname": oidb.field_text(row, 2),
+                "head_url": oidb.field_text(row, 3),
+            })
+        cookie = oidb.field_text(root, 2)
+        is_last_page = (
+            bool(oidb.field_int(root, 3)) if 3 in root else not cookie
+        )
+        return {
+            "users": users,
+            "cookie": cookie,
+            "is_last_page": is_last_page,
+            "is_first_page": bool(oidb.field_int(root, 4)),
+        }
+
     async def _message_emoji_like(
         self, client: Any, params: Mapping[str, Any]
     ) -> dict[str, Any]:
@@ -1952,6 +3141,352 @@ class Directory:
                 ):
                     raise
         raise last_error or MessageSendError("poke was not accepted")
+
+    async def _group_file_list(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+        *,
+        flat: bool = False,
+    ) -> dict[str, Any]:
+        """List one group folder via OIDB 0x6D8_1.
+
+        The flat ``get_group_files`` spelling is the internal helper called by
+        the upload/folder actions and historically carries folder entries in
+        ``files`` with ``is_folder=True``.  The dotted OneBot/Milky spellings
+        return a clean ``files``/``folders`` split.
+        """
+
+        group_id = _int_param(params, "group_id")
+        folder_raw = params.get("folder_id")
+        if folder_raw in (None, ""):
+            folder_raw = params.get("parent_folder_id")
+        if folder_raw in (None, ""):
+            folder_raw = params.get("folder")
+        folder = str(folder_raw).strip() if folder_raw not in (None, "") else "/"
+        if not folder:
+            folder = "/"
+
+        raw_start = params.get("start_index")
+        try:
+            start_index = int(raw_start) if raw_start not in (None, "") else 0
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("start_index must be an integer") from exc
+        if start_index < 0:
+            raise MessageSendError("start_index must be >= 0")
+
+        raw_count = params.get("file_count")
+        if raw_count in (None, ""):
+            raw_count = params.get("count")
+        if raw_count in (None, ""):
+            raw_count = 50
+        try:
+            file_count = int(raw_count)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("file_count must be an integer") from exc
+        if file_count <= 0 or file_count > 200:
+            raise MessageSendError("file_count must be 1..200")
+
+        body = build_group_file_list_request(
+            group_id,
+            folder,
+            start_index=start_index,
+            file_count=file_count,
+        )
+        response = await oidb.call(
+            client, *GROUP_FILE_LIST_COMMAND, body, reserved=1,
+        )
+        listing = parse_group_file_list_response(
+            response, group_id=group_id, folder_id=folder,
+        )
+        return {
+            "group_id": group_id,
+            "folder_id": folder,
+            "files": listing["items"] if flat else listing["files"],
+            "folders": listing["folders"],
+            "all_file_count": listing["all_file_count"],
+            "next_index": listing["next_index"],
+            "is_end": listing["is_end"],
+        }
+
+    async def _group_folder_create(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        raw_name = params.get("folder_name")
+        if raw_name in (None, ""):
+            raw_name = params.get("name")
+        name = str(raw_name).strip() if raw_name not in (None, "") else ""
+        if not name:
+            raise MessageSendError("group folder create requires folder_name")
+        parent_raw = params.get("parent_folder_id")
+        if parent_raw in (None, ""):
+            parent_raw = params.get("folder_id", "/")
+        parent = str(parent_raw).strip() if parent_raw not in (None, "") else "/"
+        if not parent:
+            parent = "/"
+        body = build_group_folder_create_request(
+            group_id, name, parent_folder_id=parent,
+        )
+        response = await oidb.call(
+            client, *GROUP_FOLDER_CREATE_COMMAND, body, reserved=1,
+        )
+        parse_group_folder_create_response(response)
+        return {
+            "group_id": group_id,
+            "folder_name": name,
+        }
+
+    async def _group_folder_delete(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        folder_raw = params.get("folder_id")
+        for key in ("folder", "folder_name", "id"):
+            if folder_raw not in (None, ""):
+                break
+            folder_raw = params.get(key)
+        folder_id = str(folder_raw).strip() if folder_raw not in (None, "") else ""
+        if not folder_id:
+            raise MessageSendError("delete_group_file_folder requires folder_id")
+        body = build_group_folder_delete_request(group_id, folder_id)
+        response = await oidb.call(
+            client, *GROUP_FOLDER_DELETE_COMMAND, body, reserved=1,
+        )
+        parse_group_folder_delete_response(response)
+        return {"group_id": group_id, "folder_id": folder_id}
+
+    async def _group_folder_rename(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        folder_raw = params.get("folder_id")
+        if folder_raw in (None, ""):
+            folder_raw = params.get("folder")
+        if folder_raw in (None, ""):
+            folder_raw = params.get("id")
+        folder_id = str(folder_raw).strip() if folder_raw not in (None, "") else ""
+        if not folder_id:
+            raise MessageSendError("rename_group_file_folder requires folder_id")
+        raw_name = params.get("new_name")
+        for key in ("new_folder_name", "folder_name", "name"):
+            if raw_name not in (None, ""):
+                break
+            raw_name = params.get(key)
+        name = str(raw_name).strip() if raw_name not in (None, "") else ""
+        if not name:
+            raise MessageSendError("rename_group_file_folder requires new_name")
+        body = build_group_folder_rename_request(group_id, folder_id, name)
+        response = await oidb.call(
+            client, *GROUP_FOLDER_RENAME_COMMAND, body, reserved=1,
+        )
+        parse_group_folder_rename_response(response)
+        return {
+            "group_id": group_id,
+            "folder_id": folder_id,
+            "folder_name": name,
+        }
+
+    async def _group_file_system_info(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        count_response = await oidb.call(
+            client,
+            *GROUP_FILE_COUNT_COMMAND,
+            build_group_file_count_request(group_id),
+            reserved=0,
+        )
+        counts = parse_group_file_count_response(count_response)
+        space_response = await oidb.call(
+            client,
+            *GROUP_FILE_SPACE_COMMAND,
+            build_group_file_space_request(group_id),
+            reserved=0,
+        )
+        spaces = parse_group_file_space_response(space_response)
+        return {
+            "group_id": group_id,
+            "file_count": counts["file_count"],
+            "limit_count": counts["limit_count"],
+            "used_space": spaces["used_space"],
+            "total_space": spaces["total_space"],
+        }
+
+    async def _group_file_trans(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        file_id = str(params.get("file_id") or "").strip()
+        if not file_id:
+            raise MessageSendError("trans_group_file requires file_id")
+        response = await oidb.call(
+            client,
+            *GROUP_FILE_TRANS_COMMAND,
+            build_group_file_trans_request(group_id, file_id),
+            reserved=0,
+        )
+        result = parse_group_file_trans_response(response)
+        return {
+            "group_id": group_id,
+            "file_id": file_id,
+            "ok": True,
+            "save_bus_id": result["save_bus_id"],
+            "save_file_path": result["save_file_path"],
+        }
+
+    @staticmethod
+    def _group_file_bus_id(params: Mapping[str, Any]) -> int:
+        raw = params.get("bus_id")
+        if raw in (None, ""):
+            raw = params.get("busid")
+        if raw in (None, ""):
+            raw = DEFAULT_GROUP_FILE_BUS_ID
+        try:
+            value = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("bus_id must be an integer") from exc
+        if value <= 0:
+            raise MessageSendError("bus_id must be positive")
+        return value
+
+    async def _group_file_delete(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        file_id = str(params.get("file_id") or "").strip()
+        if not file_id:
+            raise MessageSendError("delete_group_file requires file_id")
+        parent_raw = params.get("parent_folder_id")
+        if parent_raw in (None, ""):
+            parent_raw = params.get("folder_id")
+        if parent_raw in (None, ""):
+            parent_raw = params.get("current_parent_directory")
+        parent = str(parent_raw).strip() if parent_raw not in (None, "") else ""
+        body = build_group_file_delete_request(
+            group_id,
+            file_id,
+            bus_id=self._group_file_bus_id(params),
+            parent_folder_id=parent,
+        )
+        response = await oidb.call(
+            client, *GROUP_FILE_DELETE_COMMAND, body, reserved=1,
+        )
+        parse_group_file_delete_response(response)
+        return {
+            "group_id": group_id,
+            "file_id": file_id,
+            "ok": True,
+            "via": "oidb",
+        }
+
+    async def _group_file_rename(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        file_id = str(params.get("file_id") or "").strip()
+        if not file_id:
+            raise MessageSendError("rename_group_file requires file_id")
+        raw_name = params.get("file_name")
+        for key in ("new_name", "name", "new_file_name"):
+            if raw_name not in (None, ""):
+                break
+            raw_name = params.get(key)
+        name = str(raw_name).strip() if raw_name not in (None, "") else ""
+        if not name:
+            raise MessageSendError("rename_group_file requires file_name")
+        parent_raw = params.get("parent_folder_id")
+        for key in ("folder_id", "current_parent_directory", "parent_directory", "folder"):
+            if parent_raw not in (None, ""):
+                break
+            parent_raw = params.get(key)
+        parent = str(parent_raw).strip() if parent_raw not in (None, "") else "/"
+        if not parent:
+            parent = "/"
+        body = build_group_file_rename_request(
+            group_id,
+            file_id,
+            name,
+            parent_folder_id=parent,
+            bus_id=self._group_file_bus_id(params),
+        )
+        response = await oidb.call(
+            client, *GROUP_FILE_RENAME_COMMAND, body, reserved=1,
+        )
+        parse_group_file_rename_response(response)
+        return {
+            "group_id": group_id,
+            "file_id": file_id,
+            "file_name": name,
+            "ok": True,
+            "via": "oidb",
+        }
+
+    async def _group_file_move(
+        self,
+        client: Any,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        group_id = _int_param(params, "group_id")
+        file_id = str(params.get("file_id") or "").strip()
+        if not file_id:
+            raise MessageSendError("move_group_file requires file_id")
+        source_raw = params.get("folder_id")
+        for key in (
+            "current_parent_directory",
+            "parent_directory",
+            "from_folder",
+            "parent_folder_id",
+        ):
+            if source_raw not in (None, ""):
+                break
+            source_raw = params.get(key)
+        target_raw = params.get("target_folder_id")
+        for key in (
+            "target_parent_directory",
+            "target_directory",
+            "to_folder",
+        ):
+            if target_raw not in (None, ""):
+                break
+            target_raw = params.get(key)
+        source = str(source_raw).strip() if source_raw not in (None, "") else "/"
+        target = str(target_raw).strip() if target_raw not in (None, "") else "/"
+        source = source or "/"
+        target = target or "/"
+        body = build_group_file_move_request(
+            group_id,
+            file_id,
+            parent_folder_id=source,
+            target_folder_id=target,
+            bus_id=self._group_file_bus_id(params),
+        )
+        response = await oidb.call(
+            client, *GROUP_FILE_MOVE_COMMAND, body, reserved=1,
+        )
+        parse_group_file_move_response(response)
+        return {
+            "group_id": group_id,
+            "file_id": file_id,
+            "from_folder": source,
+            "to_folder": target,
+            "ok": True,
+            "via": "oidb",
+        }
 
     async def _group_file_download_url(
         self, client: Any, params: Mapping[str, Any],
@@ -2180,6 +3715,63 @@ class Directory:
             "count": len(files),
         }
 
+    @staticmethod
+    def _flash_fileset_id(params: Mapping[str, Any], op: str) -> str:
+        fileset_id = str(
+            params.get("fileset_id")
+            or params.get("file_set_id")
+            or params.get("id")
+            or ""
+        ).strip()
+        if not fileset_id:
+            raise MessageSendError(f"{op} requires fileset_id")
+        return fileset_id
+
+    async def _flash_delete(
+        self, client: Any, params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        fileset_id = self._flash_fileset_id(params, "flash.delete")
+        body = (
+            pb_string(1, fileset_id)
+            + pb_string(2, "")
+            + pb_varint(3, 7)
+        )
+        await oidb.call(
+            client,
+            *FLASH_FILE_DELETE_COMMAND,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        return {}
+
+    async def _flash_rename(
+        self, client: Any, params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        fileset_id = self._flash_fileset_id(params, "flash.rename")
+        name = params.get("new_name")
+        if name is None:
+            name = params.get("name")
+        if name is None or str(name) == "":
+            raise MessageSendError("flash.rename requires new_name")
+        name = str(name)
+        body = (
+            pb_string(1, fileset_id)
+            + pb_message(
+                2,
+                pb_string(1, name) + pb_string(2, name),
+            )
+            + pb_message(3, pb_varint(1, 0))
+        )
+        await oidb.call(
+            client,
+            *FLASH_FILE_RENAME_COMMAND,
+            body,
+            reserved=1,
+            sign=self._auto_signature_policy(client, "all"),
+        )
+        return {}
+
     async def _flash_file_url(
         self, client: Any, params: Mapping[str, Any],
     ) -> dict[str, Any]:
@@ -2325,6 +3917,100 @@ class Directory:
                 groups.append(group_id)
         return {"friends": friends, "groups": groups}
 
+    async def _set_peer_pin(
+        self, client: Any, params: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        if not isinstance(params, Mapping):
+            raise MessageSendError("peer.pin parameters must be an object")
+        scene = str(
+            params.get("message_scene", params.get("scene")) or ""
+        ).strip().lower()
+        if not scene:
+            has_user = params.get("user_id") not in (None, "")
+            has_group = params.get("group_id") not in (None, "")
+            if has_user and not has_group:
+                scene = "friend"
+            elif has_group and not has_user:
+                scene = "group"
+        if scene not in ("friend", "group"):
+            raise MessageSendError(
+                "peer.pin message_scene must be friend or group"
+            )
+        raw_peer = params.get("peer_id")
+        if raw_peer in (None, ""):
+            raw_peer = (
+                params.get("user_id")
+                if scene == "friend"
+                else params.get("group_id")
+            )
+        try:
+            peer_id = int(raw_peer or 0)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError("peer.pin peer_id must be an integer") from exc
+        if peer_id <= 0:
+            raise MessageSendError("peer.pin peer_id must be positive")
+        raw_timestamp = params.get("timestamp")
+        if raw_timestamp in (None, ""):
+            timestamp = int(time.time())
+        else:
+            try:
+                timestamp = int(raw_timestamp)
+            except (TypeError, ValueError) as exc:
+                raise MessageSendError(
+                    "peer.pin timestamp must be an integer"
+                ) from exc
+            if timestamp < 0 or timestamp > 0xFFFFFFFF:
+                raise MessageSendError(
+                    "peer.pin timestamp must be an unsigned 32-bit integer"
+                )
+        if "is_pinned" in params:
+            pinned = _bool_param(params, "is_pinned", True)
+        else:
+            pinned = _bool_param(params, "pinned", True)
+
+        item = pb_varint(
+            1,
+            PEER_PIN_GROUP_TYPE if scene == "group" else PEER_PIN_FRIEND_TYPE,
+        )
+        if pinned:
+            item += pb_bytes(2, int(timestamp).to_bytes(4, "big"))
+        else:
+            # Acidify's reference sends an explicit empty bytes value when
+            # clearing a pin.
+            item += pb_bytes(2, b"")
+        if scene == "friend":
+            uid = await self.resolve_uid(client, peer_id)
+            if not uid:
+                raise MessageSendError(
+                    f"peer.pin has no UID mapping for friend {peer_id}"
+                )
+            target = pb_string(1, uid) + pb_message(400, item)
+            service = PEER_PIN_FRIEND_SERVICE
+            domain = 1
+        else:
+            target = pb_varint(2, peer_id) + pb_message(400, item)
+            service = PEER_PIN_GROUP_SERVICE
+            domain = 11
+        body = (
+            pb_varint(1, 0)
+            + pb_message(2, target)
+            + pb_varint(3, domain)
+        )
+        await oidb.call(
+            client,
+            PEER_PIN_COMMAND,
+            service,
+            body,
+            reserved=0,
+            sign=self._auto_signature_policy(client, "none"),
+        )
+        return {
+            "message_scene": scene,
+            "peer_id": peer_id,
+            "is_pinned": pinned,
+            "ok": True,
+        }
+
 
 def _bool_param(
     params: Mapping[str, Any], name: str, default: bool = False
@@ -2343,6 +4029,62 @@ def _int_param(params: Mapping[str, Any], name: str) -> int:
     if value <= 0:
         raise MessageSendError(f"{name} must be positive")
     return value
+
+
+def _optional_uint32_param(
+    params: Mapping[str, Any], name: str
+) -> int | None:
+    raw = params.get(name)
+    if raw in (None, ""):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise MessageSendError(f"{name} must be an integer") from exc
+    if value < 0 or value > 0xFFFFFFFF:
+        raise MessageSendError(f"{name} must be an unsigned 32-bit integer")
+    return value
+
+
+def _group_member_invite_policy(privilege_flag: int) -> str:
+    bits = privilege_flag & GROUP_MEMBER_INVITE_MASK
+    if bits & 0x04000000:
+        return "disabled"
+    if bits & 0x02000000:
+        return "no_approval_under_100"
+    if bits & 0x00100000:
+        return "no_approval"
+    return "require_approval"
+
+
+def _group_history_visibility(group_flag_ext4: int) -> bool:
+    return (
+        group_flag_ext4 == 1
+        or (group_flag_ext4 & GROUP_HISTORY_VISIBILITY_MASK) != 0
+    )
+
+
+def _group_invite_policy_value(raw: Any) -> str:
+    if isinstance(raw, Mapping):
+        for key in ("policy", "mode", "type", "value"):
+            if key in raw:
+                raw = raw[key]
+                break
+        else:
+            raise MessageSendError(
+                "set_group_member_invite_policy requires a valid policy"
+            )
+    if raw is None:
+        raise MessageSendError(
+            "set_group_member_invite_policy requires policy"
+        )
+    policy = str(raw).strip().lower()
+    if policy not in GROUP_MEMBER_INVITE_BITS:
+        raise MessageSendError(
+            "set_group_member_invite_policy policy must be one of "
+            "disabled, require_approval, no_approval, no_approval_under_100"
+        )
+    return policy
 
 
 __all__ = ["Directory"]

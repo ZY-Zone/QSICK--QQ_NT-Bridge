@@ -2,24 +2,28 @@
 
 The QQ protocol stores the forward nodes with ``SsoSendLongMsg`` and then
 posts a normal chat message carrying a serviceID-35 preview card that points
-at the returned ``resId``.  The node body layout mirrors WeQ/SnowLuma and
-Lagrange's ``PbMultiMsgTransmit`` structure; the two requests are signed by
-the normal SSO path.
+at the returned ``resId``.  The node body uses the QQNT multi-message transmit
+structure; the two requests are signed by the normal SSO path.
 """
 
 from __future__ import annotations
 
+import copy
 import gzip
+import json
 import secrets
 import time
+import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .errors import MessageSendError
+from .forward import MessageForwarder
 from .messaging import (
     MessageLayer,
     build_card_elem,
+    build_forward_card_xml,
     build_market_face_elem,
 )
 from .proto import pb_bytes, pb_message, pb_string, pb_varint
@@ -29,10 +33,10 @@ FORWARD_SEND_COMMAND = (
     "trpc.group.long_msg_interface.MsgService.SsoSendLongMsg"
 )
 MAX_FORWARD_NODES = 200
+MAX_FORWARD_DEPTH = 3
 
-# LongMsgAttr: SubCmd, ClientType, Platform, ProxyType.  WeQ and SnowLuma use
-# the macOS-compatible tuple {4, 1, 7, 0}; Lagrange's service passes the same
-# values on the NTPC path.
+# LongMsgAttr: SubCmd, ClientType, Platform, ProxyType.  The
+# macOS-compatible tuple {4, 1, 7, 0} is used for the NTPC path.
 _FORWARD_ATTR = (4, 1, 7, 0)
 _FORWARD_SEND_OPS = frozenset(
     {
@@ -43,7 +47,10 @@ _FORWARD_SEND_OPS = frozenset(
     }
 )
 _FORWARD_UPLOAD_OPS = frozenset({"forward.upload", "upload_forward_msg"})
-FORWARD_OPS = _FORWARD_SEND_OPS | _FORWARD_UPLOAD_OPS
+_FORWARD_COPY_OPS = frozenset(
+    {"forward_group_single_msg", "forward_friend_single_msg"}
+)
+FORWARD_OPS = _FORWARD_SEND_OPS | _FORWARD_UPLOAD_OPS | _FORWARD_COPY_OPS
 _NODE_ELEMENT_TYPES = frozenset(
     {
         "text",
@@ -70,6 +77,20 @@ class ForwardNode:
     nt_sequence: int
     elements: list[dict[str, Any]]
     preview: str
+    inner_forward: list["ForwardNode"] | None = None
+    source: str = ""
+    summary: str = ""
+    prompt: str = ""
+    news: list[dict[str, str]] | None = None
+
+
+@dataclass(slots=True)
+class ForwardUploadResult:
+    res_id: str
+    uuid: str
+    bodies: list[bytes]
+    actions: list[tuple[str, list[bytes]]]
+    nodes: list[ForwardNode]
 
 
 @dataclass(slots=True)
@@ -101,6 +122,30 @@ def _uint32(value: Any) -> int:
     return number if 0 < number <= 0xFFFFFFFF else 0
 
 
+def _is_nested_node_array(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(
+            isinstance(item, Mapping)
+            and str(item.get("type") or "") == "node"
+            for item in value
+        )
+    )
+
+
+def _forward_element_res_id(element: Mapping[str, Any]) -> str:
+    data = element.get("data")
+    data = data if isinstance(data, Mapping) else {}
+    return str(
+        data.get("res_id")
+        or data.get("id")
+        or element.get("res_id")
+        or element.get("resId")
+        or ""
+    ).strip()
+
+
 def _preview_for(elements: list[dict[str, Any]]) -> str:
     parts: list[str] = []
     for element in elements:
@@ -125,6 +170,8 @@ def _preview_for(elements: list[dict[str, Any]]) -> str:
             parts.append("[视频]")
         elif etype in ("json", "xml"):
             parts.append("[卡片]")
+        elif etype == "forward":
+            parts.append("[聊天记录]")
         elif etype == "reply":
             parts.append("")
     text = " ".join(part for part in parts if part).strip()
@@ -193,10 +240,12 @@ def _normalize_node_elements(content: Any) -> list[dict[str, Any]]:
         elif etype in ("json", "xml"):
             normalized.append({"type": etype, "data": dict(data)})
         elif etype == "forward":
-            raise MessageSendError(
-                "nested forward nodes are not supported by the signature "
-                "transport yet"
-            )
+            res_id = _forward_element_res_id(segment)
+            if not res_id:
+                raise MessageSendError("forward element requires res_id")
+            payload = dict(data)
+            payload["res_id"] = res_id
+            normalized.append({"type": "forward", "data": payload})
         else:
             raise MessageSendError(
                 f"forward node element type {etype!r} is not supported"
@@ -353,10 +402,212 @@ class ForwardSender:
         )
         return target.target_uid
 
+    async def _reupload_source_forwards(
+        self,
+        client: QqSsoClient,
+        elements: list[dict[str, Any]],
+        *,
+        target: ForwardTarget,
+        target_uid: str,
+        source_is_group: bool,
+    ) -> list[dict[str, Any]]:
+        """Re-scope forward cards inside a copied message for the target.
+
+        A LongMsg resId is bound to the chat where it was uploaded.  Reusing
+        a source card in another chat yields a bubble the client cannot open,
+        so fetch its nodes and upload them again for the target.  Nested cards
+        are expanded recursively: a node whose only content is a forward card
+        becomes an innerForward chain, while mixed content keeps the other
+        elements and embeds a freshly uploaded preview.
+        """
+
+        out: list[dict[str, Any]] = []
+        for element in elements:
+            if not isinstance(element, Mapping) or element.get("type") != "forward":
+                out.append(element)
+                continue
+            res_id = _forward_element_res_id(element)
+            if not res_id:
+                raise MessageSendError("forward element requires res_id")
+            raw_nodes = await self._fetch_forward_nodes(
+                client, res_id, source_is_group=source_is_group
+            )
+            expanded = await self._expand_forward_nodes(
+                client,
+                raw_nodes,
+                source_is_group=source_is_group,
+                target=target,
+                target_uid=target_uid,
+                depth=0,
+            )
+            nodes = self._parse_nodes({"messages": expanded})
+            new_res_id = await self._upload(
+                client,
+                nodes=nodes,
+                is_group=target.is_group,
+                chat_id=target.chat_id,
+                target_uid=target_uid if not target.is_group else "",
+            )
+            out.append(
+                self._forward_preview_element(new_res_id, nodes, target)
+            )
+        return out
+
+    async def _fetch_forward_nodes(
+        self,
+        client: QqSsoClient,
+        res_id: str,
+        *,
+        source_is_group: bool,
+    ) -> list[dict[str, Any]]:
+        fetched = await MessageForwarder(self._messages).send(
+            client,
+            "forward.get.by_resid",
+            {"res_id": res_id, "is_group": source_is_group},
+        )
+        raw_nodes = fetched.get("message") if isinstance(fetched, Mapping) else None
+        if not isinstance(raw_nodes, list) or not raw_nodes:
+            raise MessageSendError("forward content is empty")
+        return raw_nodes
+
+    def _forward_preview_element(
+        self,
+        res_id: str,
+        nodes: list[ForwardNode],
+        target: ForwardTarget,
+    ) -> dict[str, Any]:
+        return {
+            "type": "forward",
+            "data": {
+                "res_id": res_id,
+                "source": self._inner_source_title(
+                    nodes, is_group=target.is_group
+                ),
+                "summary": f"查看{len(nodes)}条转发消息",
+                "prompt": "[聊天记录]",
+                "count": len(nodes),
+                "news": self._inner_news(nodes),
+            },
+        }
+
+    async def _expand_forward_nodes(
+        self,
+        client: QqSsoClient,
+        raw_nodes: list[Mapping[str, Any]],
+        *,
+        source_is_group: bool,
+        target: ForwardTarget,
+        target_uid: str,
+        depth: int,
+    ) -> list[dict[str, Any]]:
+        if depth >= MAX_FORWARD_DEPTH:
+            raise MessageSendError(
+                f"forward nesting depth exceeds {MAX_FORWARD_DEPTH}"
+            )
+        expanded: list[dict[str, Any]] = []
+        for raw in raw_nodes:
+            if not isinstance(raw, Mapping):
+                expanded.append(raw)
+                continue
+            wrapper = str(raw.get("type") or "")
+            node_data = raw.get("data") if wrapper == "node" else raw
+            if not isinstance(node_data, Mapping):
+                expanded.append(raw)
+                continue
+            content = (
+                node_data.get("content")
+                if node_data.get("content") is not None
+                else node_data.get("message")
+            )
+            if not isinstance(content, list) or not content:
+                expanded.append(raw)
+                continue
+            if not any(
+                isinstance(item, Mapping)
+                and str(item.get("type") or "") == "forward"
+                for item in content
+            ):
+                expanded.append(raw)
+                continue
+            new_node_data = copy.deepcopy(dict(node_data))
+            if len(content) == 1:
+                res_id = _forward_element_res_id(content[0])
+                if not res_id:
+                    raise MessageSendError("nested forward id is missing")
+                if depth + 1 >= MAX_FORWARD_DEPTH:
+                    raise MessageSendError(
+                        f"forward nesting depth exceeds {MAX_FORWARD_DEPTH}"
+                    )
+                inner_raw = await self._fetch_forward_nodes(
+                    client, res_id, source_is_group=source_is_group
+                )
+                new_node_data["content"] = await self._expand_forward_nodes(
+                    client,
+                    inner_raw,
+                    source_is_group=source_is_group,
+                    target=target,
+                    target_uid=target_uid,
+                    depth=depth + 1,
+                )
+            else:
+                new_elements: list[Any] = []
+                for element in content:
+                    if not (
+                        isinstance(element, Mapping)
+                        and str(element.get("type") or "") == "forward"
+                    ):
+                        new_elements.append(element)
+                        continue
+                    res_id = _forward_element_res_id(element)
+                    if not res_id:
+                        raise MessageSendError("nested forward id is missing")
+                    if depth + 1 >= MAX_FORWARD_DEPTH:
+                        raise MessageSendError(
+                            f"forward nesting depth exceeds {MAX_FORWARD_DEPTH}"
+                        )
+                    inner_raw = await self._fetch_forward_nodes(
+                        client, res_id, source_is_group=source_is_group
+                    )
+                    expanded_inner = await self._expand_forward_nodes(
+                        client,
+                        inner_raw,
+                        source_is_group=source_is_group,
+                        target=target,
+                        target_uid=target_uid,
+                        depth=depth + 1,
+                    )
+                    inner_nodes = self._parse_nodes(
+                        {"messages": expanded_inner}
+                    )
+                    new_res_id = await self._upload(
+                        client,
+                        nodes=inner_nodes,
+                        is_group=target.is_group,
+                        chat_id=target.chat_id,
+                        target_uid=(
+                            target_uid if not target.is_group else ""
+                        ),
+                    )
+                    new_elements.append(
+                        self._forward_preview_element(
+                            new_res_id, inner_nodes, target
+                        )
+                    )
+                new_node_data["content"] = new_elements
+            if wrapper == "node":
+                expanded.append({"type": "node", "data": new_node_data})
+            else:
+                expanded.append(new_node_data)
+        return expanded
+
     # --------------------------------------------------------------- nodes
     def _parse_nodes(
-        self, params: Mapping[str, Any]
+        self, params: Mapping[str, Any], *, depth: int = 0
     ) -> list[ForwardNode]:
+        if depth >= MAX_FORWARD_DEPTH:
+            raise MessageSendError(
+                f"forward nesting depth exceeds {MAX_FORWARD_DEPTH}"
+            )
         raw_messages = (
             params.get("messages")
             if params.get("messages") is not None
@@ -403,10 +654,11 @@ class ForwardSender:
                 else node_data.get("message_id")
             )
             record = None
-            content_missing = content is None or (
+            nested_content = _is_nested_node_array(content)
+            content_missing = not nested_content and (content is None or (
                 isinstance(content, (list, str, tuple))
                 and len(content) == 0
-            )
+            ))
             if content_missing and explicit_id not in (None, ""):
                 try:
                     record = self._messages.get(int(explicit_id))
@@ -425,7 +677,15 @@ class ForwardSender:
                     "a forward node needs content or a cached message id"
                 )
 
-            elements = _normalize_node_elements(content)
+            nested_content = _is_nested_node_array(content)
+            inner_forward = None
+            if nested_content:
+                inner_forward = self._parse_nodes(
+                    {"messages": content}, depth=depth + 1
+                )
+                elements: list[dict[str, Any]] = []
+            else:
+                elements = _normalize_node_elements(content)
             sender_raw = node_data.get("user_id")
             if sender_raw is None:
                 sender_raw = node_data.get("uin")
@@ -493,6 +753,24 @@ class ForwardSender:
                 else node_data.get("clientSeq")
             )
             sequence = client_sequence or nt_sequence
+            source = str(node_data.get("source") or "").strip()
+            summary = str(node_data.get("summary") or "").strip()
+            prompt = str(node_data.get("prompt") or "").strip()
+            raw_news = node_data.get("news")
+            news: list[dict[str, str]] | None = None
+            if isinstance(raw_news, list):
+                parsed_news: list[dict[str, str]] = []
+                for item in raw_news:
+                    if isinstance(item, Mapping):
+                        text = str(item.get("text") or "").strip()
+                    elif isinstance(item, str):
+                        text = item.strip()
+                    else:
+                        text = ""
+                    if text:
+                        parsed_news.append({"text": text})
+                if parsed_news:
+                    news = parsed_news
             nodes.append(
                 ForwardNode(
                     sender_uin=sender_uin,
@@ -502,7 +780,12 @@ class ForwardSender:
                     sequence=sequence,
                     nt_sequence=nt_sequence,
                     elements=elements,
-                    preview=_preview_for(elements),
+                    preview=_preview_for(elements) if elements else "[聊天记录]",
+                    inner_forward=inner_forward,
+                    source=source,
+                    summary=summary,
+                    prompt=prompt,
+                    news=news,
                 )
             )
         return nodes
@@ -643,6 +926,32 @@ class ForwardSender:
                     data, "group" if is_group else "private"
                 )
                 built.extend(reply_elems)
+            elif etype == "forward":
+                res_id = _forward_element_res_id(element)
+                if not res_id:
+                    raise MessageSendError("forward element requires res_id")
+                count_value = data.get("count") or data.get("tsum") or 0
+                xml_text = build_forward_card_xml(
+                    res_id=res_id,
+                    summary=str(data.get("summary") or ""),
+                    source=str(data.get("source") or ""),
+                    prompt=str(data.get("prompt") or ""),
+                    count=count_value,
+                    news=(
+                        list(data.get("news") or [])
+                        if isinstance(data.get("news"), (list, tuple))
+                        else []
+                    ),
+                    file_name=str(
+                        data.get("file_name")
+                        or data.get("uniseq")
+                        or ""
+                    ),
+                )
+                card, _ = build_card_elem(
+                    "xml", {"data": xml_text, "service_id": 35}
+                )
+                built.append(card)
             elif etype in ("json", "xml"):
                 card, _ = build_card_elem(etype, data)
                 built.append(card)
@@ -666,7 +975,6 @@ class ForwardSender:
         if is_group:
             group = (
                 pb_varint(1, chat_id)
-                + pb_string(2, node.sender_name)
                 + pb_string(4, node.sender_name)
                 + pb_varint(5, 2)
             )
@@ -683,6 +991,9 @@ class ForwardSender:
                 + pb_string(6, self_uid)
             )
         content_head = bytearray()
+        # Private LongMsg nodes use type=9/subType=4
+        # (ForwardFakePrivateMessage); keep the QQNT shape unless a native
+        # capture proves otherwise.
         content_head += pb_varint(1, 82 if is_group else 9)
         if not is_group:
             content_head += pb_varint(2, 4)
@@ -708,19 +1019,105 @@ class ForwardSender:
             + pb_message(3, body)
         )
 
-    def _build_long_msg_result(self, node_bodies: list[bytes]) -> bytes:
+    @staticmethod
+    def _build_long_msg_action(
+        command: str, node_bodies: list[bytes]
+    ) -> bytes:
         action_data = b"".join(
             pb_message(1, body) for body in node_bodies
         )
-        action = pb_string(1, "MultiMsg") + pb_message(2, action_data)
+        action = pb_string(1, command) + pb_message(2, action_data)
         return pb_message(2, action)
+
+    def _build_long_msg_result(
+        self,
+        node_bodies: list[bytes],
+        actions: list[tuple[str, list[bytes]]] | None = None,
+    ) -> bytes:
+        parts = [self._build_long_msg_action("MultiMsg", node_bodies)]
+        for command, bodies in actions or []:
+            parts.append(self._build_long_msg_action(command, bodies))
+        return b"".join(parts)
+
+    def _inner_source_title(
+        self, nodes: list[ForwardNode], *, is_group: bool
+    ) -> str:
+        if not nodes:
+            return "聊天记录"
+        if is_group:
+            return "群聊的聊天记录"
+        seen: set[str] = set()
+        names: list[str] = []
+        for node in nodes:
+            name = str(node.sender_name or node.sender_uin).strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            names.append(name)
+            if len(names) >= 4:
+                break
+        return f"{'和'.join(names)}的聊天记录" if names else "聊天记录"
+
+    @staticmethod
+    def _inner_news(nodes: list[ForwardNode]) -> list[dict[str, str]]:
+        return [
+            {
+                "text": (
+                    f"{node.sender_name or node.sender_uin}: {node.preview}"
+                )
+            }
+            for node in nodes[:4]
+        ]
+
+    def _nested_forward_preview(
+        self,
+        node: ForwardNode,
+        inner: ForwardUploadResult,
+        *,
+        is_group: bool,
+    ) -> dict[str, Any]:
+        source = node.source or self._inner_source_title(
+            inner.nodes, is_group=is_group
+        )
+        summary = node.summary or f"查看{len(inner.nodes)}条转发消息"
+        prompt = node.prompt or "[聊天记录]"
+        news = node.news or self._inner_news(inner.nodes)
+        light_app = {
+            "app": "com.tencent.multimsg",
+            "config": {
+                "autosize": 1,
+                "forward": 1,
+                "round": 1,
+                "type": "normal",
+                "width": 300,
+            },
+            "desc": prompt,
+            "extra": json.dumps(
+                {"filename": inner.uuid, "tsum": len(inner.nodes)},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            "meta": {
+                "detail": {
+                    "news": news,
+                    "resid": inner.res_id,
+                    "source": source,
+                    "summary": summary,
+                    "uniseq": inner.uuid,
+                }
+            },
+            "prompt": prompt,
+            "ver": "0.0.0.5",
+            "view": "contact",
+        }
+        return {"type": "json", "data": {"data": light_app}}
 
     def _build_send_long_msg_request(
         self,
         *,
         is_group: bool,
         chat_id: int,
-        self_uid: str,
+        target_uid: str,
         payload: bytes,
     ) -> bytes:
         if is_group:
@@ -731,14 +1128,14 @@ class ForwardSender:
                 + pb_bytes(4, payload)
             )
         else:
-            if not self_uid:
+            if not target_uid:
                 raise MessageSendError(
-                    "signature account UID is not available for a private "
+                    "target friend UID is not available for a private "
                     "forward upload"
                 )
             info = (
                 pb_varint(1, 1)
-                + pb_message(2, pb_string(2, self_uid))
+                + pb_message(2, pb_string(2, target_uid))
                 + pb_bytes(4, payload)
             )
         attr = (
@@ -758,9 +1155,53 @@ class ForwardSender:
         chat_id: int,
         target_uid: str,
     ) -> str:
+        result = await self._upload_level(
+            client,
+            nodes=nodes,
+            is_group=is_group,
+            chat_id=chat_id,
+            target_uid=target_uid,
+        )
+        return result.res_id
+
+    async def _upload_level(
+        self,
+        client: QqSsoClient,
+        *,
+        nodes: list[ForwardNode],
+        is_group: bool,
+        chat_id: int,
+        target_uid: str,
+    ) -> ForwardUploadResult:
         self_uid = str(self._messages.self_uid or "")
-        node_bodies: list[bytes] = []
+        rendered: list[ForwardNode] = []
+        actions: list[tuple[str, list[bytes]]] = []
         for node in nodes:
+            if node.inner_forward:
+                inner = await self._upload_level(
+                    client,
+                    nodes=node.inner_forward,
+                    is_group=is_group,
+                    chat_id=chat_id,
+                    target_uid=target_uid,
+                )
+                actions.append((inner.uuid, inner.bodies))
+                actions.extend(inner.actions)
+                preview = self._nested_forward_preview(
+                    node, inner, is_group=is_group
+                )
+                rendered.append(
+                    replace(
+                        node,
+                        elements=[preview],
+                        preview="[聊天记录]",
+                        inner_forward=None,
+                    )
+                )
+            else:
+                rendered.append(node)
+        node_bodies: list[bytes] = []
+        for node in rendered:
             built = await self._build_node_elements(
                 client,
                 node,
@@ -777,11 +1218,13 @@ class ForwardSender:
                     self_uid=self_uid,
                 )
             )
-        payload = gzip.compress(self._build_long_msg_result(node_bodies))
+        payload = gzip.compress(
+            self._build_long_msg_result(node_bodies, actions)
+        )
         request = self._build_send_long_msg_request(
             is_group=is_group,
             chat_id=chat_id,
-            self_uid=self_uid,
+            target_uid=target_uid,
             payload=payload,
         )
         response = await client.call(
@@ -809,18 +1252,26 @@ class ForwardSender:
             raise MessageSendError(
                 "SsoSendLongMsg returned an empty forward resId"
             )
-        return res_id
+        return ForwardUploadResult(
+            res_id=res_id,
+            uuid=str(uuid.uuid4()),
+            bodies=node_bodies,
+            actions=actions,
+            nodes=nodes,
+        )
 
     # -------------------------------------------------------------- public
     async def send(
         self, client: QqSsoClient, op: str, params: Mapping[str, Any]
     ) -> dict[str, Any]:
-        if op not in _FORWARD_SEND_OPS and op not in _FORWARD_UPLOAD_OPS:
+        if op not in FORWARD_OPS:
             raise MessageSendError(f"unsupported forward operation {op!r}")
         if not isinstance(params, Mapping):
             raise MessageSendError("forward parameters must be an object")
         if self._messages.self_uin <= 0:
             raise MessageSendError("signature account identity is not available")
+        if op in _FORWARD_COPY_OPS:
+            return await self._copy_single(client, params)
 
         target = self._resolve_target(op, params)
         upload_only = op in _FORWARD_UPLOAD_OPS
@@ -906,6 +1357,77 @@ class ForwardSender:
         result["res_id"] = res_id
         result["forward_id"] = res_id
         return result
+
+    async def _copy_single(
+        self, client: QqSsoClient, params: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Copy one cached message's content to the target chat.
+
+        ``forward_group_single_msg`` is not a merged-forward card:
+        it parses the source message and sends its content to the destination
+        as a normal message.  The signature transport prefers its message cache
+        and can also use the action-layer fallback from the host message store
+        when that bounded cache no longer holds the source.
+        """
+
+        raw_id = params.get("message_id", params.get("id"))
+        try:
+            message_id = int(raw_id)
+        except (TypeError, ValueError) as exc:
+            raise MessageSendError(
+                "forward_group_single_msg requires a numeric message_id"
+            ) from exc
+        if message_id <= 0:
+            raise MessageSendError(
+                "forward_group_single_msg requires a positive message_id"
+            )
+        record = self._messages.get(message_id)
+        source_elements = params.get("_source_elements")
+        if record is None:
+            if not isinstance(source_elements, list) or not source_elements:
+                raise MessageSendError(
+                    f"forward source message {message_id} is not in the "
+                    "signature message cache"
+                )
+            elements = copy.deepcopy(source_elements)
+            source_chat_type = str(params.get("_source_chat_type") or "")
+        else:
+            elements = copy.deepcopy(record.elements)
+            source_chat_type = str(getattr(record, "chat_type", "") or "")
+        target = self._resolve_target("forward.send", params)
+        if target is None:
+            raise MessageSendError(
+                "forward_group_single_msg requires group_id or user_id"
+            )
+        if any(
+            isinstance(element, Mapping) and element.get("type") == "forward"
+            for element in elements
+        ):
+            target_uid = (
+                await self._resolve_target_uid(client, target)
+                if not target.is_group
+                else ""
+            )
+            elements = await self._reupload_source_forwards(
+                client,
+                elements,
+                target=target,
+                target_uid=target_uid,
+                source_is_group=(
+                    source_chat_type.lower() != "private"
+                ),
+            )
+        result = await self._messages.send(
+            client,
+            {
+                "chat": {"type": target.chat_type, "id": target.chat_id},
+                # Keep the cached source untouched for later recall/reply/
+                # conversion operations while MessageLayer builds the wire
+                # elements for the new message.
+                "elements": elements,
+            },
+        )
+        return {"message_id": int(result.get("message_id") or 0)}
 
 
 __all__ = [

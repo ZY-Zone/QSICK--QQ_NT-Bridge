@@ -24,6 +24,9 @@ class SetPeerPinAction(Action):
             scene, peer_id = "group", group_id
         else:
             scene = str(message_scene or "").strip().lower()
+        # `pinned` is an alias, but the registry passes every declared default.
+        # Its schema default is null so an omitted alias cannot overwrite an
+        # explicit is_pinned=false.
         if pinned is not None:
             is_pinned = pinned
         if scene not in ("friend", "group"):

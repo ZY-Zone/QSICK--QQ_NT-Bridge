@@ -6,8 +6,16 @@ Payload side: implement the `forward_friend_single_msg` op (see docs/payload-ops
 
 from __future__ import annotations
 
-from qsick.onebot.actions.base import PayloadAction
+from typing import Any
+
+from qsick.onebot.actions.base import PayloadAction, call
+from qsick.onebot.actions.forward_source import signature_source_params
 
 
 class ForwardFriendSingleMsgAction(PayloadAction):
     op = "forward_friend_single_msg"
+
+    async def run(self, ctx: Any, **params: Any) -> Any:
+        return await call(
+            ctx, self.op, signature_source_params(ctx, params), self.name
+        )

@@ -8,8 +8,7 @@ the legacy image element; the returned MsgInfo is the modern
 ``commonElem(serviceType=48)`` payload.
 
 Images, voice and their shared NTV2 wire helpers are covered here.  The wire
-helpers are deliberately small and mirror the shapes used by Lagrange.Core /
-SnowLuma / WeQ.
+helpers are deliberately small and mirror the shapes used by the QQNT client.
 
 Voice messages reuse the same NTV2 pipeline with OIDB ``0x126D_100`` /
 ``0x126E_100`` and Highway command ids 1007/1008.  Audio sources are decoded
@@ -27,7 +26,7 @@ import logging
 import re
 import secrets
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -74,6 +73,13 @@ MAX_VIDEO_BYTES = 1024 * 1024 * 1024
 MAX_VIDEO_THUMB_BYTES = 1024 * 1024
 HIGHWAY_URL_PATH = "/cgi-bin/httpconn?htcmd=0x6FF0087&uin={uin}"
 HIGHWAY_USER_AGENT = "Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2)"
+HIGHWAY_QUERY_COMMAND = "PicUp.QueryOffset"
+HIGHWAY_OVER_WINDOW_CODES = frozenset({102902, 302902})
+HIGHWAY_MAX_SLICE_RETRIES = 3
+HIGHWAY_MAX_RESETS = 5
+HIGHWAY_MAX_HOLE_QUERIES = 3
+HIGHWAY_BACKOFF_BASE_SECONDS = 0.5
+HIGHWAY_BACKOFF_MAX_SECONDS = 10.0
 DOWNLOAD_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -87,7 +93,10 @@ _FORMAT_EXT = {
     2000: "gif",
 }
 _PTT_RESERVE_LEGACY = b"\x08\x00\x38\x00"
-_PTT_GENERAL_FLAGS = bytes.fromhex("9a0107aa030408081200")
+_PTT_GENERAL_FLAGS_PRIVATE = bytes.fromhex(
+    "9a010baa03040808120400000000"
+)
+_PTT_GENERAL_FLAGS_GROUP = bytes.fromhex("9a0107aa030408081200")
 
 
 @dataclasses.dataclass(slots=True)
@@ -115,6 +124,21 @@ class HighwaySession:
     sig_session: bytes
     session_key: bytes
     servers: list[tuple[str, int]]
+
+
+@dataclasses.dataclass(slots=True)
+class HighwayAck:
+    base_seq: int = 0
+    error_code: int = 0
+    allow_retry: int = 0
+    delay_time: int = 0
+    is_reset: int = 0
+    range: int = 0
+    seg_flag: int = 0
+    seg_ret_code: int = 0
+    cache_addr: int = 0
+    cache_port: int = 0
+    update_cache_ip: int = 0
 
 
 @dataclasses.dataclass(slots=True)
@@ -922,9 +946,9 @@ async def load_video(
 
 def _pic_reserve(sub_type: int, summary: str, *, is_group: bool) -> bytes:
     if is_group:
-        # Field 12 is the group reserve / PicExtData shape.  Both the
-        # Lagrange/WeQ and SnowLuma layouts carry the subtype here, and a
-        # missing subtype is the known "image expired" trap.
+        # Field 12 is the group reserve / PicExtData shape.  The subtype is
+        # carried here, and a missing subtype is the known "image expired"
+        # trap.
         return pb_varint(1, sub_type) + pb_string(9, summary)
     # Field 11 is the C2C reserve (NotOnlineImagePbReserve).
     return pb_varint(1, sub_type) + pb_string(8, summary)
@@ -1030,11 +1054,18 @@ def build_record_upload_request(
 
     pic = pb_string(2, "Nya~")
     video = pb_bytes(3, b"")
-    ptt = (
-        pb_bytes(11, _PTT_RESERVE_LEGACY)
-        + pb_bytes(12, b"")
-        + (pb_bytes(13, _PTT_GENERAL_FLAGS) if is_group else b"")
-    )
+    if is_group:
+        ptt = (
+            pb_bytes(11, b"")
+            + pb_bytes(12, _PTT_RESERVE_LEGACY)
+            + pb_bytes(13, _PTT_GENERAL_FLAGS_GROUP)
+        )
+    else:
+        ptt = (
+            pb_bytes(11, _PTT_RESERVE_LEGACY)
+            + pb_bytes(12, b"")
+            + pb_bytes(13, _PTT_GENERAL_FLAGS_PRIVATE)
+        )
     ext_biz = (
         pb_message(1, pic)
         + pb_message(2, video)
@@ -1145,23 +1176,24 @@ def build_video_upload_request(
     return pb_message(1, req_head) + pb_message(2, upload)
 
 
-def build_http_conn_request() -> bytes:
+def build_http_conn_request(*, uin: int, a2: bytes) -> bytes:
     """Build the ``HttpConn.0x6ff_501`` session request.
 
-    Field numbers follow the captured NapCat/WeQ/SnowLuma shape: the body is
-    nested under tag ``0x501`` and version ``"1.0.1"`` is field 15.
+    Field numbers follow the current FetchHighwayInfo shape: the body is
+    nested under tag ``0x501`` with uin=f1, A2=f5, bid=f8, f9=9/f10=8 and
+    version ``"1.0.1"`` in f15.  f2 and f11 are defaults and omitted.
     """
 
     body = (
-        pb_varint(1, 0)
-        + pb_varint(2, 0)
+        pb_varint(1, int(uin))
         + pb_varint(3, 16)
         + pb_varint(4, 1)
+        + pb_bytes(5, bytes(a2 or b""))
         + pb_varint(6, 3)
         + pb_bytes(7, _packed_varints((1, 5, 10, 21)))
-        + pb_varint(9, 2)
-        + pb_varint(10, 9)
-        + pb_varint(11, 8)
+        + pb_varint(8, 2)
+        + pb_varint(9, 9)
+        + pb_varint(10, 8)
         + pb_string(15, "1.0.1")
     )
     return pb_bytes(HTTP_CONN_TAG, body)
@@ -1178,7 +1210,10 @@ def _parse_upload_ipv4(entry: bytes) -> tuple[str, int]:
 
 
 async def fetch_highway_session(client: Any, *, sign: bool) -> HighwaySession:
-    request = build_http_conn_request()
+    request = build_http_conn_request(
+        uin=int(getattr(client, "uin", 0) or 0),
+        a2=bytes(getattr(client, "a2", b"") or b""),
+    )
     response = await client.call(
         HTTP_CONN_COMMAND, request, encrypt_type="d2", sign=sign
     )
@@ -1207,9 +1242,9 @@ async def fetch_highway_session(client: Any, *, sign: bool) -> HighwaySession:
             if ip and port:
                 servers.append((ip, port))
     if not servers:
-        # QQ's documented fallback endpoint.  The session itself still must
-        # have been issued by the server above.
-        servers = [("htdata3.qq.com", 80)]
+        raise MessageSendError(
+            "HttpConn.0x6ff_501 returned no highway server list"
+        )
     return HighwaySession(
         sig_session=sig_session,
         session_key=session_key,
@@ -1525,6 +1560,15 @@ def _build_highway_extend(
     return bytes(out)
 
 
+def _highway_app_id(client: Any) -> int:
+    profile = getattr(client, "profile", None)
+    try:
+        app_id = int(getattr(profile, "app_id", 0) or 0)
+    except (TypeError, ValueError):
+        app_id = 0
+    return app_id or HIGHWAY_APP_ID
+
+
 def _build_highway_head(
     *,
     uin: int,
@@ -1535,17 +1579,25 @@ def _build_highway_head(
     file_md5: bytes,
     sig_session: bytes,
     extend: bytes,
+    app_id: int = HIGHWAY_APP_ID,
+    seq: int = 0,
+    retry_times: int = 0,
+    command: str = HIGHWAY_COMMAND,
+    body_md5: bytes | None = None,
+    cache_addr: int = 0,
+    cache_port: int = 0,
 ) -> bytes:
     base = (
         pb_varint(1, 1)
         + pb_string(2, str(uin))
-        + pb_string(3, HIGHWAY_COMMAND)
-        + pb_varint(4, 0)
-        + pb_varint(5, 0)
-        + pb_varint(6, HIGHWAY_APP_ID)
+        + pb_string(3, command)
+        + pb_varint(4, int(seq))
+        + pb_varint(5, int(retry_times))
+        + pb_varint(6, int(app_id))
         + pb_varint(7, 16)
         + pb_varint(8, command_id)
     )
+    segment_md5 = hashlib.md5(chunk).digest() if body_md5 is None else body_md5
     seg = (
         pb_varint(1, 0)
         + pb_varint(2, file_size)
@@ -1554,17 +1606,17 @@ def _build_highway_head(
         + pb_varint(5, 0)
         + pb_bytes(6, sig_session)
         + pb_varint(7, 0)
-        + pb_bytes(8, hashlib.md5(chunk).digest())
+        + pb_bytes(8, segment_md5)
         + pb_bytes(9, file_md5)
-        + pb_varint(10, 0)
-        + pb_varint(13, 0)
+        + pb_varint(10, int(cache_addr))
+        + pb_varint(13, int(cache_port))
     )
     return (
         pb_message(1, base)
         + pb_message(2, seg)
         + pb_bytes(3, extend)
         + pb_varint(4, 0)
-        + pb_message(5, pb_varint(1, 8) + pb_varint(3, HIGHWAY_APP_ID))
+        + pb_message(5, pb_varint(1, 8) + pb_varint(3, int(app_id)))
     )
 
 
@@ -1591,20 +1643,292 @@ def _unpack_highway_frame(frame: bytes) -> tuple[bytes, bytes]:
     return head, body
 
 
+def _parse_highway_frame(
+    frame: bytes, *, label: str = "image"
+) -> tuple[HighwayAck, bytes]:
+    head, body = _unpack_highway_frame(frame)
+    fields = pb_fields(head)
+    base = pb_fields(_first_bytes(fields, 1))
+    seg = pb_fields(_first_bytes(fields, 2))
+    ack = HighwayAck(
+        base_seq=_first_int(base, 4),
+        error_code=_first_int(fields, 3),
+        allow_retry=_first_int(fields, 4),
+        delay_time=_first_int(fields, 11),
+        is_reset=_first_int(fields, 10),
+        range=_first_int(fields, 9),
+        seg_flag=_first_int(seg, 7),
+        seg_ret_code=_first_int(seg, 5),
+        cache_addr=_first_int(seg, 10),
+        cache_port=_first_int(seg, 13),
+        update_cache_ip=_first_int(seg, 12),
+    )
+    return ack, body
+
+
 def _parse_highway_response(
     frame: bytes, *, label: str = "image"
+) -> HighwayAck:
+    ack, _body = _parse_highway_frame(frame, label=label)
+    return ack
+
+
+def _parse_highway_query_holes(
+    body: bytes,
+) -> tuple[int, bool, list[tuple[int, int]]]:
+    root = pb_fields(body)
+    response = pb_fields(_first_bytes(root, 1))
+    holes: list[tuple[int, int]] = []
+    for raw_hole in _all_bytes(response, 2):
+        hole = pb_fields(raw_hole)
+        holes.append((_first_int(hole, 1), _first_int(hole, 2)))
+    return _first_int(response, 1), bool(_first_int(response, 3)), holes
+
+
+def _highway_retry_delay(attempt: int, server_delay_ms: int = 0) -> float:
+    exponential = HIGHWAY_BACKOFF_BASE_SECONDS * (2 ** min(attempt, 4))
+    server_delay = max(0, int(server_delay_ms or 0)) / 1000.0
+    return min(
+        HIGHWAY_BACKOFF_MAX_SECONDS,
+        max(exponential, server_delay),
+    )
+
+
+async def _upload_highway_blocks(
+    http: httpx.AsyncClient,
+    *,
+    session: HighwaySession,
+    uin: int,
+    command_id: int,
+    file_size: int,
+    file_md5: bytes,
+    extend: bytes,
+    app_id: int,
+    label: str,
+    read: Callable[[int, int], Awaitable[bytes]],
 ) -> None:
-    head, _ = _unpack_highway_frame(frame)
-    fields = pb_fields(head)
-    error_code = _first_int(fields, 3)
-    seg = pb_fields(_first_bytes(fields, 2))
-    seg_result = _first_int(seg, 5)
-    if error_code or seg_result:
+    """Upload one file over Highway with sequence/ack/retry/hole recovery."""
+
+    if file_size <= 0:
+        return
+    servers = list(session.servers)
+    if not servers:
+        raise MessageSendError(f"highway {label} upload has no server")
+    path = HIGHWAY_URL_PATH.format(uin=uin)
+    block_size = HIGHWAY_BLOCK_SIZE
+    seq = 1
+    resets = 0
+    cache_addr = 0
+    cache_port = 0
+    preferred_host: tuple[str, int] | None = None
+
+    def take_reset() -> None:
+        nonlocal resets
+        resets += 1
+        if resets > HIGHWAY_MAX_RESETS:
+            raise MessageSendError(
+                f"highway {label} server requested reset too many times "
+                f"({resets}/{HIGHWAY_MAX_RESETS})"
+            )
+
+    async def send_piece(piece_offset: int) -> tuple[str, int]:
+        nonlocal seq, cache_addr, cache_port, preferred_host
+        wanted = min(block_size, file_size - piece_offset)
+        chunk = await read(piece_offset, wanted)
+        if len(chunk) != wanted:
+            raise MessageSendError(
+                f"highway {label} source returned {len(chunk)} of {wanted} bytes "
+                f"at offset {piece_offset}"
+            )
+        last_error = ""
+        for attempt in range(HIGHWAY_MAX_SLICE_RETRIES + 1):
+            req_seq = seq
+            seq += 1
+            head = _build_highway_head(
+                uin=uin,
+                command_id=command_id,
+                file_size=file_size,
+                offset=piece_offset,
+                chunk=chunk,
+                file_md5=file_md5,
+                sig_session=session.sig_session,
+                extend=extend,
+                app_id=app_id,
+                seq=req_seq,
+                retry_times=attempt,
+                cache_addr=cache_addr,
+                cache_port=cache_port,
+            )
+            frame = _pack_highway_frame(head, chunk)
+            host, port = servers[attempt % len(servers)]
+            url = f"http://{host}:{port}{path}"
+            try:
+                response = await http.post(
+                    url,
+                    content=frame,
+                    headers={
+                        "Connection": "keep-alive",
+                        "Accept-Encoding": "identity",
+                        "User-Agent": HIGHWAY_USER_AGENT,
+                    },
+                )
+                response.raise_for_status()
+                ack = _parse_highway_response(response.content, label=label)
+            except (httpx.HTTPError, OSError, MessageSendError) as exc:
+                last_error = f"transport/ack: {exc}"
+                if attempt >= HIGHWAY_MAX_SLICE_RETRIES:
+                    raise MessageSendError(
+                        f"highway {label} upload failed after "
+                        f"{attempt + 1} attempts: {last_error}"
+                    ) from exc
+                await asyncio.sleep(_highway_retry_delay(attempt))
+                continue
+            if ack.base_seq not in (0, req_seq):
+                last_error = (
+                    f"response seq mismatch: request={req_seq} "
+                    f"response={ack.base_seq}"
+                )
+                if attempt >= HIGHWAY_MAX_SLICE_RETRIES:
+                    raise MessageSendError(
+                        f"highway {label} upload failed: {last_error}"
+                    )
+                await asyncio.sleep(_highway_retry_delay(attempt))
+                continue
+            if ack.is_reset:
+                return "reset", 0
+            error_code = ack.error_code or ack.seg_ret_code
+            if error_code:
+                retryable = bool(ack.allow_retry) or (
+                    error_code in HIGHWAY_OVER_WINDOW_CODES
+                )
+                message = (
+                    f"highway {label} upload rejected: "
+                    f"error_code={ack.error_code}, segment={ack.seg_ret_code}"
+                )
+                if not retryable or attempt >= HIGHWAY_MAX_SLICE_RETRIES:
+                    raise MessageSendError(message, code=error_code)
+                last_error = message
+                await asyncio.sleep(
+                    _highway_retry_delay(attempt, ack.delay_time)
+                )
+                continue
+            if ack.update_cache_ip == 1 or (
+                ack.cache_addr and not cache_addr
+            ):
+                cache_addr = ack.cache_addr
+                cache_port = ack.cache_port
+            preferred_host = (host, port)
+            if ack.seg_flag == 1:
+                return "finished", piece_offset
+            next_offset = piece_offset + len(chunk)
+            if ack.range > next_offset:
+                next_offset = min(file_size, int(ack.range))
+            return "ok", next_offset
         raise MessageSendError(
-            f"highway {label} upload rejected: "
-            f"error_code={error_code}, segment={seg_result}",
-            code=error_code or seg_result,
+            f"highway {label} upload failed: {last_error or 'no response'}"
         )
+
+    offset = 0
+    while True:
+        reset_pass = False
+        while offset < file_size:
+            outcome, next_offset = await send_piece(offset)
+            if outcome == "finished":
+                return
+            if outcome == "reset":
+                take_reset()
+                cache_addr = 0
+                cache_port = 0
+                offset = 0
+                reset_pass = True
+                break
+            offset = next_offset
+        if reset_pass:
+            continue
+        if file_size <= block_size:
+            return
+
+        hole_queries = 0
+        restart_data = False
+        while hole_queries < HIGHWAY_MAX_HOLE_QUERIES:
+            hole_queries += 1
+            req_seq = seq
+            seq += 1
+            host, port = preferred_host or servers[0]
+            head = _build_highway_head(
+                uin=uin,
+                command_id=command_id,
+                file_size=file_size,
+                offset=0,
+                chunk=b"",
+                file_md5=file_md5,
+                sig_session=session.sig_session,
+                extend=extend,
+                app_id=app_id,
+                seq=req_seq,
+                retry_times=0,
+                command=HIGHWAY_QUERY_COMMAND,
+                body_md5=b"",
+                cache_addr=cache_addr,
+                cache_port=cache_port,
+            )
+            frame = _pack_highway_frame(head, b"")
+            url = f"http://{host}:{port}{path}"
+            try:
+                response = await http.post(
+                    url,
+                    content=frame,
+                    headers={
+                        "Connection": "keep-alive",
+                        "Accept-Encoding": "identity",
+                        "User-Agent": HIGHWAY_USER_AGENT,
+                    },
+                )
+                response.raise_for_status()
+                ack, body = _parse_highway_frame(
+                    response.content, label=label
+                )
+            except (httpx.HTTPError, OSError, MessageSendError):
+                return
+            if ack.is_reset:
+                take_reset()
+                cache_addr = 0
+                cache_port = 0
+                offset = 0
+                restart_data = True
+                break
+            if ack.error_code or ack.seg_flag == 1 or not body:
+                return
+            inner_result, comp_flag, holes = _parse_highway_query_holes(body)
+            if inner_result or comp_flag or not holes:
+                return
+            piece_indexes: set[int] = set()
+            for begin, end in holes:
+                start = max(0, min(int(begin), file_size))
+                finish = max(start, min(int(end), file_size))
+                if finish <= start:
+                    continue
+                first = start // block_size
+                last = (finish - 1) // block_size
+                piece_indexes.update(range(first, last + 1))
+            if not piece_indexes:
+                return
+            for piece_index in sorted(piece_indexes):
+                outcome, _next_offset = await send_piece(piece_index * block_size)
+                if outcome == "finished":
+                    return
+                if outcome == "reset":
+                    take_reset()
+                    cache_addr = 0
+                    cache_port = 0
+                    offset = 0
+                    restart_data = True
+                    break
+            if restart_data:
+                break
+        if restart_data:
+            continue
+        return
 
 
 class RichMediaUploader:
@@ -1635,51 +1959,25 @@ class RichMediaUploader:
         content: bytes,
         file_md5: bytes,
         extend: bytes,
+        app_id: int,
         label: str = "image",
     ) -> None:
-        path = HIGHWAY_URL_PATH.format(uin=uin)
-        offset = 0
         async with self._http_client() as client:
-            while offset < len(content):
-                chunk = content[offset : offset + HIGHWAY_BLOCK_SIZE]
-                head = _build_highway_head(
-                    uin=uin,
-                    command_id=command_id,
-                    file_size=len(content),
-                    offset=offset,
-                    chunk=chunk,
-                    file_md5=file_md5,
-                    sig_session=session.sig_session,
-                    extend=extend,
-                )
-                frame = _pack_highway_frame(head, chunk)
-                last_error: Exception | None = None
-                response_frame: bytes | None = None
-                for _ in range(3):
-                    host, port = session.servers[0]
-                    url = f"http://{host}:{port}{path}"
-                    try:
-                        response = await client.post(
-                            url,
-                            content=frame,
-                            headers={
-                                "Connection": "keep-alive",
-                                "Accept-Encoding": "identity",
-                                "User-Agent": HIGHWAY_USER_AGENT,
-                            },
-                        )
-                        response.raise_for_status()
-                        response_frame = response.content
-                        break
-                    except (httpx.HTTPError, OSError) as exc:
-                        last_error = exc
-                        await asyncio.sleep(0.3)
-                if response_frame is None:
-                    raise MessageSendError(
-                        f"highway {label} upload transport failed: {last_error}"
-                    )
-                _parse_highway_response(response_frame, label=label)
-                offset += len(chunk)
+            async def read(offset: int, size: int) -> bytes:
+                return content[offset : offset + size]
+
+            await _upload_highway_blocks(
+                client,
+                session=session,
+                uin=uin,
+                command_id=command_id,
+                file_size=len(content),
+                file_md5=file_md5,
+                extend=extend,
+                app_id=app_id,
+                label=label,
+                read=read,
+            )
 
     async def _put_highway_file(
         self,
@@ -1691,61 +1989,30 @@ class RichMediaUploader:
         file_size: int,
         file_md5: bytes,
         extend: bytes,
+        app_id: int,
         label: str = "video",
     ) -> None:
-        path_text = HIGHWAY_URL_PATH.format(uin=uin)
-        offset = 0
         async with self._http_client() as client:
             with path.open("rb") as handle:
-                while offset < file_size:
-                    chunk = await asyncio.to_thread(
-                        handle.read, HIGHWAY_BLOCK_SIZE
-                    )
-                    if not chunk:
-                        break
-                    head = _build_highway_head(
-                        uin=uin,
-                        command_id=command_id,
-                        file_size=file_size,
-                        offset=offset,
-                        chunk=chunk,
-                        file_md5=file_md5,
-                        sig_session=session.sig_session,
-                        extend=extend,
-                    )
-                    frame = _pack_highway_frame(head, chunk)
-                    last_error: Exception | None = None
-                    response_frame: bytes | None = None
-                    for _ in range(3):
-                        host, port = session.servers[0]
-                        url = f"http://{host}:{port}{path_text}"
-                        try:
-                            response = await client.post(
-                                url,
-                                content=frame,
-                                headers={
-                                    "Connection": "keep-alive",
-                                    "Accept-Encoding": "identity",
-                                    "User-Agent": HIGHWAY_USER_AGENT,
-                                },
-                            )
-                            response.raise_for_status()
-                            response_frame = response.content
-                            break
-                        except (httpx.HTTPError, OSError) as exc:
-                            last_error = exc
-                            await asyncio.sleep(0.3)
-                    if response_frame is None:
-                        raise MessageSendError(
-                            f"highway {label} upload transport failed: "
-                            f"{last_error}"
-                        )
-                    _parse_highway_response(response_frame, label=label)
-                    offset += len(chunk)
-        if offset != file_size:
-            raise MessageSendError(
-                f"video source length changed during {label} upload"
-            )
+                async def read(offset: int, size: int) -> bytes:
+                    def _read() -> bytes:
+                        handle.seek(offset)
+                        return handle.read(size)
+
+                    return await asyncio.to_thread(_read)
+
+                await _upload_highway_blocks(
+                    client,
+                    session=session,
+                    uin=uin,
+                    command_id=command_id,
+                    file_size=file_size,
+                    file_md5=file_md5,
+                    extend=extend,
+                    app_id=app_id,
+                    label=label,
+                    read=read,
+                )
 
     async def upload_video(
         self,
@@ -1760,6 +2027,7 @@ class RichMediaUploader:
         http_sign: bool | None = None,
     ) -> UploadedVideo:
         video = await load_video(data)
+        app_id = _highway_app_id(client)
         try:
             if not is_group and not target_uid:
                 raise MessageSendError(
@@ -1839,6 +2107,7 @@ class RichMediaUploader:
                         file_size=video.file_size,
                         file_md5=video.md5,
                         extend=extend,
+                        app_id=app_id,
                         label="video",
                     )
                 if thumb_u_key:
@@ -1865,6 +2134,7 @@ class RichMediaUploader:
                         content=video.thumbnail.content,
                         file_md5=video.thumbnail.md5,
                         extend=extend,
+                        app_id=app_id,
                         label="video thumbnail",
                     )
 
@@ -1896,6 +2166,7 @@ class RichMediaUploader:
         sign: bool,
     ) -> UploadedImage:
         image = await load_image(data)
+        app_id = _highway_app_id(client)
         if not is_group and not target_uid:
             raise MessageSendError("private image upload requires the target UID")
 
@@ -1927,6 +2198,7 @@ class RichMediaUploader:
                 content=image.content,
                 file_md5=image.md5,
                 extend=extend,
+                app_id=app_id,
             )
 
         (
@@ -1971,6 +2243,7 @@ class RichMediaUploader:
         http_sign: bool | None = None,
     ) -> UploadedRecord:
         record = await load_record(data)
+        app_id = _highway_app_id(client)
         if not is_group and not target_uid:
             raise MessageSendError("private record upload requires the target UID")
 
@@ -2006,6 +2279,7 @@ class RichMediaUploader:
                 content=record.content,
                 file_md5=record.md5,
                 extend=extend,
+                app_id=app_id,
                 label="record",
             )
 

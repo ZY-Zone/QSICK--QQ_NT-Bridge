@@ -2659,7 +2659,8 @@ const stageText = {
   confirmed: "已确认，正在登录…", online: "已登录：", ready: "已登录：",
   stopped: "签名实例未启动", offline: "签名实例已离线", reconnecting: "连接已断开，正在自动重连…",
   error: "登录失败",
-  expired: "二维码已过期，请重新启动签名实例", cancelled: "扫码已取消",
+  qr_expired: "二维码已过期，请点击窗口上方的刷新按钮",
+  expired: "二维码已过期，请点击窗口上方的刷新按钮", cancelled: "扫码已取消",
   idle: "签名实例未启动"
 };
 async function tick() {
@@ -2667,9 +2668,24 @@ async function tick() {
     const r = await fetch("/api/signature-instance/qrcode", {cache:"no-store"});
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
-    if (d.qr && d.qr !== last) { last = d.qr; document.getElementById("qr").src = d.qr; }
+    const qr = d.qr || "";
+    const image = document.getElementById("qr");
+    if (qr !== last) {
+      last = qr;
+      if (qr) image.src = qr;
+      else image.removeAttribute("src");
+    }
+    image.hidden = !qr;
     const link = document.getElementById("qrurl");
-    if (d.qr_url) { link.href = d.qr_url; link.textContent = d.qr_url; }
+    if (d.qr_url) {
+      link.href = d.qr_url;
+      link.textContent = d.qr_url;
+      link.hidden = false;
+    } else {
+      link.removeAttribute("href");
+      link.textContent = "";
+      link.hidden = true;
+    }
     var loginText = d.logged_in
       ? (d.online ? "已登录：" + d.uin
         : ("已登录·离线" + (d.uin ? "：" + d.uin : "")))

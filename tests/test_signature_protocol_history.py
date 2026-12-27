@@ -51,7 +51,7 @@ def _common_message(
             + pb_message(
                 8,
                 pb_varint(1, chat_id)
-                + pb_string(2, "MemberName")
+                + pb_varint(2, 2)
                 + pb_string(7, "Group"),
             )
         )
@@ -72,7 +72,8 @@ def _common_message(
     )
     body = pb_message(
         1,
-        b"".join(pb_message(2, _elem_text(text)) for _ in range(1)),
+        pb_message(2, _elem_text(text))
+        + pb_message(2, pb_message(16, pb_string(1, "MemberName"))),
     )
     return pb_message(1, routing) + pb_message(2, content) + pb_message(3, body)
 
@@ -164,6 +165,31 @@ async def test_group_history_latest_uses_group_sequence() -> None:
     req = pb_fields(oidb.field_bytes(pb_fields(client.calls[1][1]), 1))
     assert oidb.field_int(req, 2) == 171
     assert oidb.field_int(req, 3) == 200
+
+
+async def test_group_history_latest_prefers_local_newer_sequence_over_cached_info() -> None:
+    latest = _common_message(
+        group=True, from_uin=PEER_UIN, from_uid="u_peer", msg_uid=122,
+        seq=205, nt_seq=0, text="local-latest", chat_id=GROUP_ID,
+    )
+    layer = _layer()
+    parsed = layer.parse_common_message(latest)
+    assert parsed is not None
+    layer.remember_history([parsed])
+    directory = Directory(AppProfile.for_platform("linux"))
+    await directory.send(FakeClient(_group_list_reply(100)), "group.list", {})
+    # Both the cached and the fresh group listing still report 100.
+    client = FakeClient(
+        _group_list_reply(100),
+        _group_reply(latest),
+    )
+    history = MessageHistory(layer, directory)
+    result = await history.send(client, "history.group", {"group_id": GROUP_ID, "count": 1})
+    assert [item["seq"] for item in result["messages"]] == [205]
+    assert client.calls[0][0] == "OidbSvcTrpcTcp.0xfe5_2"
+    request = pb_fields(oidb.field_bytes(pb_fields(client.calls[1][1]), 1))
+    assert oidb.field_int(request, 2) == 176
+    assert oidb.field_int(request, 3) == 205
 
 
 async def test_private_history_latest_uses_roam() -> None:
