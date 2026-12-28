@@ -270,6 +270,10 @@ tests/testaccount.json
 /tests/test_gotmsginfo_plugin.py
 /plugins/gotmsginfo.zip
 
+# Locally developed #sign number-signing plugin and its test; not part of the published tree.
+/plugins/sign_number/
+/tests/test_sign_number_plugin.py
+
 # Local native rkey trace and probe scratch files.
 /native/inithook/inithook-rkey-trace
 /probes/

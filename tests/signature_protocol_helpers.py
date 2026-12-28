@@ -29,6 +29,7 @@ from qsick.signature.protocol.crypto import (
     tea_encrypt,
 )
 from qsick.signature.protocol.proto import (
+    ByteReader,
     ByteWriter,
     pb_bytes,
     pb_fields,
@@ -218,11 +219,21 @@ class FakeQqServer:
         self.send_sequence = 4242
         self.forward_res_id = forward_res_id
         self.a1_refresh_error = 0
+        self.a1_unusual_device = False
+        self.a1_unusual_sig = b"synthetic-unusual-device-sig"
+        self.a1_unusual_qr_sig = "synthetic-unusual-device-qr"
+        self.a1_unusual_cookie = "synthetic-ntlogin-cookie"
         self.a1_refresh_title = "A1 refresh refused"
         self.a1_refresh_content = "fake easy-login failure"
         self.a1_refreshed = False
         self.heartbeat_rejections = 0
         self.a1_requests: list[dict[str, Any]] = []
+        self.qr_fetch_unusual_sigs: list[bytes] = []
+        self._a1_unusual_pending = False
+        # Raw response payload for the SsoEstablishShareKey token-broker command.
+        # The default empty payload is enough for tests that do not exercise the
+        # O3 exchange; token tests install a synthetic response here.
+        self.sec_token_response = b""
         self._a1_session_key = b""
         self._a1_session_ticket = b""
         self._writer: asyncio.StreamWriter | None = None
@@ -237,15 +248,24 @@ class FakeQqServer:
         return self
 
     async def stop(self) -> None:
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
-            self._server = None
+        # Cancel and close active connections before waiting for the listening
+        # socket.  Python 3.13's Server.wait_closed() waits for active client
+        # handlers, so the old ordering deadlocks whenever a test stops the
+        # fake server while the engine still holds its TCP connection.
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
+        if self._writer is not None and not self._writer.is_closing():
+            self._writer.close()
+            with contextlib.suppress(Exception):
+                await self._writer.wait_closed()
+            self._writer = None
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
 
     async def __aenter__(self) -> "FakeQqServer":
         return await self.start()
@@ -299,6 +319,7 @@ class FakeQqServer:
                         request.payload, shared_key
                     )
                     if sub_command == 0x31:
+                        self._record_qr_fetch_unusual_sig(body)
                         response_payload = self._qr_fetch_response(shared_key)
                     elif sub_command == 0x12:
                         response_payload, ret_code, extra = self._qr_query_response(
@@ -317,6 +338,12 @@ class FakeQqServer:
                 elif command == ntlogin.EASY_LOGIN_COMMAND:
                     response_payload, ret_code, extra = self._easy_login_response(
                         request.payload
+                    )
+                elif command == ntlogin.EASY_LOGIN_UNUSUAL_COMMAND:
+                    response_payload, ret_code, extra = self._easy_login_response(
+                        request.payload,
+                        kind="unusual_easy_login",
+                        require_unusual_cookie=True,
                     )
                 elif command == "trpc.msg.register_proxy.RegisterProxy.SsoInfoSync":
                     if self._reject_online():
@@ -343,6 +370,11 @@ class FakeQqServer:
                     response_payload = pb_string(2, "unregister success")
                 elif command == "Heartbeat.Alive":
                     response_payload = b""
+                elif (
+                    command
+                    == "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"
+                ):
+                    response_payload = self.sec_token_response
                 elif command == "MessageSvc.PbSendMsg":
                     request_fields = pb_fields(request.payload)
                     client_sequence = 0
@@ -483,7 +515,11 @@ class FakeQqServer:
         )
 
     def _easy_login_response(
-        self, payload: bytes
+        self,
+        payload: bytes,
+        *,
+        kind: str = "easy_login",
+        require_unusual_cookie: bool = False,
     ) -> tuple[bytes, int, str]:
         fields = pb_fields(payload)
         ticket_field = pb_first(fields, 1)
@@ -512,6 +548,13 @@ class FakeQqServer:
         user_field = pb_first(head, 1)
         client_field = pb_first(head, 2)
         app_field = pb_first(head, 3)
+        cookie_field = pb_first(head, 5)
+        cookie = ""
+        if cookie_field is not None:
+            cookie_message = pb_fields(cookie_field.as_bytes())
+            cookie_text = pb_first(cookie_message, 1)
+            if cookie_text is not None:
+                cookie = cookie_text.as_text()
         account = ""
         guid = b""
         device_name = ""
@@ -536,14 +579,21 @@ class FakeQqServer:
         a1_field = pb_first(req_body, 1)
         a1 = a1_field.as_bytes() if a1_field is not None else b""
         self.a1_requests.append({
-            "kind": "easy_login",
+            "kind": kind,
             "account": account,
             "guid": guid,
             "device_name": device_name,
             "app_version": app_version,
             "a1": a1,
+            "cookie": cookie,
         })
 
+        cookie_error = (
+            require_unusual_cookie
+            and bool(self.a1_unusual_cookie)
+            and cookie != self.a1_unusual_cookie
+        )
+        pending_error = require_unusual_cookie and not self._a1_unusual_pending
         if self.a1_refresh_error:
             error_info = (
                 pb_varint(1, int(self.a1_refresh_error))
@@ -552,6 +602,26 @@ class FakeQqServer:
             )
             head_out = pb_message(4, error_info)
             body_out = b""
+        elif cookie_error or pending_error:
+            error_info = pb_varint(1, 140022002) + pb_string(3, "unexpected NTLogin state")
+            head_out = pb_message(4, error_info)
+            body_out = b""
+        elif kind == "easy_login" and self.a1_unusual_device and not self.a1_refreshed:
+            error_info = (
+                pb_varint(1, 140022011)
+                + pb_string(2, "Unusual device")
+                + pb_string(3, "Confirm this login on your phone")
+            )
+            head_out = (
+                pb_message(4, error_info)
+                + pb_message(5, pb_string(1, self.a1_unusual_cookie))
+            )
+            body_out = pb_message(
+                3,
+                pb_bytes(2, self.a1_unusual_sig)
+                + pb_string(3, self.a1_unusual_qr_sig),
+            )
+            self._a1_unusual_pending = True
         else:
             tickets = (
                 pb_bytes(3, self.credentials.a1)
@@ -563,6 +633,7 @@ class FakeQqServer:
             head_out = b""
             body_out = pb_message(1, tickets)
             self.a1_refreshed = True
+            self._a1_unusual_pending = False
             self.d2_key = self.credentials.d2_key
 
         common_out = pb_message(1, head_out) + pb_bytes(2, body_out)
@@ -638,6 +709,21 @@ class FakeQqServer:
             .build()
         )
         return ByteWriter().u8(2).u16(len(body) + 3).raw(body).build()
+
+    def _record_qr_fetch_unusual_sig(self, body: bytes) -> None:
+        reader = ByteReader(body)
+        try:
+            reader.u16()
+            reader.u32()
+            reader.u64()
+            reader.u8()
+            reader.u16()
+            tlvs = tlvcodec.read(reader)
+        except Exception:
+            return
+        unusual_sig = tlvs.get(0x11)
+        if unusual_sig:
+            self.qr_fetch_unusual_sigs.append(unusual_sig)
 
     def _qr_fetch_response(self, shared_key: bytes) -> bytes:
         self.qr_fetches += 1

@@ -31,6 +31,7 @@ from .errors import (
     SignerError,
     SignerUnavailable,
     TransportError,
+    UnusualDeviceRequired,
     WtLoginError,
 )
 from .messaging import (
@@ -51,12 +52,20 @@ from .signer import (
     DEFAULT_SIGN_SERVER,
     SignRequest,
     SignResult,
+    SecTokenChallenge,
     SignerClient,
     normalize_platform,
     normalize_protocol,
 )
 from .sso import AppProfile, SsoRequestInfo, SsoResponse
 from .transport import QqSsoClient, QqTransport, TransportClosed
+from .token import (
+    MAX_SEC_TOKEN_BYTES,
+    SecTokenInfo,
+    parse_sec_token,
+    parse_sec_token_message,
+    parse_sec_token_response,
+)
 from .wtlogin import (
     SERVER_PUBLIC_KEY,
     LoginCredentials,
@@ -78,6 +87,7 @@ __all__ = [
     "MSG_PUSH_COMMAND",
     "MessageLayer",
     "MessageSendError",
+    "MAX_SEC_TOKEN_BYTES",
     "OnlineRejected",
     "ProtocolError",
     "QqSsoClient",
@@ -100,11 +110,17 @@ __all__ = [
     "SignerUnavailable",
     "SsoRequestInfo",
     "SsoResponse",
+    "SecTokenInfo",
+    "SecTokenChallenge",
     "TransportClosed",
     "TransportError",
+    "UnusualDeviceRequired",
     "WtLoginCodec",
     "WtLoginError",
     "CachedMessage",
     "normalize_platform",
     "normalize_protocol",
+    "parse_sec_token",
+    "parse_sec_token_message",
+    "parse_sec_token_response",
 ]

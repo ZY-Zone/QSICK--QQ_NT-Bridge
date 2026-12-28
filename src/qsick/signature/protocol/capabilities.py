@@ -116,6 +116,7 @@ SIGNATURE_METHODS = (
     "rkey",
     "send_like",
     "service.methods",
+    "sign.number",
     "set_essence_msg",
     "set_group_add_option",
     "set_group_member_invite_policy",

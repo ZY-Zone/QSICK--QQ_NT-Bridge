@@ -17,6 +17,16 @@ the SSO-version field in TLV `0x100` is an int32 (a one-byte value made QQ
 reject the login exchange with error `0x9`), and a regression test pins that
 layout.
 - Signer requests for all three flavours are covered by a local fake signer.
+- Signer responses may carry a real `sec_token`.  `QqSsoClient` keeps the
+  latest non-empty token in memory, injects it into `SsoSecureInfo` field 2
+  when a later signer response leaves the token empty, and clears it together
+  with the A2/D2 credentials.  The engine now acquires and refreshes the token
+  automatically from QSICK-sign's wrapper-backed O3 broker: after Linux login,
+  after reconnects/A1 repair, and on a periodic wrapper-cache check.  The O3
+  `SsoEstablishShareKey` request is sent over the existing QQ connection and
+  its raw response is returned to the broker; the resulting 12-byte SecToken is
+  memory-only.  `token.py` remains the decoder for the 20-byte SecToken message
+  and the 120-byte response body.
 - The message layer (MsgPush receive and `MessageSvc.PbSendMsg` send for
   text/@/reply), group/friend directory reads and the generic `oidb.call`
   bridge, plus Qzone/channel web credentials and server-backed group/private
@@ -28,7 +38,8 @@ layout.
 
 | File | Responsibility |
 | --- | --- |
-| `signer.py` | `SignerClient`: Lagrange v1, Lagrange v2 `sec-sign`, OneBot root (v2 preferred, v1 fallback); qskey via Bearer + body; Linux/Windows; optional proxy |
+| `signer.py` | `SignerClient`: Lagrange v1, Lagrange v2 `sec-sign`, OneBot root (v2 preferred, v1 fallback), and the stateful `/sign/sec-token/request|response` broker calls; qskey via Bearer + body; Linux/Windows; optional proxy |
+| `token.py` | decodes the server-issued SecToken message (field 1 token, field 2 timestamp) and the field-4 token of the decrypted `SsoEstablishShareKey` response; never prints the raw token |
 | `crypto.py` | QQ TEA (classic chained 16-round TEA), secp192k1 ECDH and MD5 shared-key derivation |
 | `proto.py` | Big-endian byte reader/writer and a minimal protobuf codec |
 | `oidb.py` | OIDB envelope, command routing styles and protobuf field helpers |
@@ -42,7 +53,7 @@ layout.
 | `wtlogin.py` | WTLogin request/response packets, secp192k1 ECDH head, code2d envelopes, QR TLVs, login TLVs and credential extraction |
 | `transport.py` | Async TCP transport, frame/read loop, sequence matching, push queue, signing/SSO service client |
 | `session.py` | Versioned (v1) JSON session store; atomic replace and `0600` mode on POSIX |
-| `engine.py` | Non-blocking `QrLoginEngine`: QR/auto-login state machine, online keepalive, kick handling, reconnect, callbacks and `snapshot()` |
+| `engine.py` | Non-blocking `QrLoginEngine`: QR/auto-login state machine, online keepalive, kick handling, reconnect, automatic SecToken acquisition/refresh, callbacks and `snapshot()` |
 | `messaging.py` | `MessageLayer`: MsgPush decoding to canonical QSICK message events, `MessageSvc.PbSendMsg` for text/@/reply, message/UIN->UID caches and online-device snapshots |
 
 ## Protocol flow
@@ -76,9 +87,16 @@ layout.
    `trpc.login.ecdh.EcdhService.SsoKeyExchange` (secp256r1 ECDH + AES-256-GCM)
    followed by `SsoNTLoginEasyLogin` carrying an encrypted NTLogin head and the
    A1.  The refreshed A1/A2/D2/D2-key is persisted before registration is
-   retried.  This is attempted before registering an A1-only session, after a
-   ticket-expiry registration rejection, during reconnects, and after a
-   heartbeat rejection.  Signer and transient failures keep the old session.
+   retried.  If EasyLogin returns `140022011` with
+   `secProtect.unusualDeviceCheckSig`, the original A1, KeyExchange session and
+   NTLogin head field-5 cookie are retained; the engine shows a QR code fetched
+   with that signal in **TLV 0x11**, requires the confirmed UIN to match the
+   session being renewed, and then calls
+   `SsoNTLoginEasyLoginUnusualDevice` to obtain the fresh tickets.  The
+   refreshed A1/A2/D2/D2-key is persisted before registration is retried.  This
+   is attempted before registering an A1-only session, after a ticket-expiry
+   registration rejection, during reconnects, and after a heartbeat rejection.
+   Signer and transient failures keep the old session.
 
 ## Engine integration
 
@@ -123,12 +141,66 @@ engine offline with `error_code="stopped"`, and the run-task `finally` closes
 the socket and signing client.  `start()` waits for a previous cancelled run
 before connecting, so start/stop cycles are safe.
 
+### SecToken acquisition and refresh
+
+On Linux, with signing enabled, `QrLoginEngine` asks QSICK-sign for a SecToken
+after auto-login/QR login.  The same path is retried after a reconnect, after
+the A1 heartbeat-repair path, and periodically while online:
+
+1. `SignerClient.start_sec_token()` posts `uin`, `guid`, `qua` and `platform`
+   to `/milky/sign/sec-token/request` (or the `/onebot` / `/api` equivalent)
+   with the normal qskey authentication.
+2. QSICK-sign returns either a `cached=true` token (the wrapper's UIN token
+   cache is still valid) or an exchange challenge with a random id, the
+   `trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey` command and the
+   wrapper-generated request bytes.
+3. For a challenge, the engine sends the command through the existing
+   `QqSsoClient` with D2 request/encrypt framing and signing enabled.  The raw
+   QQ response payload is passed to `/sign/sec-token/response` with the
+   exchange id.  QSICK-sign feeds it to the native wrapper through
+   `0x694ff55(..., 1, 0)`, reads the wrapper's cached SecToken, and returns it.
+4. The engine stores the returned bytes only in the live `QqSsoClient` and
+   injects them into later SSO `SsoSecureInfo` frames.  Normal `/sign/sec-sign`
+   responses carrying a token remain authoritative and are merged the same
+   way.
+
+`enable_sec_token` (default `true`) toggles the feature and
+`sec_token_refresh_interval` (default `300.0` seconds, `0` disables periodic
+checks) controls how often the engine asks the broker again.  A periodic call
+does not force rotation: the wrapper returns its cached token while it is
+valid and emits a new O3 challenge only when it chooses to.  Repeating
+`/request` is therefore idempotent, and a QSICK-sign process restart clears the
+wrapper cache so the next check obtains a fresh token.
+
+The two token endpoints are stateful and are deliberately not retried.  A
+404/405/501 from `/request` means an older or third-party signer does not
+support the broker; the engine skips acquisition quietly and continues with
+ordinary signer tokens.  Other start, QQ-call or finish failures are logged
+and do not fail an otherwise successful login.  The broker allows one pending
+exchange (HTTP 409 on conflict) and is limited to Linux QQ 3.2.36-55723 with a
+wrapper/hybrid QSICK-sign configured for full native session init.
+
+Token bytes are never written to `session.json`, qskey files, logs or status
+snapshots.  They are kept by the wrapper and by the live client only; a signer
+restart loses the server-side cache, and a client reconnect carries the
+in-memory token forward until a refresh replaces it.
+
+Production verification (2026-12-28): after the local QSICK manager was
+restarted with the new code, its signature instance returned to
+`configured/running/logged_in/online=true` with `phase=online`.  The production
+QSICK-sign journal recorded an O3 challenge of 1834 bytes followed by a cached
+12-byte token.  No token bytes were written to the journal, status API or
+session file.  The production QQ process was not restarted.  Staging processes,
+the isolated QQ profile, root-only session/token captures and temporary local
+raw files were removed after validation.
+
 ### Configuration
 
 `EngineConfig` accepts QSICK's `SignatureConfig` (duck typed), a mapping, or
 itself.  Important fields: `platform` (`linux`/`windows`), `protocol`
 (`lagrange_v1`/`lagrange_v2`/`onebot`), `qskey`, `server_url`, `auto_login`,
-`qq_version`, `qua`, `proxy`, and login timing/override fields used by tests
+`qq_version`, `qua`, `proxy`, `sign_mode`, `enable_signer`, `enable_sec_token`,
+`sec_token_refresh_interval`, and login timing/override fields used by tests
 (`host`, `port`, `qr_poll_interval`, `qr_timeout`, `qr_ttl`, `alive_interval`,
 `heartbeat_interval`, `reconnect_attempts`, `reconnect_delay`,
 `offline_retry_interval`,
@@ -138,9 +210,11 @@ itself.  Important fields: `platform` (`linux`/`windows`), `protocol`
 
 `{ "version": 1, "platform", "qq_version", "qua", "uin", "uid", "nickname",
 "guid", "device_name", "credentials": {a2,d2,d2_key,a1,tgtgt_key,no_pic_sig} }`.
-Values are hex.  The qskey, signer responses and any password are never
-persisted.  Files are written to a temp file, fsynced, chmod 0600 and replaced
-atomically (POSIX mode; Windows has no POSIX mode bits).  A platform mismatch,
+Values are hex.  The qskey, signer responses (including `sec_token`) and any
+password are never persisted.  The token cache is memory-only and is carried
+across a network reconnect of the same login.  Files are written to a temp
+file, fsynced, chmod 0600 and replaced atomically (POSIX mode; Windows has no
+POSIX mode bits).  A platform mismatch,
 missing both online tickets and A1, bad guid, invalid JSON or schema version
 clears the session and falls back to QR.  An A1-only session is accepted and
 refreshed on the next login attempt.
@@ -323,7 +397,10 @@ Implemented:
 - PC A1 ticket refresh (`SsoKeyExchange` + `SsoNTLoginEasyLogin`, secp256r1/
   AES-256-GCM) used before registration, after a ticket rejection, on reconnect
   and after heartbeat invalidation; transient and signer failures preserve the
-  stored session;
+  stored session.  The unusual-device continuation is implemented too:
+  `secProtect.unusualDeviceCheckSig`, memory-only NTLogin field-5 cookie,
+  unusual-device QR fetch TLV 0x11, account-match check, and
+  `SsoNTLoginEasyLoginUnusualDevice`;
 - OLPush equivalents for inline gray tips in signature mode (group mute/name/
   title/recall/essence, friend add/recall, private poke); literal QQNT
   `elementType=8` tips are not carried on the SSO wire;
@@ -383,6 +460,10 @@ Implemented:
   stranger caches;
 - signer v1/v2/OneBot formats, qskey auth, Windows platform field, 401/503
   handling and retry/backoff for transient signer transports;
+- optional SecToken carry-over across signed SSO requests, with a fresh
+  signer-provided token taking priority over the cached value, plus automatic
+  wrapper-backed O3 acquisition, warm-cache reuse, periodic refresh, SecToken
+  protobuf/response-body parsing and credential-clear coverage;
 - synthetic TCP QQ server tests, exact-body/header regression tests and a
   local fake HTTP signer.
 
@@ -405,6 +486,11 @@ Not implemented yet (extension points):
   from raw protocol; signature mode emits the OLPush equivalents listed above;
 - live validation on Windows (the deployed signing server currently answers
   503 for Windows).
+- forcing a fresh O3 exchange while the native wrapper considers its cached
+  token valid, or querying the token's remaining TTL.  Rotation is controlled
+  by the wrapper; QSICK-sign reports a cached token until the wrapper emits a
+  new `SsoEstablishShareKey` request.  The pure-only signer cannot supply a
+  real token, and Windows token acquisition is not implemented.
 - `peer.pin` is implemented. OneBot/Milky action ops still missing include the
   online-file actions, `clean_cache`, `service_call` and `set_group_portrait`;
   `message.emoji_like`/`message.reactions` support only
@@ -543,7 +629,8 @@ python -m pytest tests/test_signature_protocol_crypto.py \
   tests/test_signature_protocol_engine.py \
   tests/test_signature_protocol_messaging.py \
   tests/test_signature_protocol_events.py \
-  tests/test_signature_rich_media.py -q
+  tests/test_signature_rich_media.py \
+  tests/test_signature_protocol_token.py -q
 ```
 
 `tests/signature_protocol_helpers.py` contains an independent classic QQ-TEA

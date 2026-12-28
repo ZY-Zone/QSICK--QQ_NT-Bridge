@@ -57,6 +57,7 @@ from .errors import (
     SignerError,
     SignerUnavailable,
     TransportError,
+    UnusualDeviceRequired,
     WtLoginError,
 )
 from .session import SessionCredentials, SessionData, SessionStore
@@ -69,6 +70,7 @@ from .transport import QqSsoClient, TransportClosed
 from .wtlogin import SERVER_PUBLIC_KEY, LoginCredentials, QrStateInfo
 
 logger = logging.getLogger(__name__)
+SEC_TOKEN_COMMAND = "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"
 
 
 @dataclasses.dataclass(slots=True)
@@ -83,6 +85,11 @@ class EngineConfig:
     auto_login: bool = True
     sign_mode: str = "auto"  # auto | required | off
     enable_signer: bool = True
+    enable_sec_token: bool = True
+    #: Ask QSICK-sign periodically whether the wrapper wants a fresh SecToken.
+    #: The wrapper returns its cached token when it is still valid and emits a
+    #: new O3 request only when it wants one.  0 disables the periodic check.
+    sec_token_refresh_interval: float = 300.0
     host: str = "msfwifi.3g.qq.com"
     port: int = 8080
     connect_timeout: float = 10.0
@@ -137,6 +144,8 @@ class EngineConfig:
             optional_fields = (
                 "sign_mode",
                 "enable_signer",
+                "enable_sec_token",
+                "sec_token_refresh_interval",
                 "host",
                 "port",
                 "connect_timeout",
@@ -206,6 +215,10 @@ class EngineConfig:
             qua=str(qua or ""),
             proxy=str(proxy or ""),
             auto_login=bool(getattr(source, "auto_login", True)),
+            enable_sec_token=bool(getattr(source, "enable_sec_token", True)),
+            sec_token_refresh_interval=float(
+                getattr(source, "sec_token_refresh_interval", 300.0)
+            ),
         ).normalized()
 
     def normalized(self) -> "EngineConfig":
@@ -231,6 +244,10 @@ class EngineConfig:
         self.server_url = server_url
         self.auto_login = bool(self.auto_login)
         self.enable_signer = bool(self.enable_signer)
+        self.enable_sec_token = bool(self.enable_sec_token)
+        self.sec_token_refresh_interval = max(
+            0.0, float(self.sec_token_refresh_interval)
+        )
         self.port = int(self.port)
         self.qr_poll_interval = max(0.01, float(self.qr_poll_interval))
         self.qr_timeout = max(1.0, float(self.qr_timeout))
@@ -747,6 +764,22 @@ class QrLoginEngine:
     async def send(self, op: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """QSICK send bridge for message sending and directory reads."""
 
+        if op == "sign.number":
+            signer = self._active_signer
+            if signer is None:
+                raise MessageSendError("signature account has no signer")
+            number = str((params or {}).get("number") or "").strip()
+            if not number or not number.isascii() or not number.isdigit():
+                raise MessageSendError("sign.number requires ASCII digits")
+            result = await signer.sign_number(number)
+            return {
+                "number": number,
+                "sign": result.sign.hex().upper(),
+                "extra": result.extra.hex().upper(),
+                "token": result.token.hex().upper(),
+                "platform": result.platform,
+                "version": result.version,
+            }
         if op == "service.methods":
             return service_methods(params or {})
         if op == "login.info":
@@ -1067,6 +1100,7 @@ class QrLoginEngine:
                             mode = "qr"
                             continue
                         await self._mark_online(client, session.nickname)
+                        await self._try_acquire_sec_token(client)
                     else:
                         qr_attempts += 1
                         client = await self._open_client(None)
@@ -1076,6 +1110,7 @@ class QrLoginEngine:
                         except _QrEnded:
                             return
                         await self._mark_online(client, credentials.nickname)
+                        await self._try_acquire_sec_token(client)
 
                     outcome = await self._online_loop(client)
                     if outcome == "relogin":
@@ -1113,10 +1148,14 @@ class QrLoginEngine:
                     }
                 )
             raise
+        except _QrEnded:
+            return
         except LoginRejected as exc:
             await self._discard_session()
             self._fail("online_rejected", str(exc))
         except A1RefreshError as exc:
+            self._fail("a1_refresh_failed", str(exc))
+        except UnusualDeviceRequired as exc:
             self._fail("a1_refresh_failed", str(exc))
         except WtLoginError as exc:
             await self._discard_session()
@@ -1151,7 +1190,12 @@ class QrLoginEngine:
                     self._task = None
 
     # --------------------------------------------------------------- helpers
-    async def _open_client(self, session: SessionData | None) -> QqSsoClient:
+    async def _open_client(
+        self,
+        session: SessionData | None,
+        *,
+        sec_token: bytes = b"",
+    ) -> QqSsoClient:
         if session is not None:
             guid = session.guid if len(session.guid) == 16 else self._identity_guid
             device_name = session.device_name or self._identity_device_name
@@ -1181,6 +1225,7 @@ class QrLoginEngine:
             a2=a2,
             d2=d2,
             d2_key=d2_key,
+            sec_token=sec_token,
             connect_timeout=self.config.connect_timeout,
             request_timeout=self.config.request_timeout,
             server_public_key=self.config.server_public_key or SERVER_PUBLIC_KEY,
@@ -1275,6 +1320,16 @@ class QrLoginEngine:
         await asyncio.to_thread(self.store.save, session)
         logger.info("signature online tickets refreshed from A1")
 
+    async def _refresh_tickets(
+        self,
+        client: QqSsoClient,
+        session: SessionData,
+    ) -> None:
+        try:
+            await self._refresh_with_a1(client, session)
+        except UnusualDeviceRequired as challenge:
+            await self._complete_unusual_device(client, session, challenge)
+
     async def _register_with_refresh(
         self, client: QqSsoClient, session: SessionData
     ) -> None:
@@ -1282,7 +1337,7 @@ class QrLoginEngine:
 
         refreshed = False
         if not session.credentials.has_online:
-            await self._refresh_with_a1(client, session)
+            await self._refresh_tickets(client, session)
             refreshed = True
         try:
             await self._register_online(client)
@@ -1293,7 +1348,7 @@ class QrLoginEngine:
             if refreshed or not self._can_refresh_with_a1(exc, session):
                 raise
             logger.info("stored online ticket rejected; refreshing from A1: %s", exc)
-            await self._refresh_with_a1(client, session)
+            await self._refresh_tickets(client, session)
             try:
                 await self._register_online(client)
             except LoginRejected as second:
@@ -1332,6 +1387,111 @@ class QrLoginEngine:
             code=register.ret_code,
         )
 
+    async def _try_acquire_sec_token(self, client: QqSsoClient) -> bool:
+        """Best-effort O3 token exchange through QSICK-sign.
+
+        Older or third-party signing servers do not expose the token-broker
+        endpoints; that is not a login failure.  The token is kept only in the
+        live client and is refreshed on the next login/auto-login.
+        """
+
+        if (
+            not self.config.enable_sec_token
+            or self.config.enable_signer is False
+            or self.config.sign_mode == "off"
+            or self.profile.platform != "linux"
+        ):
+            return False
+        signer = self._active_signer
+        if signer is None:
+            return False
+        starter = getattr(signer, "start_sec_token", None)
+        finisher = getattr(signer, "finish_sec_token", None)
+        if not callable(starter) or not callable(finisher):
+            return False
+        try:
+            challenge = await starter(
+                uin=client.uin,
+                guid=client.guid.hex(),
+                qua=self.profile.qua,
+                platform=self.profile.platform,
+            )
+        except SignerUnavailable as exc:
+            logger.debug("sec-token exchange unavailable: %s", exc)
+            return False
+        except SignerError as exc:
+            if exc.status in (404, 405, 501):
+                logger.debug("signing server does not expose sec-token exchange: %s", exc)
+            else:
+                logger.warning("sec-token exchange start failed: %s", exc)
+            return False
+        except Exception as exc:  # noqa: BLE001 - optional feature
+            logger.warning("sec-token exchange start failed: %s", exc)
+            return False
+        if challenge.token:
+            client.update_credentials(sec_token=challenge.token)
+            logger.debug(
+                "signature SecToken reused from signer cache (%d bytes)",
+                len(challenge.token),
+            )
+            return True
+        if challenge.command != SEC_TOKEN_COMMAND:
+            logger.warning(
+                "signing server returned an unexpected sec-token command: %s",
+                challenge.command,
+            )
+            return False
+        try:
+            response = await client.call(
+                challenge.command,
+                challenge.body,
+                request_type="d2",
+                encrypt_type="d2",
+                sign=True,
+                timeout=max(5.0, min(self.config.request_timeout, 15.0)),
+            )
+        except Exception as exc:  # noqa: BLE001 - token is best-effort
+            logger.warning("sec-token O3 request failed: %s", exc)
+            return False
+        if response.ret_code != 0:
+            logger.warning(
+                "sec-token O3 request rejected: retCode %s", response.ret_code
+            )
+            return False
+        if not response.payload:
+            logger.warning("sec-token O3 response was empty")
+            return False
+        try:
+            token = await finisher(challenge.id, response.payload, uin=client.uin)
+        except SignerError as exc:
+            logger.warning("sec-token exchange finish failed: %s", exc)
+            return False
+        except Exception as exc:  # noqa: BLE001 - optional feature
+            logger.warning("sec-token exchange finish failed: %s", exc)
+            return False
+        if not token:
+            logger.warning("sec-token exchange returned an empty token")
+            return False
+        client.update_credentials(sec_token=token)
+        logger.info("signature SecToken acquired (%d bytes)", len(token))
+        return True
+
+    def _sec_token_refresh_enabled(self) -> bool:
+        return bool(
+            self.config.enable_sec_token
+            and self.config.enable_signer is not False
+            and self.config.sign_mode != "off"
+            and self.profile.platform == "linux"
+            and self.config.sec_token_refresh_interval > 0
+        )
+
+    async def _token_refresh_loop(self, client: QqSsoClient) -> None:
+        """Periodically let the wrapper decide whether its token needs renewal."""
+
+        while True:
+            await asyncio.sleep(self.config.sec_token_refresh_interval)
+            await self._try_acquire_sec_token(client)
+
     async def _mark_online(self, client: QqSsoClient, nickname: str | None) -> None:
         session = self._session_data
         if session is not None:
@@ -1360,10 +1520,16 @@ class QrLoginEngine:
         self._qzone.clear()
 
     # ------------------------------------------------------------------ QR
-    async def _qr_login(self, client: QqSsoClient) -> LoginCredentials:
+    async def _wait_for_qr_confirmation(
+        self,
+        client: QqSsoClient,
+        *,
+        unusual_sig: bytes | None = None,
+        require_login_material: bool = True,
+    ) -> QrStateInfo:
         loop = asyncio.get_running_loop()
         while True:
-            info = await client.fetch_qr()
+            info = await client.fetch_qr(unusual_sig=unusual_sig)
             now = time.time()
             expires_at = now + self.config.qr_ttl
             token_hex = info.token.hex()
@@ -1445,7 +1611,11 @@ class QrLoginEngine:
             self._qr_refresh_event = None
         if confirmed is None:
             raise WtLoginError("QR login ended without confirmation", stage="qr_confirm")
-        if not (confirmed.uin and confirmed.temp_password and confirmed.tgtgt_key):
+        if not confirmed.uin:
+            raise WtLoginError("QR confirmation did not include a UIN", stage="qr_confirm")
+        if require_login_material and not (
+            confirmed.temp_password and confirmed.tgtgt_key
+        ):
             raise WtLoginError("QR confirmation did not include login material", stage="qr_confirm")
         uin = confirmed.uin
         self._set_state(
@@ -1459,6 +1629,11 @@ class QrLoginEngine:
             error_code=None,
             **_QR_CLEARED,
         )
+        return confirmed
+
+    async def _qr_login(self, client: QqSsoClient) -> LoginCredentials:
+        confirmed = await self._wait_for_qr_confirmation(client)
+        uin = confirmed.uin
         try:
             credentials = await client.login_tgtgt(
                 uin=uin,
@@ -1499,6 +1674,52 @@ class QrLoginEngine:
         )
         await self._register_online(client)
         return credentials
+
+    async def _complete_unusual_device(
+        self,
+        client: QqSsoClient,
+        session: SessionData,
+        challenge: UnusualDeviceRequired,
+    ) -> None:
+        """Complete the server-required QR device confirmation for A1 renewal."""
+
+        logger.info("A1 renewal requires unusual-device QR confirmation")
+        confirmed = await self._wait_for_qr_confirmation(
+            client,
+            unusual_sig=challenge.unusual_sig,
+            require_login_material=False,
+        )
+        if int(confirmed.uin) != int(session.uin):
+            self._end_qr(
+                "error",
+                "qr_account_mismatch",
+                "QR confirmation account does not match the session being renewed",
+            )
+            raise _QrEnded()
+        result = await client.complete_unusual_easy_login(expected_uin=session.uin)
+        credentials = session.credentials
+        if result.a1:
+            credentials.a1 = result.a1
+        credentials.a2 = result.a2
+        credentials.d2 = result.d2
+        credentials.d2_key = result.d2_key
+        if result.no_pic_sig:
+            credentials.no_pic_sig = result.no_pic_sig
+        self._session_data = session
+        await asyncio.to_thread(self.store.save, session)
+        self._set_state(
+            phase="confirmed",
+            stage="registering",
+            uin=session.uin,
+            uid=session.uid,
+            nickname=session.nickname,
+            logged_in=False,
+            online=False,
+            error=None,
+            error_code=None,
+            **_QR_CLEARED,
+        )
+        logger.info("signature unusual-device tickets refreshed from A1")
 
     def _mark_qr_expired(self, code: str) -> None:
         logger.info("signature QR expired; waiting for refresh (%s)", code)
@@ -1548,6 +1769,10 @@ class QrLoginEngine:
             keepalive = asyncio.create_task(self._keepalive(current))
             monitor = asyncio.create_task(self._monitor(current))
             tasks = [keepalive, monitor]
+            if self._sec_token_refresh_enabled():
+                tasks.append(
+                    asyncio.create_task(self._token_refresh_loop(current))
+                )
             try:
                 done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for task in pending:
@@ -1622,6 +1847,13 @@ class QrLoginEngine:
                         return "error"
                     else:
                         logger.info("heartbeat session restored from A1")
+                        await self._mark_online(
+                            current,
+                            self._session_data.nickname
+                            if self._session_data is not None
+                            else None,
+                        )
+                        await self._try_acquire_sec_token(current)
                         continue
                 self._set_state(
                     phase="offline",
@@ -1667,7 +1899,9 @@ class QrLoginEngine:
                 await asyncio.sleep(delay)
                 new_client: QqSsoClient | None = None
                 try:
-                    new_client = await self._open_client(self._session_data)
+                    retained_token = getattr(current, "sec_token", b"")
+                    open_kwargs = {"sec_token": retained_token} if retained_token else {}
+                    new_client = await self._open_client(self._session_data, **open_kwargs)
                     session = self._session_data
                     if session is None:
                         raise LoginRejected("signature session disappeared while reconnecting")
@@ -1707,6 +1941,8 @@ class QrLoginEngine:
                 await self._mark_online(
                     current, self._session_data.nickname if self._session_data else None
                 )
+                if self._sec_token_refresh_enabled():
+                    await self._try_acquire_sec_token(current)
                 logger.info(
                     "signature connection restored after %s reconnect attempt(s)", attempt
                 )

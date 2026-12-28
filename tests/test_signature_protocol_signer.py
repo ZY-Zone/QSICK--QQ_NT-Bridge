@@ -15,6 +15,18 @@ from qsick.signature.protocol.signer import SignerClient
 
 
 def _default_responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    if path.endswith("/sign/number"):
+        return 200, {
+            "code": 0,
+            "message": "",
+            "platform": "Linux",
+            "version": "3.2.36-55723",
+            "value": {
+                "sec_sign": "C0FFEE",
+                "sec_token": "",
+                "sec_extra": "BEEF",
+            },
+        }
     if path.endswith("/sign/sec-sign"):
         return 200, {
             "code": 0,
@@ -169,6 +181,30 @@ async def test_v2_request_fields_and_platform(signer_server: FakeSignerServer) -
     assert result.extra == b"\xee"
     assert result.flavor == "v2"
     assert result.version == "3.2.36-55723"
+
+
+async def test_sign_number_uses_dedicated_endpoint(signer_server: FakeSignerServer) -> None:
+    async with SignerClient(
+        "0123456789",
+        base_url=signer_server.url,
+        protocol="Lagrangev2",
+    ) as client:
+        result = await client.sign_number("75411")
+    request = signer_server.requests[0]
+    assert request["path"] == "/milky/sign/number"
+    assert request["json"] == {"number": "75411", "qskey": "0123456789"}
+    assert request["headers"]["authorization"] == "Bearer 0123456789"
+    assert request["headers"]["x-qskey"] == "0123456789"
+    assert result.sign == b"\xc0\xff\xee"
+    assert result.extra == b"\xbe\xef"
+    assert result.token == b""
+    assert result.flavor == "v2"
+
+
+async def test_sign_number_rejects_non_ascii_digits_locally() -> None:
+    async with SignerClient("0123456789", base_url="http://127.0.0.1:1") as client:
+        with pytest.raises(SignerError, match="ASCII digits"):
+            await client.sign_number("１２")
 
 
 async def test_onebot_root_prefers_v2_and_falls_back_to_v1() -> None:
@@ -327,3 +363,253 @@ async def test_v1_disabled_and_empty_signature_are_errors() -> None:
             assert all(entry["path"] == "/milky/sign/sec-sign" for entry in server.requests)
     finally:
         server.close()
+
+
+async def test_sec_token_exchange_uses_broker_endpoints_and_qskey_auth() -> None:
+    requests: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(
+            {
+                "path": request.url.path,
+                "authorization": request.headers.get("authorization"),
+                "x_qskey": request.headers.get("x-qskey"),
+                "json": json.loads(request.content),
+            }
+        )
+        if request.url.path == "/milky/sign/sec-token/request":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "message": "",
+                    "platform": "Linux",
+                    "version": "3.2.36-55723",
+                    "value": {
+                        "id": "exchange-id",
+                        "command": (
+                            "trpc.o3.ecdh_access.EcdhAccess."
+                            "SsoEstablishShareKey"
+                        ),
+                        "body": "0a0b0c",
+                        "platform": "Linux",
+                        "version": "3.2.36-55723",
+                    },
+                },
+            )
+        if request.url.path == "/milky/sign/sec-token/response":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "message": "",
+                    "platform": "Linux",
+                    "version": "3.2.36-55723",
+                    "value": {
+                        "sec_token": "0102030405060708090a0b0c",
+                        "token_bytes": 12,
+                        "platform": "Linux",
+                        "version": "3.2.36-55723",
+                    },
+                },
+            )
+        return httpx.Response(404, json={"status": "failed", "message": "not found"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        async with SignerClient(
+            "AABBCCDDEE",
+            base_url="http://signer.invalid/milky",
+            protocol="lagrange_v2",
+            platform="linux",
+            qua="V1_LNX_NQ_3.2.36_55723_GW_C",
+            client=http_client,
+        ) as client:
+            challenge = await client.start_sec_token(
+                uin=123456,
+                guid="00" * 16,
+            )
+            token = await client.finish_sec_token(
+                challenge.id,
+                b"\xde\xad\xbe\xef",
+                uin=123456,
+            )
+
+    assert challenge.id == "exchange-id"
+    assert challenge.command == (
+        "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"
+    )
+    assert challenge.body == b"\x0a\x0b\x0c"
+    assert token == bytes(range(1, 13))
+    assert [entry["path"] for entry in requests] == [
+        "/milky/sign/sec-token/request",
+        "/milky/sign/sec-token/response",
+    ]
+    assert [entry["json"] for entry in requests] == [
+        {
+            "uin": 123456,
+            "guid": "00" * 16,
+            "qua": "V1_LNX_NQ_3.2.36_55723_GW_C",
+            "platform": "Linux",
+            "qskey": "aabbccddee",
+        },
+        {
+            "id": "exchange-id",
+            "uin": 123456,
+            "body": "DEADBEEF",
+            "ret_code": 0,
+            "qskey": "aabbccddee",
+        },
+    ]
+    for entry in requests:
+        assert entry["authorization"] == "Bearer aabbccddee"
+        assert entry["x_qskey"] == "aabbccddee"
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type"),
+    [
+        (501, SignerError),
+        (409, SignerError),
+        (503, SignerUnavailable),
+    ],
+)
+async def test_sec_token_exchange_errors_are_mapped_without_retrying(
+    status: int,
+    error_type: type,
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            status,
+            json={
+                "status": "failed",
+                "code": status,
+                "message": "broker rejected the exchange",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        async with SignerClient(
+            "aabbccddee",
+            base_url="http://signer.invalid",
+            max_attempts=3,
+            retry_backoff=0,
+            client=http_client,
+        ) as client:
+            with pytest.raises(error_type) as info:
+                await client.start_sec_token(uin=123456, guid="00" * 16)
+    assert info.value.status == status
+    assert calls == 1
+
+
+async def test_sec_token_finish_conflict_does_not_resubmit() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if request.url.path.endswith("/request"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "value": {
+                        "id": "exchange-id",
+                        "command": (
+                            "trpc.o3.ecdh_access.EcdhAccess."
+                            "SsoEstablishShareKey"
+                        ),
+                        "body": "00",
+                    },
+                },
+            )
+        return httpx.Response(
+            409,
+            json={
+                "status": "failed",
+                "code": 409,
+                "message": "exchange does not match",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        async with SignerClient(
+            "aabbccddee",
+            base_url="http://signer.invalid",
+            max_attempts=3,
+            retry_backoff=0,
+            client=http_client,
+        ) as client:
+            challenge = await client.start_sec_token(uin=123456, guid="00" * 16)
+            with pytest.raises(SignerError) as info:
+                await client.finish_sec_token(challenge.id, b"\x01")
+    assert info.value.status == 409
+    assert calls == 2
+
+
+async def test_sec_token_transport_failure_is_not_retried() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ConnectError("broker connection dropped", request=request)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        async with SignerClient(
+            "aabbccddee",
+            base_url="http://signer.invalid",
+            max_attempts=3,
+            retry_backoff=0,
+            client=http_client,
+        ) as client:
+            with pytest.raises(SignerUnavailable):
+                await client.start_sec_token(uin=123456, guid="00" * 16)
+    assert calls == 1
+
+
+async def test_sec_token_request_can_return_a_cached_wrapper_token() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/milky/sign/sec-token/request"
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "message": "",
+                "platform": "Linux",
+                "version": "3.2.36-55723",
+                "value": {
+                    "cached": True,
+                    "sec_token": "A1B2C3D4E5F60718191A1B1C",
+                    "token_bytes": 12,
+                    "platform": "Linux",
+                    "version": "3.2.36-55723",
+                },
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        async with SignerClient(
+            "aabbccddee",
+            base_url="http://signer.invalid",
+            client=http_client,
+        ) as client:
+            challenge = await client.start_sec_token(uin=123456, guid="00" * 16)
+    assert calls == 1
+    assert challenge.cached is True
+    assert challenge.token == bytes.fromhex("A1B2C3D4E5F60718191A1B1C")
+    assert challenge.id == ""
+    assert challenge.command == ""
+    assert challenge.body == b""

@@ -83,6 +83,22 @@ class SignResult:
 
 
 @dataclasses.dataclass(slots=True)
+class SecTokenChallenge:
+    """One server-side O3 exchange awaiting the QQ response."""
+
+    id: str
+    command: str
+    body: bytes
+    token: bytes = b""
+
+    @property
+    def cached(self) -> bool:
+        """The server already had a valid wrapper token; no O3 packet is needed."""
+
+        return bool(self.token)
+
+
+@dataclasses.dataclass(slots=True)
 class SignRequest:
     command: str
     seq: int
@@ -141,6 +157,10 @@ class SignerClient:
             headers={"User-Agent": "QSICK-signature-protocol/1.0"},
         )
         self._v1_url, self._v2_url = self._endpoints()
+        self._number_url = self._v1_url.rstrip("/") + "/sign/number"
+        token_root = self._v1_url.rstrip("/")
+        self._token_request_url = token_root + "/sign/sec-token/request"
+        self._token_response_url = token_root + "/sign/sec-token/response"
         self._closed = False
 
     # ------------------------------------------------------------------ config
@@ -234,6 +254,112 @@ class SignerClient:
             return await self.sign(*args, **kwargs)
         except SignerError:
             return None
+
+    async def sign_number(self, number: str) -> SignResult:
+        """Sign a decimal string through the pure number-signing endpoint.
+
+        The server signs only the ASCII digits under its fixed pure context.  A
+        wrapper-backed server rejects the endpoint rather than falling back to
+        the native signer.
+        """
+        text = str(number).strip()
+        if not text or not text.isascii() or not text.isdigit():
+            raise SignerError("sign number requires ASCII digits")
+        payload: dict[str, Any] = {"number": text}
+        if self.qskey:
+            payload["qskey"] = self.qskey
+        return await self._post(self._number_url, payload, "v2", False)
+
+    async def start_sec_token(
+        self,
+        *,
+        uin: int,
+        guid: str,
+        qua: str | None = None,
+        platform: str | None = None,
+    ) -> SecTokenChallenge:
+        """Ask QSICK-sign for an O3 request, or reuse a warm wrapper token.
+
+        The wrapper only emits a new SsoEstablishShareKey request when its
+        native token cache needs one.  When the cache is still warm the result
+        carries ``token`` instead of an ``id``/``command``/``body`` challenge.
+        """
+
+        if self._closed:
+            raise SignerError("signer client is closed")
+        platform_name = normalize_platform(platform or self.platform)
+        payload: dict[str, Any] = {
+            "uin": int(uin),
+            "guid": guid,
+            "qua": qua or self.qua,
+            "platform": "Windows" if platform_name == "windows" else "Linux",
+        }
+        if self.qskey:
+            payload["qskey"] = self.qskey
+        value = await self._post_token_value(self._token_request_url, payload)
+        token_hex = value.get("sec_token")
+        cached = value.get("cached") is True
+        if cached or (isinstance(token_hex, str) and token_hex.strip()):
+            if not isinstance(token_hex, str):
+                raise SignerError("signing server returned no cached SecToken")
+            try:
+                token = bytes.fromhex(token_hex.strip())
+            except ValueError as error:
+                raise SignerError(
+                    "signing server returned invalid hex in cached SecToken"
+                ) from error
+            if not token:
+                raise SignerError("signing server returned an empty cached SecToken")
+            return SecTokenChallenge(id="", command="", body=b"", token=token)
+        identifier = value.get("id")
+        command = value.get("command")
+        body_hex = value.get("body")
+        if not isinstance(identifier, str) or not identifier:
+            raise SignerError("signing server returned no sec-token exchange id")
+        if not isinstance(command, str) or not command:
+            raise SignerError("signing server returned no sec-token command")
+        if not isinstance(body_hex, str):
+            raise SignerError("signing server returned no sec-token request body")
+        try:
+            body = bytes.fromhex(body_hex.strip())
+        except ValueError as error:
+            raise SignerError("signing server returned invalid hex in sec-token request") from error
+        if not body:
+            raise SignerError("signing server returned an empty sec-token request")
+        return SecTokenChallenge(id=identifier, command=command, body=body)
+
+    async def finish_sec_token(
+        self,
+        exchange_id: str,
+        response: bytes,
+        *,
+        uin: int = 0,
+    ) -> bytes:
+        """Deliver the raw QQ response and return the native cached SecToken."""
+
+        if self._closed:
+            raise SignerError("signer client is closed")
+        if not exchange_id or not response:
+            raise SignerError("sec-token exchange id and response are required")
+        payload: dict[str, Any] = {
+            "id": exchange_id,
+            "uin": int(uin),
+            "body": response.hex().upper(),
+            "ret_code": 0,
+        }
+        if self.qskey:
+            payload["qskey"] = self.qskey
+        value = await self._post_token_value(self._token_response_url, payload)
+        token_hex = value.get("sec_token")
+        if not isinstance(token_hex, str):
+            raise SignerError("signing server returned no cached SecToken")
+        try:
+            token = bytes.fromhex(token_hex.strip())
+        except ValueError as error:
+            raise SignerError("signing server returned invalid hex in SecToken") from error
+        if not token:
+            raise SignerError("signing server returned an empty SecToken")
+        return token
 
     async def aclose(self) -> None:
         if self._closed:
@@ -366,6 +492,68 @@ class SignerClient:
             raise SignerError(detail, status=status, retcode=retcode if isinstance(retcode, int) else None)
         return self._parse_value(data, value, flavor, onebot_fallback)
 
+    async def _post_token_value(
+        self,
+        url: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """POST a stateful token-exchange step without retrying it.
+
+        Retrying start/finish can create a second native exchange or resubmit a
+        one-time response, so these endpoints deliberately get one attempt.
+        """
+
+        try:
+            response = await self._client.post(url, json=payload, headers=self._headers())
+        except httpx.HTTPError as error:
+            raise SignerUnavailable(f"signing server unreachable: {error}") from error
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise SignerError(
+                f"signing server returned a non-JSON response (HTTP {response.status_code})",
+                status=response.status_code,
+            ) from error
+        if not isinstance(data, dict):
+            raise SignerError(
+                "signing server returned a non-object JSON response",
+                status=response.status_code,
+            )
+        message = str(data.get("message") or data.get("msg") or data.get("error") or "").strip()
+        retcode = data.get("retcode", data.get("code"))
+        status = response.status_code
+        if status == 401:
+            raise SignerError(message or "qskey was rejected", status=status, retcode=retcode if isinstance(retcode, int) else None)
+        if status == 503:
+            raise SignerUnavailable(
+                message or "signing server/platform is offline",
+                status=status,
+                retcode=retcode if isinstance(retcode, int) else None,
+            )
+        if status >= 400:
+            raise SignerError(
+                message or f"signing server returned HTTP {status}",
+                status=status,
+                retcode=retcode if isinstance(retcode, int) else None,
+            )
+        failed = data.get("status") == "failed" or data.get("success") is False
+        if not failed and isinstance(retcode, int) and retcode not in (0, 200):
+            failed = True
+        value = data.get("value")
+        if not failed and not isinstance(value, dict):
+            failed = True
+        if failed:
+            detail = message or "signing server rejected the request"
+            if status == 200 and isinstance(retcode, int):
+                detail = f"{detail} (retcode {retcode})"
+            raise SignerError(
+                detail,
+                status=status,
+                retcode=retcode if isinstance(retcode, int) else None,
+            )
+        assert isinstance(value, dict)
+        return value
+
     @staticmethod
     def _decode(value: dict[str, Any], *names: str) -> bytes:
         for name in names:
@@ -409,6 +597,7 @@ __all__ = [
     "DEFAULT_SIGN_SERVER",
     "SignRequest",
     "SignResult",
+    "SecTokenChallenge",
     "SignerClient",
     "normalize_platform",
     "normalize_protocol",

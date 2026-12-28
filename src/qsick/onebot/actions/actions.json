@@ -5701,6 +5701,25 @@
       "read_only": true,
       "params": [],
       "wire": "core"
+    },
+    {
+      "name": "sign_number",
+      "module": "system/sign_number",
+      "class": "SignNumberAction",
+      "category": "system",
+      "summary": "用签名实例的纯签名器对数字字符串签名",
+      "status": "implemented",
+      "read_only": true,
+      "params": [
+        {
+          "name": "number",
+          "kind": "str",
+          "required": true,
+          "default": null,
+          "desc": "待签名的 ASCII 数字字符串；纯签名器按固定命令上下文签名"
+        }
+      ],
+      "wire": "core"
     }
   ],
   "aliases": {

@@ -90,6 +90,31 @@ class A1RefreshError(SignatureError):
         self.title = title
 
 
+class UnusualDeviceRequired(WtLoginError):
+    """A1 renewal needs QR/device confirmation before tickets can be issued.
+
+    The server supplies an opaque ``unusual_sig`` (and, on the same NTLogin
+    response, an optional cookie).  The signal is sent back in a QR-code fetch
+    (TLV 0x11); after confirmation the dedicated
+    ``SsoNTLoginEasyLoginUnusualDevice`` command completes renewal.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int = 140022011,
+        title: str = "",
+        unusual_sig: bytes = b"",
+        qr_sig: str = "",
+        cookie: str = "",
+    ) -> None:
+        super().__init__(message, code=code, title=title, stage="easy_login")
+        self.unusual_sig = bytes(unusual_sig)
+        self.qr_sig = qr_sig
+        self.cookie = cookie
+
+
 class MessageSendError(SignatureError):
     """QQ refused an outgoing message or the canonical elements are unsupported."""
 
@@ -110,5 +135,6 @@ __all__ = [
     "SignerError",
     "SignerUnavailable",
     "TransportError",
+    "UnusualDeviceRequired",
     "WtLoginError",
 ]

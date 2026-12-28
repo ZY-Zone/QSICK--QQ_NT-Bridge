@@ -23,12 +23,16 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .errors import ProtocolError, WtLoginError
+from .errors import ProtocolError, UnusualDeviceRequired, WtLoginError
 from .proto import pb_bytes, pb_fields, pb_first, pb_message, pb_string, pb_varint
 from .sso import AppProfile
 
 KEY_EXCHANGE_COMMAND = "trpc.login.ecdh.EcdhService.SsoKeyExchange"
 EASY_LOGIN_COMMAND = "trpc.login.ecdh.EcdhService.SsoNTLoginEasyLogin"
+EASY_LOGIN_UNUSUAL_COMMAND = (
+    "trpc.login.ecdh.EcdhService.SsoNTLoginEasyLoginUnusualDevice"
+)
+UNUSUAL_DEVICE_CODE = 140022011
 
 #: Static P-256 public key for the key-exchange request.
 KEY_EXCHANGE_SERVER_PUBLIC_KEY = bytes.fromhex(
@@ -71,6 +75,7 @@ class EasyLoginResult:
     d2: bytes
     d2_key: bytes
     no_pic_sig: bytes = b""
+    cookie: str = ""
 
 
 def _aes_gcm_encrypt(data: bytes, key: bytes) -> bytes:
@@ -181,6 +186,8 @@ def _build_head(
     uin: int,
     guid: bytes,
     device_name: str,
+    *,
+    cookie: str = "",
 ) -> bytes:
     user_info = pb_string(1, str(int(uin)))
     client_info = (
@@ -196,11 +203,37 @@ def _build_head(
         + pb_string(5, profile.qua)
     )
     sdk_info = pb_varint(1, 1)
-    return (
+    head = (
         pb_message(1, user_info)
         + pb_message(2, client_info)
         + pb_message(3, app_info)
         + pb_message(7, sdk_info)
+    )
+    if cookie:
+        head += pb_message(5, pb_string(1, cookie))
+    return head
+
+
+def _build_easy_login_forward(
+    profile: AppProfile,
+    uin: int,
+    guid: bytes,
+    device_name: str,
+    a1: bytes,
+    session: KeyExchangeSession,
+    cookie: str = "",
+) -> bytes:
+    if not a1:
+        raise ProtocolError("A1 is required for easy-login")
+    if not session.session_key or not session.session_ticket:
+        raise ProtocolError("key-exchange session is incomplete")
+    head = _build_head(profile, uin, guid, device_name, cookie=cookie)
+    common = pb_message(1, head) + pb_bytes(2, pb_bytes(1, a1))
+    buffer = _aes_gcm_encrypt(common, session.session_key)
+    return (
+        pb_bytes(1, session.session_ticket)
+        + pb_bytes(3, buffer)
+        + pb_varint(4, 1)
     )
 
 
@@ -211,18 +244,54 @@ def build_easy_login_request(
     device_name: str,
     a1: bytes,
     session: KeyExchangeSession,
+    *,
+    cookie: str = "",
 ) -> bytes:
-    if not a1:
-        raise ProtocolError("A1 is required for easy-login")
-    if not session.session_key or not session.session_ticket:
-        raise ProtocolError("key-exchange session is incomplete")
-    head = _build_head(profile, uin, guid, device_name)
-    common = pb_message(1, head) + pb_bytes(2, pb_bytes(1, a1))
-    buffer = _aes_gcm_encrypt(common, session.session_key)
+    return _build_easy_login_forward(
+        profile, uin, guid, device_name, a1, session, cookie=cookie
+    )
+
+
+def build_unusual_easy_login_request(
+    profile: AppProfile,
+    uin: int,
+    guid: bytes,
+    device_name: str,
+    a1: bytes,
+    session: KeyExchangeSession,
+    *,
+    cookie: str = "",
+) -> bytes:
+    """Build the payload for ``SsoNTLoginEasyLoginUnusualDevice``.
+
+    Acidify sends the same A1 field and NTLogin head (including the saved
+    server cookie) for the special command; only the SSO command name differs.
+    """
+
+    return _build_easy_login_forward(
+        profile, uin, guid, device_name, a1, session, cookie=cookie
+    )
+
+
+def _parse_cookie(head: Any) -> str:
+    cookie_field = pb_first(head, 5)
+    if cookie_field is None:
+        return ""
+    cookie_fields = pb_fields(cookie_field.as_bytes())
+    content = pb_first(cookie_fields, 1)
+    return content.as_text() if content is not None else ""
+
+
+def _parse_sec_protect(body: Any) -> tuple[bytes, str]:
+    protect_field = pb_first(body, 3)
+    if protect_field is None:
+        return b"", ""
+    protect = pb_fields(protect_field.as_bytes())
+    check_sig = pb_first(protect, 2)
+    qr_sig = pb_first(protect, 3)
     return (
-        pb_bytes(1, session.session_ticket)
-        + pb_bytes(3, buffer)
-        + pb_varint(4, 1)
+        check_sig.as_bytes() if check_sig is not None else b"",
+        qr_sig.as_text() if qr_sig is not None else "",
     )
 
 
@@ -244,6 +313,7 @@ def parse_easy_login_response(
     title = ""
     content = ""
     head = pb_fields(head_field.as_bytes())
+    cookie = _parse_cookie(head)
     error_field = pb_first(head, 4)
     if error_field is not None:
         error = pb_fields(error_field.as_bytes())
@@ -256,8 +326,19 @@ def parse_easy_login_response(
             title = title_field.as_text()
         if content_field is not None:
             content = content_field.as_text()
+    body = pb_fields(body_field.as_bytes())
+    unusual_sig, unusual_qr_sig = _parse_sec_protect(body)
     if error_code:
         message = content or title or f"easy-login failed with code {error_code}"
+        if error_code == UNUSUAL_DEVICE_CODE and unusual_sig:
+            raise UnusualDeviceRequired(
+                message,
+                code=error_code,
+                title=title,
+                unusual_sig=unusual_sig,
+                qr_sig=unusual_qr_sig,
+                cookie=cookie,
+            )
         raise WtLoginError(
             message,
             code=error_code,
@@ -265,7 +346,6 @@ def parse_easy_login_response(
             stage="easy_login",
         )
 
-    body = pb_fields(body_field.as_bytes())
     tickets_field = pb_first(body, 1)
     if tickets_field is None:
         raise ProtocolError("easy-login response has no tickets")
@@ -286,17 +366,20 @@ def parse_easy_login_response(
         d2=d2,
         d2_key=d2_key,
         no_pic_sig=ticket(13),
+        cookie=cookie,
     )
 
 
 __all__ = [
     "EASY_LOGIN_COMMAND",
+    "EASY_LOGIN_UNUSUAL_COMMAND",
     "EasyLoginResult",
     "KEY_EXCHANGE_COMMAND",
     "KEY_EXCHANGE_SERVER_PUBLIC_KEY",
     "KEY_EXCHANGE_VERIFY_KEY",
     "KeyExchangeSession",
     "build_easy_login_request",
+    "build_unusual_easy_login_request",
     "build_key_exchange_request",
     "parse_easy_login_response",
     "parse_key_exchange_response",

@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from qsick.signature.protocol import ntlogin
-from qsick.signature.protocol.proto import pb_fields, pb_first
+from qsick.signature.protocol.errors import UnusualDeviceRequired
+from qsick.signature.protocol.proto import (
+    pb_bytes,
+    pb_fields,
+    pb_first,
+    pb_message,
+    pb_string,
+    pb_varint,
+)
 from qsick.signature.protocol.sso import AppProfile
 
 
@@ -97,3 +106,111 @@ def test_easy_login_request_carries_the_pc_client_identity() -> None:
     assert pb_first(app, 5).as_text() == profile.qua
     assert pb_first(sdk, 1).as_int() == 1
     assert pb_first(body, 1).as_bytes() == b"fake-a1"
+
+
+def test_easy_login_request_carries_nt_login_cookie() -> None:
+    profile = AppProfile.for_platform("linux")
+    session = ntlogin.KeyExchangeSession(
+        session_key=bytes(range(32)),
+        session_ticket=b"fake-session-ticket",
+    )
+    request = ntlogin.build_easy_login_request(
+        profile,
+        123456789,
+        bytes(range(16)),
+        "QSICK-TEST",
+        b"fake-a1",
+        session,
+        cookie="saved-device-cookie",
+    )
+    forward = pb_fields(request)
+    common = pb_fields(
+        _decrypt(pb_first(forward, 3).as_bytes(), session.session_key)
+    )
+    head = pb_fields(pb_first(common, 1).as_bytes())
+    cookie = pb_fields(pb_first(head, 5).as_bytes())
+    assert pb_first(cookie, 1).as_text() == "saved-device-cookie"
+
+
+def test_unusual_easy_login_request_uses_same_a1_and_cookie() -> None:
+    profile = AppProfile.for_platform("linux")
+    session = ntlogin.KeyExchangeSession(
+        session_key=bytes(range(32)),
+        session_ticket=b"fake-session-ticket",
+    )
+    request = ntlogin.build_unusual_easy_login_request(
+        profile,
+        123456789,
+        bytes(range(16)),
+        "QSICK-TEST",
+        b"fake-a1",
+        session,
+        cookie="saved-device-cookie",
+    )
+    forward = pb_fields(request)
+    assert pb_first(forward, 1).as_bytes() == session.session_ticket
+    assert pb_first(forward, 4).as_int() == 1
+    common = pb_fields(
+        _decrypt(pb_first(forward, 3).as_bytes(), session.session_key)
+    )
+    head = pb_fields(pb_first(common, 1).as_bytes())
+    cookie = pb_fields(pb_first(head, 5).as_bytes())
+    body = pb_fields(pb_first(common, 2).as_bytes())
+    assert pb_first(cookie, 1).as_text() == "saved-device-cookie"
+    assert pb_first(body, 1).as_bytes() == b"fake-a1"
+
+
+def test_parse_easy_login_returns_nt_login_cookie() -> None:
+    key = bytes(range(32))
+    session = ntlogin.KeyExchangeSession(
+        session_key=key,
+        session_ticket=b"fake-session-ticket",
+    )
+    tickets = (
+        pb_bytes(3, b"fresh-a1")
+        + pb_bytes(4, b"fresh-a2")
+        + pb_bytes(5, b"fresh-d2")
+        + pb_bytes(6, bytes(range(16)))
+        + pb_bytes(13, b"no-pic")
+    )
+    head = pb_message(5, pb_string(1, "next-device-cookie"))
+    common = pb_message(1, head) + pb_bytes(2, pb_message(1, tickets))
+    response = (
+        pb_bytes(1, session.session_ticket)
+        + pb_bytes(3, ntlogin._aes_gcm_encrypt(common, key))
+        + pb_varint(4, 1)
+    )
+    result = ntlogin.parse_easy_login_response(response, session)
+    assert result.a2 == b"fresh-a2"
+    assert result.cookie == "next-device-cookie"
+
+
+def test_parse_easy_login_raises_unusual_device_challenge() -> None:
+    key = bytes(range(32))
+    session = ntlogin.KeyExchangeSession(
+        session_key=key,
+        session_ticket=b"fake-session-ticket",
+    )
+    error_info = (
+        pb_varint(1, ntlogin.UNUSUAL_DEVICE_CODE)
+        + pb_string(2, "Unusual device")
+        + pb_string(3, "Confirm this login on your phone")
+    )
+    head = (
+        pb_message(4, error_info)
+        + pb_message(5, pb_string(1, "server-device-cookie"))
+    )
+    sec_protect = pb_bytes(2, b"unusual-device-sig") + pb_string(3, "qr-device-sig")
+    common = pb_message(1, head) + pb_bytes(2, pb_message(3, sec_protect))
+    response = (
+        pb_bytes(1, session.session_ticket)
+        + pb_bytes(3, ntlogin._aes_gcm_encrypt(common, key))
+        + pb_varint(4, 1)
+    )
+    with pytest.raises(UnusualDeviceRequired) as info:
+        ntlogin.parse_easy_login_response(response, session)
+    assert info.value.code == 140022011
+    assert info.value.title == "Unusual device"
+    assert info.value.unusual_sig == b"unusual-device-sig"
+    assert info.value.qr_sig == "qr-device-sig"
+    assert info.value.cookie == "server-device-cookie"

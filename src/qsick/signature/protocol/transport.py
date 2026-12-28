@@ -24,14 +24,17 @@ from .errors import (
     SignerError,
     SignerUnavailable,
     TransportError,
+    UnusualDeviceRequired,
     WtLoginError,
 )
 from .ntlogin import (
     EASY_LOGIN_COMMAND,
+    EASY_LOGIN_UNUSUAL_COMMAND,
     KEY_EXCHANGE_COMMAND,
     EasyLoginResult,
     build_easy_login_request,
     build_key_exchange_request,
+    build_unusual_easy_login_request,
     parse_easy_login_response,
     parse_key_exchange_response,
 )
@@ -64,6 +67,16 @@ class TransportClosed:
 
     reason: str
     error: str | None = None
+
+
+@dataclasses.dataclass(slots=True)
+class _PendingUnusualLogin:
+    """NTLogin state retained between an unusual response and QR confirmation."""
+
+    a1: bytes
+    session: Any
+    unusual_sig: bytes
+    qr_sig: str = ""
 
 
 class QqTransport:
@@ -264,6 +277,7 @@ class QqSsoClient:
         a2: bytes = b"",
         d2: bytes = b"",
         d2_key: bytes = b"",
+        sec_token: bytes = b"",
         connect_timeout: float = 10.0,
         request_timeout: float = 30.0,
         codec: WtLoginCodec | None = None,
@@ -281,6 +295,9 @@ class QqSsoClient:
         self.a2 = a2
         self.d2 = d2
         self.d2_key = d2_key
+        # Memory-only session value.  It is never persisted in session.json;
+        # the engine carries it across a network reconnect of the same login.
+        self.sec_token = bytes(sec_token)
         self.codec = codec or WtLoginCodec(profile, server_public_key=server_public_key)
         self.transport = QqTransport(
             host,
@@ -291,6 +308,10 @@ class QqSsoClient:
         self.transport.d2_key = d2_key
         self._sequence = sso.next_sequence()
         self.last_signer_error: SignerError | None = None
+        # Server-issued NTLogin head field 5 cookie.  It is used only by the
+        # exceptional-device continuation and is never persisted.
+        self.nt_login_cookie: str = ""
+        self._unusual_login: _PendingUnusualLogin | None = None
 
     # ---------------------------------------------------------------- state
     @property
@@ -301,6 +322,16 @@ class QqSsoClient:
     def events(self) -> asyncio.Queue[Any]:
         return self.transport.events
 
+    @property
+    def has_sec_token(self) -> bool:
+        """Whether a non-empty security token is available for SSO packets."""
+
+        return bool(self.sec_token)
+
+    @property
+    def unusual_device_pending(self) -> bool:
+        return self._unusual_login is not None
+
     def update_credentials(
         self,
         *,
@@ -309,6 +340,7 @@ class QqSsoClient:
         a2: bytes | None = None,
         d2: bytes | None = None,
         d2_key: bytes | None = None,
+        sec_token: bytes | None = None,
     ) -> None:
         if uin is not None:
             self.uin = int(uin)
@@ -321,12 +353,17 @@ class QqSsoClient:
         if d2_key is not None:
             self.d2_key = d2_key
             self.transport.d2_key = d2_key
+        if sec_token is not None:
+            self.sec_token = bytes(sec_token)
 
     def clear_credentials(self) -> None:
         self.a2 = b""
         self.d2 = b""
         self.d2_key = b""
+        self.sec_token = b""
         self.uid = ""
+        self.nt_login_cookie = ""
+        self._unusual_login = None
         self.transport.d2_key = b""
 
     async def connect(self) -> None:
@@ -347,7 +384,7 @@ class QqSsoClient:
         if self.signer is None or self.sign_mode == "off" or command in self.NEVER_SIGN:
             return None
         try:
-            return await self.signer.sign(
+            result = await self.signer.sign(
                 command,
                 sequence,
                 payload,
@@ -356,6 +393,7 @@ class QqSsoClient:
                 qua=self.profile.qua,
                 platform=self.profile.platform,
             )
+            return self._merge_sec_token(result)
         except SignerUnavailable as error:
             self.last_signer_error = error
             if self.sign_mode == "required":
@@ -366,6 +404,36 @@ class QqSsoClient:
             if self.sign_mode == "required":
                 raise
             return None
+
+    @staticmethod
+    def _signature_field(result: object, *names: str) -> bytes:
+        for name in names:
+            if isinstance(result, dict):
+                if name not in result:
+                    continue
+                value = result[name]
+            else:
+                value = getattr(result, name, None)
+            if value is None:
+                continue
+            if not isinstance(value, (bytes, bytearray, memoryview)):
+                raise SignerError(f"signing server returned non-bytes in {name!r}")
+            return bytes(value)
+        return b""
+
+    def _merge_sec_token(self, result: object | None) -> dict[str, bytes] | None:
+        """Prefer a fresh signer token, otherwise reuse the cached session token."""
+
+        if result is None:
+            return None
+        sign = self._signature_field(result, "sign", "sec_sign")
+        token = self._signature_field(result, "token", "sec_token")
+        extra = self._signature_field(result, "extra", "sec_extra")
+        if token:
+            self.sec_token = token
+        elif self.sec_token:
+            token = self.sec_token
+        return {"sec_sign": sign, "sec_token": token, "sec_extra": extra}
 
     # -------------------------------------------------------------- service
     async def call(
@@ -473,6 +541,10 @@ class QqSsoClient:
             raise LoginRejected("A1 is required to refresh the online tickets")
         if not self.uin or len(self.guid) != 16 or not self.device_name:
             raise LoginRejected("device identity is incomplete for A1 refresh")
+        # A renewal starts a fresh NTLogin chain. State from an older
+        # unusual-device attempt must not leak into it.
+        self.nt_login_cookie = ""
+        self._unusual_login = None
         request, private_key = build_key_exchange_request(self.uin, self.guid)
         response = await self.call(
             KEY_EXCHANGE_COMMAND,
@@ -496,6 +568,7 @@ class QqSsoClient:
             self.device_name,
             a1,
             session,
+            cookie=self.nt_login_cookie,
         )
         response = await self.call(
             EASY_LOGIN_COMMAND,
@@ -513,6 +586,17 @@ class QqSsoClient:
             )
         try:
             result = parse_easy_login_response(response.payload, session)
+        except UnusualDeviceRequired as error:
+            if self.last_signer_error is not None:
+                raise self.last_signer_error from error
+            self.nt_login_cookie = error.cookie or self.nt_login_cookie
+            self._unusual_login = _PendingUnusualLogin(
+                a1=a1,
+                session=session,
+                unusual_sig=error.unusual_sig,
+                qr_sig=error.qr_sig,
+            )
+            raise
         except WtLoginError as error:
             # An unsigned fallback can make a valid A1 look like an invalid
             # ticket.  Never let that path clear the stored session.
@@ -526,6 +610,82 @@ class QqSsoClient:
                 code=code,
                 title=error.title,
             ) from error
+        self.nt_login_cookie = result.cookie or self.nt_login_cookie
+        self._unusual_login = None
+        self.update_credentials(
+            a2=result.a2,
+            d2=result.d2,
+            d2_key=result.d2_key,
+        )
+        return result
+
+    async def complete_unusual_easy_login(
+        self, *, expected_uin: int | None = None
+    ) -> EasyLoginResult:
+        """Finish A1 renewal after the unusual-device QR was confirmed.
+
+        The original A1 and KeyExchange session from the failed easy-login are
+        held in memory.  The server cookie returned with the unusual response
+        is sent in NTLogin head field 5 of the dedicated
+        ``SsoNTLoginEasyLoginUnusualDevice`` request.
+        """
+
+        pending = self._unusual_login
+        if pending is None:
+            raise ProtocolError("no unusual-device A1 renewal is pending")
+        if expected_uin is not None and int(expected_uin) != int(self.uin):
+            raise LoginRejected("QR confirmation account does not match the A1 session")
+        request = build_unusual_easy_login_request(
+            self.profile,
+            self.uin,
+            self.guid,
+            self.device_name,
+            pending.a1,
+            pending.session,
+            cookie=self.nt_login_cookie,
+        )
+        response = await self.call(
+            EASY_LOGIN_UNUSUAL_COMMAND,
+            request,
+            request_type="d2",
+            encrypt_type="empty",
+        )
+        if response.ret_code != 0:
+            if self.last_signer_error is not None:
+                raise self.last_signer_error
+            raise WtLoginError(
+                f"unusual-device easy-login rejected: "
+                f"{response.extra or response.ret_code}",
+                code=response.ret_code,
+                stage="unusual_easy_login",
+            )
+        try:
+            result = parse_easy_login_response(response.payload, pending.session)
+        except UnusualDeviceRequired as error:
+            if self.last_signer_error is not None:
+                raise self.last_signer_error from error
+            self.nt_login_cookie = error.cookie or self.nt_login_cookie
+            self._unusual_login = _PendingUnusualLogin(
+                a1=pending.a1,
+                session=pending.session,
+                unusual_sig=error.unusual_sig,
+                qr_sig=error.qr_sig,
+            )
+            raise
+        except WtLoginError as error:
+            if self.last_signer_error is not None:
+                raise self.last_signer_error from error
+            code = error.code or 0
+            if code in _A1_CLEAR_CODES:
+                self._unusual_login = None
+                raise LoginRejected(str(error), code=code) from error
+            raise A1RefreshError(
+                str(error),
+                code=code,
+                title=error.title,
+            ) from error
+        self.nt_login_cookie = result.cookie or self.nt_login_cookie
+        self._unusual_login = None
         self.update_credentials(
             a2=result.a2,
             d2=result.d2,

@@ -7,25 +7,34 @@ import json
 import os
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from qsick.signature.protocol import (
     EngineConfig,
+    MessageSendError,
     QrLoginEngine,
     SignerUnavailable,
     SessionCredentials,
     SessionData,
     SessionStore,
+    SecTokenChallenge,
+    SignerError,
+    SignResult,
+    TransportError,
 )
 from qsick.signature.protocol.ntlogin import (
     EASY_LOGIN_COMMAND,
+    EASY_LOGIN_UNUSUAL_COMMAND,
     KEY_EXCHANGE_COMMAND,
 )
+from qsick.signature.protocol.sso import decode_reserved
 
 from signature_protocol_helpers import FakeQqServer
 
 TEST_GUID = bytes(range(16))
+SEC_TOKEN_COMMAND = "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"
 
 
 def make_engine(
@@ -291,8 +300,125 @@ async def test_a1_only_session_is_refreshed_before_online_registration(
         assert saved.credentials.d2 == server.credentials.d2
         assert saved.credentials.d2_key == server.credentials.d2_key
         assert saved.credentials.a1 == server.credentials.a1
-        engine.stop()
-        await engine.wait_done(timeout=5)
+    engine.stop()
+    await engine.wait_done(timeout=5)
+
+
+async def test_a1_unusual_device_requires_qr_then_uses_dedicated_renewal(
+    tmp_path: Path,
+) -> None:
+    session_path = tmp_path / "session.json"
+    old_a1 = b"stored-a1-needs-device-confirmation"
+    states: list[dict] = []
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        server.a1_unusual_device = True
+        SessionStore(session_path).save(
+            SessionData(
+                platform="linux",
+                qq_version="3.2.36-55723",
+                qua="V1_LNX_NQ_3.2.36_55723_GW_B",
+                uin=server.uin,
+                uid=server.credentials.uid,
+                nickname=server.credentials.nickname,
+                guid=TEST_GUID,
+                device_name="QSICK-TEST",
+                credentials=SessionCredentials(
+                    a1=old_a1,
+                    tgtgt_key=server.credentials.tgtgt_key,
+                    no_pic_sig=server.credentials.no_pic_sig,
+                ),
+            )
+        )
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=True,
+            states=states,
+        )
+        assert engine.start() is True
+        try:
+            online = await engine.wait_online(timeout=5)
+            assert online["online"] is True
+            assert online["error"] is None
+            phases = [snapshot["phase"] for snapshot in states]
+            assert "auto_login" in phases
+            assert "qr_ready" in phases
+            assert "confirmed" in phases
+
+            commands = server.commands()
+            assert EASY_LOGIN_UNUSUAL_COMMAND in commands
+            assert commands.index(KEY_EXCHANGE_COMMAND) < commands.index(
+                EASY_LOGIN_COMMAND
+            )
+            assert commands.index(EASY_LOGIN_COMMAND) < commands.index(
+                EASY_LOGIN_UNUSUAL_COMMAND
+            )
+            assert "wtlogin.login" not in commands
+            assert server.qr_fetch_unusual_sigs == [server.a1_unusual_sig]
+            easy_requests = [
+                request
+                for request in server.a1_requests
+                if request["kind"] == "easy_login"
+            ]
+            unusual_requests = [
+                request
+                for request in server.a1_requests
+                if request["kind"] == "unusual_easy_login"
+            ]
+            assert len(easy_requests) == 1
+            assert len(unusual_requests) == 1
+            assert unusual_requests[0]["cookie"] == server.a1_unusual_cookie
+            assert unusual_requests[0]["a1"] == old_a1
+
+            saved = SessionStore(session_path).load()
+            assert saved is not None
+            assert saved.credentials.a1 == server.credentials.a1
+            assert saved.credentials.a2 == server.credentials.a2
+            assert saved.credentials.d2 == server.credentials.d2
+            assert saved.credentials.d2_key == server.credentials.d2_key
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
+async def test_unusual_device_qr_must_match_the_a1_session_account(
+    tmp_path: Path,
+) -> None:
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        server.a1_unusual_device = True
+        SessionStore(session_path).save(
+            SessionData(
+                platform="linux",
+                qq_version="3.2.36-55723",
+                qua="V1_LNX_NQ_3.2.36_55723_GW_B",
+                uin=server.uin + 1,
+                uid=server.credentials.uid,
+                nickname=server.credentials.nickname,
+                guid=TEST_GUID,
+                device_name="QSICK-TEST",
+                credentials=SessionCredentials(
+                    a1=b"stored-a1-other-account",
+                    tgtgt_key=server.credentials.tgtgt_key,
+                    no_pic_sig=server.credentials.no_pic_sig,
+                ),
+            )
+        )
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=True,
+        )
+        assert engine.start() is True
+        try:
+            ended = await engine.wait_phase("error", timeout=5)
+            await engine.wait_done(timeout=5)
+            assert ended["error_code"] == "qr_account_mismatch"
+            assert ended["running"] is False
+            assert EASY_LOGIN_UNUSUAL_COMMAND not in server.commands()
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
 
 
 async def test_expired_online_ticket_is_refreshed_once_and_saved(
@@ -485,6 +611,82 @@ async def test_heartbeat_invalid_session_refreshes_from_a1(tmp_path: Path) -> No
         await engine.wait_done(timeout=5)
 
 
+async def test_heartbeat_unusual_device_restores_online_after_qr_confirmation(
+    tmp_path: Path,
+) -> None:
+    session_path = tmp_path / "session.json"
+    old_a1 = b"stored-a1-for-heartbeat-confirmation"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        server.d2_key = server.credentials.d2_key
+        SessionStore(session_path).save(
+            SessionData(
+                platform="linux",
+                qq_version="3.2.36-55723",
+                qua="V1_LNX_NQ_3.2.36_55723_GW_B",
+                uin=server.uin,
+                uid=server.credentials.uid,
+                nickname=server.credentials.nickname,
+                guid=TEST_GUID,
+                device_name="QSICK-TEST",
+                credentials=SessionCredentials(
+                    a2=server.credentials.a2,
+                    d2=server.credentials.d2,
+                    d2_key=server.credentials.d2_key,
+                    a1=old_a1,
+                    tgtgt_key=server.credentials.tgtgt_key,
+                    no_pic_sig=server.credentials.no_pic_sig,
+                ),
+            )
+        )
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=True,
+            heartbeat_interval=1.0,
+        )
+        assert engine.start() is True
+        try:
+            await engine.wait_online(timeout=5)
+            server.login_completed = False
+            server.a1_refreshed = False
+            server.reject_auto_online = True
+            server.a1_unusual_device = True
+            server.heartbeat_rejections = 1
+            await _wait_until(
+                lambda: any(
+                    request["kind"] == "unusual_easy_login"
+                    for request in server.a1_requests
+                ),
+                timeout=5,
+            )
+            await _wait_until(
+                lambda: engine.snapshot()["phase"] == "online"
+                and engine.snapshot()["logged_in"] is True,
+                timeout=5,
+            )
+            commands = server.commands()
+            assert commands.count(KEY_EXCHANGE_COMMAND) == 1
+            assert commands.count(EASY_LOGIN_COMMAND) == 1
+            assert commands.count(EASY_LOGIN_UNUSUAL_COMMAND) == 1
+            assert server.qr_fetch_unusual_sigs == [server.a1_unusual_sig]
+            unusual_request = next(
+                request
+                for request in server.a1_requests
+                if request["kind"] == "unusual_easy_login"
+            )
+            assert unusual_request["cookie"] == server.a1_unusual_cookie
+            assert unusual_request["a1"] == old_a1
+            saved = SessionStore(session_path).load()
+            assert saved is not None
+            assert saved.credentials.a1 == server.credentials.a1
+            assert saved.credentials.a2 == server.credentials.a2
+            assert saved.credentials.d2 == server.credentials.d2
+            assert saved.credentials.d2_key == server.credentials.d2_key
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
 @pytest.mark.parametrize(
     ("poll_states", "expected_phase", "error_code"),
     [
@@ -649,3 +851,471 @@ async def test_qr_poll_timeout_waits_for_refresh(tmp_path: Path) -> None:
 
         engine.stop()
         await engine.wait_done(timeout=5)
+
+
+async def test_engine_sign_number_uses_only_the_active_signer(tmp_path: Path) -> None:
+    class ActiveSigner:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def sign_number(self, number: str) -> SignResult:
+            self.calls.append(number)
+            return SignResult(sign=b"\xaa\xbb", token=b"\x03", extra=b"\x04")
+
+    signer = ActiveSigner()
+    async with FakeQqServer(poll_states=[]) as server:
+        engine = make_engine(
+            server,
+            tmp_path / "session.json",
+            auto_login=False,
+            signer=signer,
+        )
+        engine._active_signer = signer
+        result = await engine.send("sign.number", {"number": "75411"})
+        with pytest.raises(MessageSendError):
+            await engine.send("sign.number", {"number": "12a"})
+
+        no_signer = make_engine(
+            server,
+            tmp_path / "session-no-signer.json",
+            auto_login=False,
+        )
+        with pytest.raises(MessageSendError):
+            await no_signer.send("sign.number", {"number": "75411"})
+
+    assert signer.calls == ["75411"]
+    assert result == {
+        "number": "75411",
+        "sign": "AABB",
+        "extra": "04",
+        "token": "03",
+        "platform": "",
+        "version": "",
+    }
+
+
+async def _wait_until(predicate, timeout: float = 5.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() >= deadline:
+            raise AssertionError("timed out waiting for test condition")
+        await asyncio.sleep(0.01)
+
+
+class _TokenBrokerSigner:
+    """Minimal signer double for the optional O3 token-broker flow."""
+
+    def __init__(
+        self,
+        *,
+        token: bytes = b"",
+        cached_token: bytes = b"",
+        cache_once: bool = False,
+        start_error: Exception | None = None,
+        finish_error: Exception | None = None,
+    ) -> None:
+        self.token = token
+        self.cached_token = cached_token
+        self.cache_once = cache_once
+        self.cached_returned = False
+        self.start_error = start_error
+        self.finish_error = finish_error
+        self.sign_calls: list[str] = []
+        self.start_calls: list[dict] = []
+        self.finish_calls: list[dict] = []
+
+    async def sign(self, command: str, sequence: int, body: bytes, **kwargs):
+        self.sign_calls.append(command)
+        return SignResult(sign=b"\x01", token=b"", extra=b"")
+
+    async def start_sec_token(
+        self,
+        *,
+        uin: int,
+        guid: str,
+        qua: str,
+        platform: str,
+    ) -> SecTokenChallenge:
+        self.start_calls.append(
+            {
+                "uin": uin,
+                "guid": guid,
+                "qua": qua,
+                "platform": platform,
+            }
+        )
+        if self.start_error is not None:
+            raise self.start_error
+        if self.cached_token and (not self.cache_once or not self.cached_returned):
+            self.cached_returned = True
+            return SecTokenChallenge(
+                id="",
+                command="",
+                body=b"",
+                token=self.cached_token,
+            )
+        return SecTokenChallenge(
+            id="exchange-id",
+            command=SEC_TOKEN_COMMAND,
+            body=b"synthetic-o3-request",
+        )
+
+    async def finish_sec_token(
+        self,
+        exchange_id: str,
+        response: bytes,
+        *,
+        uin: int = 0,
+    ) -> bytes:
+        self.finish_calls.append(
+            {
+                "id": exchange_id,
+                "response": response,
+                "uin": uin,
+            }
+        )
+        if self.finish_error is not None:
+            raise self.finish_error
+        return self.token
+
+
+async def test_qr_login_acquires_sec_token_and_injects_it_into_next_sso_frame(
+    tmp_path: Path,
+) -> None:
+    token = bytes(range(32, 44))
+    o3_response = b"synthetic-o3-response"
+    signer = _TokenBrokerSigner(token=token)
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        server.sec_token_response = o3_response
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=False,
+            signer=signer,
+            sign_mode="auto",
+            enable_signer=True,
+            heartbeat_interval=0.05,
+        )
+        engine.start()
+        await engine.wait_online(timeout=5)
+        await _wait_until(lambda: bool(signer.finish_calls))
+        current = engine._client
+        assert current is not None
+        await _wait_until(lambda: current.has_sec_token)
+
+        assert current.sec_token == token
+        assert signer.start_calls == [
+            {
+                "uin": server.uin,
+                "guid": TEST_GUID.hex(),
+                "qua": engine.profile.qua,
+                "platform": "linux",
+            }
+        ]
+        assert signer.finish_calls == [
+            {
+                "id": "exchange-id",
+                "response": o3_response,
+                "uin": server.uin,
+            }
+        ]
+        o3_requests = [
+            entry
+            for entry in server.requests
+            if entry["command"] == SEC_TOKEN_COMMAND
+        ]
+        assert len(o3_requests) == 1
+        assert o3_requests[0]["payload"] == b"synthetic-o3-request"
+
+        heartbeat = "trpc.qq_new_tech.status_svc.StatusService.SsoHeartBeat"
+        await _wait_until(
+            lambda: any(
+                entry["command"] == heartbeat
+                and decode_reserved(entry["reserved"]).get("sec_token") == token
+                for entry in server.requests
+            )
+        )
+        assert "sec_token" not in session_path.read_text(encoding="utf-8")
+        snapshot = engine.snapshot()
+        assert snapshot["phase"] == "online"
+        assert snapshot["online"] is True
+        assert snapshot["error"] is None
+        engine.stop()
+        await engine.wait_done(timeout=5)
+
+
+async def test_periodic_refresh_can_replace_a_warm_signer_token(
+    tmp_path: Path,
+) -> None:
+    first_token = bytes(range(140, 152))
+    refreshed_token = bytes(range(152, 164))
+    signer = _TokenBrokerSigner(
+        token=refreshed_token,
+        cached_token=first_token,
+        cache_once=True,
+    )
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        server.sec_token_response = b"refresh-o3-response"
+        engine = make_engine(
+            server,
+            tmp_path / "session.json",
+            auto_login=False,
+            signer=signer,
+            sign_mode="auto",
+            enable_signer=True,
+            sec_token_refresh_interval=0.05,
+        )
+        engine.start()
+        await engine.wait_online(timeout=5)
+        current = engine._client
+        assert current is not None
+        await _wait_until(lambda: current.sec_token == refreshed_token)
+
+        assert len(signer.start_calls) >= 2
+        assert signer.cached_returned is True
+        assert len(signer.finish_calls) >= 1
+        assert signer.finish_calls[-1]["id"] == "exchange-id"
+        assert signer.finish_calls[-1]["response"] == b"refresh-o3-response"
+        assert SEC_TOKEN_COMMAND in server.commands()
+        assert current.has_sec_token is True
+        assert current.sec_token == refreshed_token
+        engine.stop()
+        await engine.wait_done(timeout=5)
+
+
+async def test_qr_login_reuses_warm_signer_token_without_sending_o3(
+    tmp_path: Path,
+) -> None:
+    token = bytes(range(120, 132))
+    signer = _TokenBrokerSigner(cached_token=token)
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine = make_engine(
+            server,
+            tmp_path / "session.json",
+            auto_login=False,
+            signer=signer,
+            sign_mode="auto",
+            enable_signer=True,
+        )
+        engine.start()
+        await engine.wait_online(timeout=5)
+        await _wait_until(lambda: bool(signer.start_calls))
+        await _wait_until(
+            lambda: engine._client is not None and engine._client.has_sec_token
+        )
+
+        assert engine._client is not None
+        assert engine._client.sec_token == token
+        assert signer.finish_calls == []
+        assert SEC_TOKEN_COMMAND not in server.commands()
+        snapshot = engine.snapshot()
+        assert snapshot["phase"] == "online"
+        assert snapshot["online"] is True
+        assert snapshot["error"] is None
+        engine.stop()
+        await engine.wait_done(timeout=5)
+
+
+@pytest.mark.parametrize("failure", ["unsupported", "finish"])
+async def test_sec_token_failure_does_not_break_qr_login(
+    tmp_path: Path, failure: str
+) -> None:
+    signer = _TokenBrokerSigner(
+        start_error=(
+            SignerError("broker endpoint unavailable", status=501)
+            if failure == "unsupported"
+            else None
+        ),
+        finish_error=(
+            SignerError("native cache stayed empty", status=500)
+            if failure == "finish"
+            else None
+        ),
+    )
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        server.sec_token_response = b"synthetic-o3-response"
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=False,
+            signer=signer,
+            sign_mode="auto",
+            enable_signer=True,
+        )
+        engine.start()
+        await engine.wait_online(timeout=5)
+        if failure == "unsupported":
+            await _wait_until(lambda: bool(signer.start_calls))
+        else:
+            await _wait_until(lambda: bool(signer.finish_calls))
+        await asyncio.sleep(0.05)
+
+        snapshot = engine.snapshot()
+        assert snapshot["phase"] == "online"
+        assert snapshot["online"] is True
+        assert snapshot["error"] is None
+        assert engine._client is not None
+        assert engine._client.has_sec_token is False
+        if failure == "unsupported":
+            assert SEC_TOKEN_COMMAND not in server.commands()
+        else:
+            assert SEC_TOKEN_COMMAND in server.commands()
+        engine.stop()
+        await engine.wait_done(timeout=5)
+
+
+class _ReconnectClient:
+    """Stand-in for a freshly opened QqSsoClient."""
+
+    def __init__(
+        self,
+        *,
+        uin: int,
+        uid: str,
+        guid: bytes,
+        sec_token: bytes = b"",
+    ) -> None:
+        self.uin = uin
+        self.uid = uid
+        self.guid = guid
+        self._sec_token = bytes(sec_token)
+        self.calls: list[tuple[str, bytes]] = []
+        self.closed = False
+
+    @property
+    def sec_token(self) -> bytes:
+        return self._sec_token
+
+    @property
+    def has_sec_token(self) -> bool:
+        return bool(self._sec_token)
+
+    async def call(self, command: str, payload: bytes, **kwargs):
+        self.calls.append((command, payload))
+        return SimpleNamespace(ret_code=0, payload=b"synthetic-o3-response")
+
+    def update_credentials(self, *, sec_token: bytes | None = None) -> None:
+        if sec_token is not None:
+            self._sec_token = bytes(sec_token)
+
+
+@pytest.mark.parametrize("initial_token", [b"existing-token", b""])
+async def test_reconnect_keeps_token_or_refetches_when_missing(
+    tmp_path: Path, initial_token: bytes
+) -> None:
+    new_token = bytes(range(80, 92))
+    signer = _TokenBrokerSigner(token=new_token, cached_token=initial_token)
+    session_path = tmp_path / "session.json"
+    server = FakeQqServer()
+    engine = make_engine(
+        server,
+        session_path,
+        auto_login=True,
+        signer=signer,
+        sign_mode="auto",
+        enable_signer=True,
+        reconnect_attempts=1,
+        reconnect_delay=0.01,
+        offline_retry_interval=0.01,
+        alive_interval=3600.0,
+        heartbeat_interval=3600.0,
+    )
+    session = SessionData(
+        platform="linux",
+        qq_version=engine.profile.qq_version,
+        qua=engine.profile.qua,
+        uin=server.uin,
+        uid="u_reconnect",
+        nickname="Reconnect Tester",
+        guid=TEST_GUID,
+        device_name="QSICK-TEST",
+        credentials=SessionCredentials(
+            a2=b"a2",
+            d2=b"d2",
+            d2_key=b"k" * 16,
+        ),
+    )
+    engine._session_data = session
+    engine._active_signer = signer
+    initial = _ReconnectClient(
+        uin=session.uin,
+        uid=session.uid,
+        guid=session.guid,
+        sec_token=initial_token,
+    )
+    opened: list[dict] = []
+
+    async def fake_open(session_data, *, sec_token: bytes = b""):
+        client = _ReconnectClient(
+            uin=session_data.uin,
+            uid=session_data.uid,
+            guid=session_data.guid,
+            sec_token=sec_token,
+        )
+        opened.append({"client": client, "sec_token": sec_token})
+        return client
+
+    async def fake_register(client, session_data) -> None:
+        return None
+
+    async def fake_close(client) -> None:
+        client.closed = True
+
+    async def hold_forever(client) -> None:
+        await asyncio.Event().wait()
+
+    monitor_calls = 0
+
+    async def fake_monitor(client) -> None:
+        nonlocal monitor_calls
+        monitor_calls += 1
+        if monitor_calls == 1:
+            raise TransportError("network switched")
+        await asyncio.Event().wait()
+
+    engine._open_client = fake_open
+    engine._register_with_refresh = fake_register
+    engine._close_client = fake_close
+    engine._keepalive = hold_forever
+    engine._monitor = fake_monitor
+
+    async def drive() -> None:
+        engine._run_owner = asyncio.current_task()
+        engine._client = initial
+        await engine._mark_online(initial, session.nickname)
+        await engine._online_loop(initial)
+
+    task = asyncio.create_task(drive())
+    try:
+        await _wait_until(lambda: len(opened) == 1 and monitor_calls >= 2)
+        restored = opened[0]["client"]
+        assert opened[0]["sec_token"] == initial_token
+        if initial_token:
+            assert restored.sec_token == initial_token
+            assert len(signer.start_calls) == 1
+            assert signer.finish_calls == []
+            assert restored.calls == []
+        else:
+            await _wait_until(lambda: restored.sec_token == new_token)
+            assert len(signer.start_calls) == 1
+            assert signer.start_calls[0]["uin"] == session.uin
+            assert signer.finish_calls[0]["id"] == "exchange-id"
+            assert signer.finish_calls[0]["response"] == b"synthetic-o3-response"
+            assert restored.calls == [
+                (SEC_TOKEN_COMMAND, b"synthetic-o3-request")
+            ]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+def test_engine_config_can_disable_sec_token_from_mapping() -> None:
+    assert EngineConfig.from_source({}).enable_sec_token is True
+    assert EngineConfig.from_source({"enable_sec_token": False}).enable_sec_token is False
+    assert EngineConfig.from_source({}).sec_token_refresh_interval == 300.0
+    disabled = EngineConfig.from_source({"sec_token_refresh_interval": 0}).normalized()
+    assert disabled.sec_token_refresh_interval == 0.0
