@@ -124,7 +124,7 @@ def test_parse_outer_envelope_is_not_mistaken_for_raw_token() -> None:
         parse_sec_token(outer)
 
 
-def test_client_caches_and_updates_signer_token() -> None:
+def test_client_ignores_signer_cached_tokens_for_new_session() -> None:
     signer = _SequenceSigner(
         SignResult(sign=b"s1", token=TOKEN, extra=b"e1"),
         SignResult(sign=b"s2", token=b"", extra=b"e2"),
@@ -136,14 +136,17 @@ def test_client_caches_and_updates_signer_token() -> None:
         client, "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"
     )
     assert first["sec_sign"] == b"s1"
-    assert first["sec_token"] == TOKEN
+    assert first["sec_token"] == b""
     assert first["sec_extra"] == b"e1"
-    assert client.has_sec_token is True
-    assert client.sec_token == TOKEN
+    assert client.has_sec_token is False
+    assert client.sec_token == b""
 
+    # Only the explicit broker may seed a live client.  Signer echoes must not
+    # replace that token either.
+    client.update_credentials(sec_token=NEW_TOKEN)
     second = _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")
     assert second["sec_sign"] == b"s2"
-    assert second["sec_token"] == TOKEN
+    assert second["sec_token"] == NEW_TOKEN
     assert second["sec_extra"] == b"e2"
 
     third = _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")
@@ -152,6 +155,20 @@ def test_client_caches_and_updates_signer_token() -> None:
     assert third["sec_extra"] == b"e3"
     assert client.sec_token == NEW_TOKEN
     assert len(signer.calls) == 3
+
+
+def test_client_does_not_inject_signer_cached_token_into_login_request() -> None:
+    signer = _SequenceSigner(
+        SignResult(sign=b"s1", token=TOKEN, extra=b"e1"),
+    )
+    client = QqSsoClient(AppProfile.for_platform("linux"), signer=signer)
+
+    reserved = _call_and_decode(client, "wtlogin.login")
+
+    assert reserved["sec_sign"] == b"s1"
+    assert reserved["sec_token"] == b""
+    assert reserved["sec_extra"] == b"e1"
+    assert client.has_sec_token is False
 
 
 def test_client_preloaded_token_and_update_credentials() -> None:
@@ -174,10 +191,11 @@ def test_client_preloaded_token_and_update_credentials() -> None:
 
 def test_client_clear_credentials_drops_cached_token() -> None:
     signer = _SequenceSigner(
-        SignResult(sign=b"s1", token=TOKEN, extra=b"e1"),
+        SignResult(sign=b"s1", token=b"", extra=b"e1"),
         SignResult(sign=b"s2", token=b"", extra=b"e2"),
     )
     client = QqSsoClient(AppProfile.for_platform("linux"), signer=signer)
+    client.update_credentials(sec_token=TOKEN)
     assert _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")["sec_token"] == TOKEN
 
     client.clear_credentials()

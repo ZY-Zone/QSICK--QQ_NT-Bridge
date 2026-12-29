@@ -422,17 +422,25 @@ class QqSsoClient:
         return b""
 
     def _merge_sec_token(self, result: object | None) -> dict[str, bytes] | None:
-        """Prefer a fresh signer token, otherwise reuse the cached session token."""
+        """Use only the SecToken held by this client session.
+
+        ``/sign/sec-sign`` may echo the signer process's cached token.  That
+        cache is shared across logins and is not tied to this client's
+        authentication, so a token left over from an earlier session must not
+        seed a fresh QR or A1 login.  Fresh tokens enter the client through
+        the explicit SecToken broker (``update_credentials``); the signer's
+        echoed token is still type-checked below but is not adopted.
+        """
 
         if result is None:
             return None
         sign = self._signature_field(result, "sign", "sec_sign")
         token = self._signature_field(result, "token", "sec_token")
         extra = self._signature_field(result, "extra", "sec_extra")
-        if token:
-            self.sec_token = token
-        elif self.sec_token:
+        if self.sec_token:
             token = self.sec_token
+        else:
+            token = b""
         return {"sec_sign": sign, "sec_token": token, "sec_extra": extra}
 
     # -------------------------------------------------------------- service

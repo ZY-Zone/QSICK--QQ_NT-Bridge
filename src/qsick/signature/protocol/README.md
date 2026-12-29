@@ -160,9 +160,12 @@ the A1 heartbeat-repair path, and periodically while online:
    exchange id.  QSICK-sign feeds it to the native wrapper through
    `0x694ff55(..., 1, 0)`, reads the wrapper's cached SecToken, and returns it.
 4. The engine stores the returned bytes only in the live `QqSsoClient` and
-   injects them into later SSO `SsoSecureInfo` frames.  Normal `/sign/sec-sign`
-   responses carrying a token remain authoritative and are merged the same
-   way.
+   injects them into later SSO `SsoSecureInfo` frames.  The token echoed by
+   normal `/sign/sec-sign` responses is deliberately not adopted: it is the
+   signer process's cache, which is not bound to this client's login and may
+   survive a logout or kick.  The explicit broker is the only way to seed a
+   session, and the client retains that token across a network reconnect until
+   a broker refresh replaces it.
 
 `enable_sec_token` (default `true`) toggles the feature and
 `sec_token_refresh_interval` (default `300.0` seconds, `0` disables periodic
@@ -174,8 +177,9 @@ wrapper cache so the next check obtains a fresh token.
 
 The two token endpoints are stateful and are deliberately not retried.  A
 404/405/501 from `/request` means an older or third-party signer does not
-support the broker; the engine skips acquisition quietly and continues with
-ordinary signer tokens.  Other start, QQ-call or finish failures are logged
+support the broker; the engine skips acquisition quietly and continues without
+a SecToken rather than adopting a signer-cached one.  Other start, QQ-call or
+finish failures are logged
 and do not fail an otherwise successful login.  The broker allows one pending
 exchange (HTTP 409 on conflict) and is limited to Linux QQ 3.2.36-55723 with a
 wrapper/hybrid QSICK-sign configured for full native session init.
@@ -460,8 +464,8 @@ Implemented:
   stranger caches;
 - signer v1/v2/OneBot formats, qskey auth, Windows platform field, 401/503
   handling and retry/backoff for transient signer transports;
-- optional SecToken carry-over across signed SSO requests, with a fresh
-  signer-provided token taking priority over the cached value, plus automatic
+- SecToken carry-over across signed SSO requests using only the live client's
+  explicitly acquired token (signer-cached tokens are ignored), plus automatic
   wrapper-backed O3 acquisition, warm-cache reuse, periodic refresh, SecToken
   protobuf/response-body parsing and credential-clear coverage;
 - synthetic TCP QQ server tests, exact-body/header regression tests and a
