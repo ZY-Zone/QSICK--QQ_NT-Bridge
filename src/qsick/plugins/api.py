@@ -357,6 +357,83 @@ class PluginContext:
         self._runtime.registry.add(spec, replace=True)
         self.log.info("registered action", action=getattr(spec, "name", "?"))
 
+    # ------------------------------------------------------- signature instance
+
+    def signature_status(self) -> dict[str, Any]:
+        """The signature instance's status snapshot. Needs ``signature.manage``.
+
+        The same snapshot the WebUI renders: lifecycle phase, login/online state, QR
+        stage and the public form of the configuration (the qskey is never returned,
+        only ``config.authorizekey_set``). The instance may be unconfigured, stopped or
+        running; checking ``configured`` / ``logged_in`` is the caller's job.
+        """
+        self.require("signature.manage")
+        return self._runtime.signature.status()
+
+    def signature_qrcode(self) -> dict[str, Any]:
+        """The current QR/login result. Needs ``signature.manage``.
+
+        Contains ``qr`` (a PNG data URL when available), ``qr_url``, ``stage``,
+        ``uin``, ``logged_in``, ``online`` and ``error``. Treat the QR data as a
+        login credential: it is only available behind this permission.
+        """
+        self.require("signature.manage")
+        return self._runtime.signature.qrcode()
+
+    async def signature_configure(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Create or update the signature instance config. Needs ``signature.manage``.
+
+        ``config`` has the same fields as the WebUI's signature form (platform,
+        protocol, authorizekey, server_url, auto_login, status_command, advanced).
+        An omitted authorizekey keeps the stored one. The instance must be stopped;
+        otherwise the manager raises ``ConfigError``. Returns the new status.
+        """
+        self.require("signature.manage")
+        if not isinstance(config, dict):
+            raise ValueError("signature config must be an object")
+        await self._runtime.signature.save_config(config)
+        return self._runtime.signature.status()
+
+    async def signature_start(self) -> dict[str, Any]:
+        """Start the signature instance (begin QR login or resume the saved session). Needs ``signature.manage``."""
+        self.require("signature.manage")
+        await self._runtime.signature.start()
+        return self._runtime.signature.status()
+
+    async def signature_stop(self) -> dict[str, Any]:
+        """Stop the signature instance without deleting its config or session. Needs ``signature.manage``."""
+        self.require("signature.manage")
+        await self._runtime.signature.stop()
+        return self._runtime.signature.status()
+
+    async def signature_refresh_qr(self) -> dict[str, Any]:
+        """Refresh the login QR code while the instance is waiting for a scan. Needs ``signature.manage``."""
+        self.require("signature.manage")
+        await self._runtime.signature.refresh_qr()
+        return self._runtime.signature.status()
+
+    async def signature_delete(self) -> dict[str, Any]:
+        """Stop and delete the signature config and saved session. Needs ``signature.manage``.
+
+        The qskey and login session are removed from disk by the manager. Returns the
+        status afterwards (``configured`` will be false).
+        """
+        self.require("signature.manage")
+        await self._runtime.signature.delete()
+        return self._runtime.signature.status()
+
+    def signature_set_auto_login(self, enabled: bool) -> dict[str, Any]:
+        """Turn automatic signature login on or off. Needs ``signature.manage``."""
+        self.require("signature.manage")
+        self._runtime.signature.set_auto_login(bool(enabled))
+        return self._runtime.signature.status()
+
+    def signature_set_status_command(self, enabled: bool) -> dict[str, Any]:
+        """Turn the signature account's ``#QS`` responder on or off. Needs ``signature.manage``."""
+        self.require("signature.manage")
+        self._runtime.signature.set_status_command(bool(enabled))
+        return self._runtime.signature.status()
+
     # ----------------------------------------------------------------- status
 
     def runtime_info(self) -> dict[str, Any]:

@@ -54,8 +54,12 @@ QSICK 自己的重启仍通过原进程参数重启，因此 `--signature` 会�
 - 签名模式会跳过：
   - QSICK 的 QQ/pipe 运行时检查；
   - manager 的 `headlessClient/Pipe` / `headlessClient/LinuxQQ` 运行时步骤；
-  - QQ 客户端下载/校验、LinuxQQ 依赖安装和 quick-connect 的 Pipe 扫描。
+  - QQ 客户端下载/校验和 LinuxQQ 依赖安装。
   向导中的运行时步骤仍保留，会显示为“签名模式已跳过”。
+- 快速接入配置的账号选择在两种启动模式下都走 QSICK 的统一账号接口
+  `GET /account_list`，不再扫描 Pipe 目录，也不会在签名模式跳过。两个 manager 从
+  `qsick.json` 读取 `webui.host/port/access_token`，用 `X-Access-Token` 请求该接口，
+  只列出 `status == "online"` 的签名、pipe 与 headless 账号。
 
 ## 2. 签名实例
 
@@ -149,9 +153,20 @@ API 使用独立命名空间 `/api/signature-instance`，不复用旧的 `/api/a
 
 签名账号不仅出现在签名版块，还进入：
 
-- `Runtime.online_accounts()`（`kind = signature`）；
-- 网络配置页左侧账号栏；
+- `Runtime.account_list()` 的统一账号表（`type = signature`）；
+- `Runtime.online_accounts()`（`kind = signature`，是统一表的已登录切片）；
+- `GET /account_list`（供两个 manager 的快速接入与外部脚本使用，走 WebUI 鉴权）；
+- 网络配置页左侧账号栏（直接调用 `Runtime.account_list()`）；
 - 网络配置的账号作用域、#QS 应答和状态接口。
+
+统一账号表每行至少包含 `uin`、`type`、`status`，并带 `nickname`、`instance`、
+`session`、`session_id`、`logged_in`、`online`、`running`、`kicked`、`reason`、`phase`、`primary`；
+`account` / `kind` 保留为兼容别名。`status` 为 `online` / `offline` / `kicked`。
+同一个 QQ 号被多个来源报告时去重为一行，在线优先，其次按
+`signature > pipe > headless` 选择。
+
+插件也能观察签名实例的 `signature_login` / `signature_push` meta event，并通过
+`signature.manage` 权限控制实例；详见 [plugin-api.md](plugin-api.md)。
 
 消息事件以实例 id `signature` 发布到 Runtime，由 `InstanceHub` 建立该实例的
 MaxStore 数据库，并复用消息缓存和消息分发逻辑；不会为纯协议另写一套缓存。

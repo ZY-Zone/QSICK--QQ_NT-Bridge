@@ -63,6 +63,12 @@ def make_engine(
         reconnect_delay=0.01,
         sign_mode="off",
         enable_signer=False,
+        # UI-shaped layers default on in production; the synthetic login tests
+        # must not open real beacon/RDT/NTP network traffic.
+        ui_beacon=False,
+        ui_rdt=False,
+        ui_ntp=False,
+        ui_emoji=False,
         server_public_key=server.public_key,
         guid=TEST_GUID,
         device_name="QSICK-TEST",
@@ -826,6 +832,162 @@ async def test_keepalive_sends_alive_and_status_heartbeats(tmp_path: Path) -> No
         await engine.wait_done(timeout=5)
 
 
+async def test_default_msf_handshake_and_prelogin_startup_heartbeat(tmp_path: Path) -> None:
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48]) as server:
+        engine = make_engine(server, session_path, auto_login=False)
+        try:
+            engine.start()
+            await engine.wait_phase("qr_ready", timeout=5)
+            assert server.msf_handshakes >= 1
+            # SSO requests exclude the raw MSF preamble.  The first SSO frame
+            # must therefore be the startup heartbeat, before QR login.
+            assert server.commands()[0] == "Heartbeat.Alive"
+            observability = engine.snapshot()["observability"]
+            transport = observability["transport"]
+            assert transport["connect_mode"] == "msf"
+            assert transport["fallback_reason"] == ""
+            assert transport["msf_handshake"] is True
+            assert transport["msf_successes"] >= 1
+            alive = observability["heartbeats"]["alive"]
+            assert alive["attempts"] >= 1
+            assert alive["successes"] >= 1
+            assert alive["last_origin"] == "startup"
+            assert alive["last_rtt_ms"] is not None
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
+async def test_keepalive_observability_separates_alive_status_and_rtt(
+    tmp_path: Path,
+) -> None:
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=False,
+            alive_interval=0.1,
+            heartbeat_interval=1.0,
+        )
+        try:
+            engine.start()
+            await engine.wait_online(timeout=5)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5
+            alive_successes = 0
+            status_successes = 0
+            while loop.time() < deadline:
+                beats = engine.snapshot()["observability"]["heartbeats"]
+                alive_successes = beats["alive"]["successes"]
+                status_successes = beats["status"]["successes"]
+                if alive_successes >= 2 and status_successes >= 1:
+                    break
+                await asyncio.sleep(0.05)
+            beats = engine.snapshot()["observability"]["heartbeats"]
+            assert alive_successes >= 2
+            assert status_successes >= 1
+            assert beats["alive"]["last_origin"] in ("idle", "startup")
+            assert beats["status"]["last_origin"] == "scheduled"
+            assert beats["alive"]["last_rtt_ms"] is not None
+            assert beats["status"]["last_rtt_ms"] is not None
+            assert beats["alive"]["last_error"] == ""
+            assert beats["status"]["last_error"] == ""
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
+async def test_reconnect_observability_records_loss_and_failed_attempts(
+    tmp_path: Path,
+) -> None:
+    session_path = tmp_path / "session.json"
+    server = FakeQqServer(poll_states=[48, 0])
+    await server.start()
+    engine = make_engine(
+        server,
+        session_path,
+        auto_login=False,
+        reconnect_attempts=0,
+        reconnect_delay=0.01,
+        offline_retry_interval=0.05,
+    )
+    try:
+        engine.start()
+        await engine.wait_online(timeout=5)
+        await server.stop()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        reconnects: dict = {}
+        while loop.time() < deadline:
+            reconnects = engine.snapshot()["observability"]["reconnects"]
+            if reconnects["count"] >= 1 and reconnects["attempts"] >= 1:
+                break
+            await asyncio.sleep(0.05)
+        assert reconnects["count"] >= 1
+        assert reconnects["attempts"] >= 1
+        assert reconnects["last_reason"]
+        assert reconnects["last_at"] is not None
+    finally:
+        engine.stop()
+        await engine.wait_done(timeout=5)
+        await server.stop()
+
+
+class _FlakyTokenSigner:
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.attempts = 0
+
+    async def start_sec_token(self, **kwargs):
+        self.attempts += 1
+        if self.attempts <= self.failures:
+            raise SignerUnavailable("signing server unreachable: restarting")
+        return SecTokenChallenge(
+            id="", command="", body=b"", token=b"cached-after-restart"
+        )
+
+    async def sign(self, *args, **kwargs):
+        return SignResult(sign=b"\x01" * 96)
+
+    async def finish_sec_token(self, exchange_id, response, *, uin=0):
+        raise AssertionError("cached token should not need an O3 finish")
+
+
+async def test_transient_sec_token_failure_retries_faster_than_refresh_interval(
+    tmp_path: Path,
+) -> None:
+    signer = _FlakyTokenSigner(failures=2)
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine = make_engine(
+            server,
+            tmp_path / "session.json",
+            auto_login=False,
+            signer=signer,
+            sign_mode="auto",
+            enable_signer=True,
+            enable_sec_token=True,
+            sec_token_refresh_interval=5.0,
+            sec_token_retry_initial=0.05,
+            sec_token_retry_max=0.1,
+        )
+        try:
+            engine.start()
+            await engine.wait_online(timeout=5)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 2.0
+            while signer.attempts < 3 and loop.time() < deadline:
+                await asyncio.sleep(0.02)
+            assert signer.attempts >= 3
+            assert engine.client is not None
+            assert engine.client.sec_token == b"cached-after-restart"
+            assert engine._sec_token_retryable is False
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
 async def test_qr_poll_timeout_waits_for_refresh(tmp_path: Path) -> None:
     session_path = tmp_path / "session.json"
     async with FakeQqServer(poll_states=[48] * 100) as server:
@@ -923,6 +1085,7 @@ class _TokenBrokerSigner:
         self.finish_error = finish_error
         self.sign_calls: list[str] = []
         self.start_calls: list[dict] = []
+        self.start_device_infos: list[dict | None] = []
         self.finish_calls: list[dict] = []
 
     async def sign(self, command: str, sequence: int, body: bytes, **kwargs):
@@ -936,7 +1099,9 @@ class _TokenBrokerSigner:
         guid: str,
         qua: str,
         platform: str,
+        o3_device_info: dict | None = None,
     ) -> SecTokenChallenge:
+        self.start_device_infos.append(o3_device_info)
         self.start_calls.append(
             {
                 "uin": uin,
@@ -1014,6 +1179,15 @@ async def test_qr_login_acquires_sec_token_and_injects_it_into_next_sso_frame(
                 "platform": "linux",
             }
         ]
+        assert len(signer.start_device_infos) == 1
+        report = signer.start_device_infos[0]
+        assert report is not None
+        assert report["platform"] in {"linux", "windows", "macos", "unknown"}
+        if report["platform"] == "linux":
+            assert len(report["entries"]) == 55
+            assert [entry["id"] for entry in report["entries"]] == list(range(55))
+        else:
+            assert report["entries"] == []
         assert signer.finish_calls == [
             {
                 "id": "exchange-id",

@@ -1465,80 +1465,38 @@ def create_app(runtime: "Runtime") -> FastAPI:
         profiles = netprofiles.load(runtime.config)
         chat_protocols = netprofiles.chat_protocols()
 
-        # Accounts that may own network configs: only ones that are actually logged in.
-        #
-        # The list is built from live state rather than from the instance directory listing, because the
-        # question the operator is answering here is "which account's connections am I editing". Showing an
-        # instance that exists but has never logged in offers a page with nothing behind it -- no messages
-        # to route, no account to attribute them to.
-        #
-        # Two sources, both keyed by account number so that a pipe session and a headless instance running
-        # the same account are one entry rather than two:
-        #
-        #   pipe sessions     each has its own process and port; the account is whatever login-boot.json
-        #                     reports for that session
-        #   headless instances  the manager's own login state
-        #
-        # An account with no login is simply absent. An empty list is a valid state, not an error.
+        # Accounts that may own network configs. The runtime owns this table now: the
+        # signature instance, pipe sessions and headless logins are already merged and
+        # deduplicated there by uin. `/account_list` serves the same rows to the managers,
+        # so the network page and their quick-connect pickers cannot disagree about which
+        # accounts exist or what type/status they have.
         accounts: list[dict[str, Any]] = []
         seen_accounts: set[str] = set()
 
         try:
-            # The signature transport is not a pipe session; its single live
-            # account comes from the manager rather than from dll/<id>.
-            signature_row = runtime.signature.online_row()
-            if signature_row:
-                sig_uin = str(signature_row.get("qq") or "").strip()
-                if sig_uin and sig_uin not in seen_accounts:
-                    seen_accounts.add(sig_uin)
-                    accounts.append(signature_row)
-
-            # Pipe sessions: the same source the accounts page reads.
-            #
-            # `session_rows()` is the state the three-second poll last observed -- no probing here, so rendering
-            # this page cannot stall on a dead session the way one HTTP round trip per session would. It used to
-            # call `manager.live_sessions()`, which probes `login.info` for every session on every render: slow,
-            # and a session whose DLL was busy enough to miss the timeout silently dropped out of the column.
-            for row in runtime.session_rows():
-                info = row.get("account") or {}
-                uin = str(info.get("uin") or "").strip()
-                session_id = str(row.get("tmp_id") or "")
+            for entry in runtime.account_list():
+                uin = str(entry.get("uin") or entry.get("account") or "").strip()
                 if not uin or uin in seen_accounts:
                     continue
                 seen_accounts.add(uin)
+                kind = str(entry.get("type") or entry.get("kind") or "")
+                session_id = str(entry.get("session_id") or entry.get("session")
+                                 or entry.get("instance") or "")
+                label = f"{uin} · {kind}" if kind else str(entry.get("label") or uin)
+                if session_id and session_id != kind:
+                    label = f"{label} {session_id}"
                 accounts.append({
                     "id": uin,
                     "qq": uin,
-                    "label": f"{uin} · pipe {session_id}" if session_id else uin,
-                    "kind": "pipe",
+                    "label": label,
+                    "kind": kind,
                     "session": session_id,
-                    "logged_in": bool(row.get("logged_in")),
-                    "running": bool(row.get("running")),
-                    "nickname": str(info.get("nickname") or ""),
-                    "phase": str(row.get("phase") or ""),
-                })
-
-            # Headless instances: their login state lives in the runtime's own login registry, keyed by instance
-            # id. `instances()` only knows what `instance.json` says, so asking it for a login state always
-            # answered "not logged in" -- that is the half that was missing, not a stray condition.
-            for instance in _headless().instances():
-                instance_id = str(instance.get("id") or "")
-                state = runtime._logins.get(instance_id)
-                uin = str((state.uin if state else "") or instance.get("qq") or "").strip()
-                logged_in = bool(getattr(state, "logged_in", False))
-                if not uin or uin == "0" or not logged_in or uin in seen_accounts:
-                    continue
-                seen_accounts.add(uin)
-                accounts.append({
-                    "id": uin,
-                    "qq": uin,
-                    "label": f"{uin} · headless {instance_id}",
-                    "kind": "headless",
-                    "session": instance_id,
-                    "logged_in": True,
-                    "running": True,
-                    "nickname": str(getattr(state, "nickname", "") or ""),
-                    "phase": "",
+                    "logged_in": bool(entry.get("logged_in")),
+                    "running": bool(entry.get("running")),
+                    "nickname": str(entry.get("nickname") or ""),
+                    "phase": str(entry.get("phase") or ""),
+                    "status": str(entry.get("status") or ""),
+                    "online": bool(entry.get("online")),
                 })
         except Exception:  # noqa: BLE001 - the page must render even if state cannot be read
             accounts = []
@@ -1563,8 +1521,6 @@ def create_app(runtime: "Runtime") -> FastAPI:
                 })
         except Exception:  # noqa: BLE001 - a broken store must not blank the page
             pass
-
-        accounts.sort(key=lambda item: (not item["logged_in"], item["kind"] != "pipe", item["id"]))
 
         selected = str(account or "").strip()
         known = {entry["id"] for entry in accounts}
@@ -3274,6 +3230,21 @@ tick(); setInterval(tick, 2000);
                 "messages": [m.to_dict() for m in model["messages"]],
             }
         )
+
+    @app.get("/account_list")
+    async def account_list_api(request: Request) -> JSONResponse:
+        """The runtime's unified account table, for the managers and local scripts.
+
+        Deliberately outside ``/api/``: the managers and older scripts address this path
+        directly. It still uses the same WebUI gate as every other page and endpoint, so a
+        token or password session is required exactly when the WebUI itself is protected.
+        The response is always JSON, including the 401, so a manager can tell an auth
+        failure apart from a redirect to the login page.
+        """
+        if not authorized(request):
+            return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+        accounts = runtime.account_list()
+        return JSONResponse({"ok": True, "accounts": accounts, "count": len(accounts)})
 
     @app.get("/healthz")
     async def healthz() -> PlainTextResponse:

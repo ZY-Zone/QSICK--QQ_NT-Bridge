@@ -277,6 +277,7 @@ class SignerClient:
         guid: str,
         qua: str | None = None,
         platform: str | None = None,
+        o3_device_info: dict[str, Any] | None = None,
     ) -> SecTokenChallenge:
         """Ask QSICK-sign for an O3 request, or reuse a warm wrapper token.
 
@@ -296,6 +297,8 @@ class SignerClient:
         }
         if self.qskey:
             payload["qskey"] = self.qskey
+        if o3_device_info is not None:
+            payload["o3_device_info"] = o3_device_info
         value = await self._post_token_value(self._token_request_url, payload)
         token_hex = value.get("sec_token")
         cached = value.get("cached") is True

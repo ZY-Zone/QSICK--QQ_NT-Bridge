@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import dataclasses
 import inspect
 import logging
@@ -61,16 +62,61 @@ from .errors import (
     WtLoginError,
 )
 from .session import SessionCredentials, SessionData, SessionStore
+from .device_info import host_platform, report_o3_device_info
 from .messaging import MSG_PUSH_COMMAND, PUSH_PARAMS_COMMAND, MessageLayer
 from .qzone import QzoneCredentials
 from .signer import DEFAULT_QQ_VERSION, DEFAULT_QUA, DEFAULT_SIGN_SERVER, SignerClient
 from .signer import normalize_platform, normalize_protocol
 from .sso import AppProfile, SsoResponse
 from .transport import QqSsoClient, TransportClosed
+from .ui_realism import UiRealismLayer
 from .wtlogin import SERVER_PUBLIC_KEY, LoginCredentials, QrStateInfo
 
 logger = logging.getLogger(__name__)
 SEC_TOKEN_COMMAND = "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"
+
+
+def _split_config_items(value: Any) -> tuple[str, ...]:
+    """Split newline/comma-separated advanced options into trimmed values."""
+
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        chunks = value.replace("\r", "\n").replace(",", "\n").splitlines()
+        return tuple(chunk.strip() for chunk in chunks if chunk.strip())
+    if isinstance(value, (bytes, bytearray)):
+        return _split_config_items(bytes(value).decode("utf-8", "replace"))
+    try:
+        return tuple(str(item).strip() for item in value if str(item).strip())
+    except TypeError:
+        return (str(value).strip(),) if str(value).strip() else ()
+
+
+def _parse_ports(value: Any) -> tuple[int, ...]:
+    candidates: list[int] = []
+    for item in _split_config_items(value):
+        try:
+            port = int(item)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("QQ port candidates must be integers") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError(f"invalid QQ port: {port}")
+        if port not in candidates:
+            candidates.append(port)
+    return tuple(candidates)
+
+
+def _heartbeat_metrics() -> dict[str, Any]:
+    return {
+        "attempts": 0,
+        "successes": 0,
+        "failures": 0,
+        "last_rtt_ms": None,
+        "last_attempt_at": None,
+        "last_success_at": None,
+        "last_error": "",
+        "last_origin": "",
+    }
 
 
 @dataclasses.dataclass(slots=True)
@@ -90,14 +136,28 @@ class EngineConfig:
     #: The wrapper returns its cached token when it is still valid and emits a
     #: new O3 request only when it wants one.  0 disables the periodic check.
     sec_token_refresh_interval: float = 300.0
+    #: A transient signer restart/rejection (offline, 409, 5xx) is retried with
+    #: bounded exponential backoff instead of waiting a full refresh interval.
+    sec_token_retry_initial: float = 5.0
+    sec_token_retry_max: float = 120.0
     host: str = "msfwifi.3g.qq.com"
     port: int = 8080
+    #: Ordered candidates.  Empty means the legacy port alone when it is
+    #: explicitly overridden, otherwise the official 8080/80 pair.
+    ports: tuple[int, ...] = ()
+    msf_handshake: bool = True
+    msf_handshake_timeout: float = 3.0
     connect_timeout: float = 10.0
     request_timeout: float = 30.0
     qr_poll_interval: float = 2.0
     qr_timeout: float = 300.0
     qr_ttl: float = 120.0
     alive_interval: float = 10.0
+    startup_heartbeat: bool = True
+    startup_heartbeat_timeout: float = 5.0
+    #: Empty-channel trigger: defer the next alive heartbeat while traffic is
+    #: flowing, but never beyond two alive intervals.
+    alive_idle_reset: bool = True
     heartbeat_interval: float = 270.0
     #: Fast retries after a network-level loss, then one every offline interval.
     reconnect_attempts: int = 3
@@ -106,6 +166,31 @@ class EngineConfig:
     device_name: str = ""
     guid: bytes | None = None
     server_public_key: bytes | None = None
+    # ---- UI layers: 5.1/5.3 on; 5.2 incomplete/no-value and off; 5.4 opt-in ----
+    ui_beacon: bool = True
+    ui_beacon_host: str = "otheve.beacon.qq.com"
+    ui_beacon_interval: float = 300.0
+    ui_beacon_transports: str = "h2,h3"
+    ui_beacon_path: str = "/analytics/v2_upload"
+    ui_beacon_appkey: str = "0WEB0C0CG154MK0F"
+    #: INCOMPLETE, NO PRACTICAL VALUE (5.2 RDT/CDN).  Without a server-issued
+    #: resource URL this only opens an idle TLS connection; it is disabled by
+    #: default and retained for research/compatibility only.
+    ui_rdt: bool = False
+    #: Captured RDT/CDN edge used only by the incomplete 5.2 TLS probe.
+    #: RDT is an HTTPS resource CDN, not a private framed transport; a bare
+    #: label cannot issue a valid resource request.  Override with the complete
+    #: service-assigned hostname when QQ returns a different one.
+    ui_rdt_host: str = "4ff30be4836fd42ffff991e02d08fb8a.rdt.tfogc.com"
+    ui_rdt_keepalive: float = 60.0
+    ui_ntp: bool = True
+    ui_ntp_server: str = "106.55.184.199"
+    ui_emoji: bool = False
+    ui_emoji_source: str = ""
+    ui_emoji_urls: tuple[str, ...] = ()
+    ui_emoji_cache_dir: str = ""
+    ui_emoji_min_bytes: int = 1048576
+    ui_network_timeout: float = 10.0
 
     @classmethod
     def from_source(cls, source: Any = None) -> "EngineConfig":
@@ -148,21 +233,55 @@ class EngineConfig:
                 "sec_token_refresh_interval",
                 "host",
                 "port",
+                "ports",
                 "connect_timeout",
                 "request_timeout",
                 "qr_poll_interval",
                 "qr_timeout",
                 "qr_ttl",
                 "alive_interval",
+                "alive_idle_reset",
                 "heartbeat_interval",
                 "reconnect_attempts",
                 "reconnect_delay",
                 "offline_retry_interval",
                 "device_name",
+                "startup_heartbeat",
+                "startup_heartbeat_timeout",
+                "ui_beacon",
+                "ui_beacon_host",
+                "ui_beacon_interval",
+                "ui_beacon_transports",
+                "ui_beacon_path",
+                "ui_beacon_appkey",
+                "ui_rdt",
+                "ui_rdt_host",
+                "ui_rdt_keepalive",
+                "ui_ntp",
+                "ui_ntp_server",
+                "ui_emoji",
+                "ui_emoji_source",
+                "ui_emoji_cache_dir",
+                "ui_emoji_min_bytes",
+                "ui_network_timeout",
+                "msf_handshake",
+                "msf_handshake_timeout",
             )
+            if "msf_ports" in raw:
+                kwargs["ports"] = raw["msf_ports"]
+            elif "msf_ports" in advanced:
+                kwargs["ports"] = advanced["msf_ports"]
+            if "ui_emoji_urls" in raw:
+                kwargs["ui_emoji_urls"] = _split_config_items(raw["ui_emoji_urls"])
+            elif "ui_emoji_urls" in advanced:
+                kwargs["ui_emoji_urls"] = _split_config_items(
+                    advanced["ui_emoji_urls"]
+                )
             for name in optional_fields:
                 if name in raw:
                     kwargs[name] = raw[name]
+                elif name in advanced:
+                    kwargs[name] = advanced[name]
             guid = raw.get("guid")
             if isinstance(guid, str) and guid.strip():
                 try:
@@ -186,6 +305,12 @@ class EngineConfig:
         qua = ""
         proxy = ""
         advanced = getattr(source, "advanced", None)
+
+        def advanced_value(name: str, default: Any) -> Any:
+            if advanced is None:
+                return default
+            return getattr(advanced, name, default)
+
         if advanced is not None:
             getter = getattr(advanced, "effective_qq_version", None)
             try:
@@ -219,6 +344,35 @@ class EngineConfig:
             sec_token_refresh_interval=float(
                 getattr(source, "sec_token_refresh_interval", 300.0)
             ),
+            startup_heartbeat=bool(advanced_value("startup_heartbeat", True)),
+            msf_handshake=bool(advanced_value("msf_handshake", True)),
+            msf_handshake_timeout=advanced_value("msf_handshake_timeout", 3.0),
+            ports=advanced_value("msf_ports", "8080,80"),
+            ui_beacon=bool(advanced_value("ui_beacon", False)),
+            ui_beacon_host=advanced_value(
+                "ui_beacon_host", "otheve.beacon.qq.com"
+            ),
+            ui_beacon_interval=advanced_value("ui_beacon_interval", 300.0),
+            ui_beacon_transports=advanced_value("ui_beacon_transports", "h2,h3"),
+            ui_beacon_path=advanced_value(
+                "ui_beacon_path", "/analytics/v2_upload"
+            ),
+            ui_beacon_appkey=advanced_value(
+                "ui_beacon_appkey", "0WEB0C0CG154MK0F"
+            ),
+            ui_rdt=bool(advanced_value("ui_rdt", False)),
+            ui_rdt_host=advanced_value("ui_rdt_host", ""),
+            ui_rdt_keepalive=advanced_value("ui_rdt_keepalive", 60.0),
+            ui_ntp=bool(advanced_value("ui_ntp", False)),
+            ui_ntp_server=advanced_value("ui_ntp_server", "106.55.184.199"),
+            ui_emoji=bool(advanced_value("ui_emoji", False)),
+            ui_emoji_source=advanced_value("ui_emoji_source", ""),
+            ui_emoji_urls=_split_config_items(
+                advanced_value("ui_emoji_urls", ())
+            ),
+            ui_emoji_cache_dir=advanced_value("ui_emoji_cache_dir", ""),
+            ui_emoji_min_bytes=advanced_value("ui_emoji_min_bytes", 1048576),
+            ui_network_timeout=advanced_value("ui_network_timeout", 10.0),
         ).normalized()
 
     def normalized(self) -> "EngineConfig":
@@ -248,15 +402,70 @@ class EngineConfig:
         self.sec_token_refresh_interval = max(
             0.0, float(self.sec_token_refresh_interval)
         )
-        self.port = int(self.port)
+        self.sec_token_retry_initial = max(
+            0.01, float(self.sec_token_retry_initial)
+        )
+        self.sec_token_retry_max = max(
+            self.sec_token_retry_initial, float(self.sec_token_retry_max)
+        )
+        port = int(self.port)
+        if not 0 <= port <= 65535:
+            raise ValueError(f"invalid QQ port: {self.port!r}")
+        parsed_ports = _parse_ports(self.ports)
+        if not parsed_ports:
+            parsed_ports = (port, 80) if port == 8080 else (port,)
+        self.ports = parsed_ports
+        self.port = port
+        self.msf_handshake = bool(self.msf_handshake)
+        self.msf_handshake_timeout = max(0.05, float(self.msf_handshake_timeout))
+        self.connect_timeout = max(0.05, float(self.connect_timeout))
+        self.request_timeout = max(0.05, float(self.request_timeout))
         self.qr_poll_interval = max(0.01, float(self.qr_poll_interval))
         self.qr_timeout = max(1.0, float(self.qr_timeout))
         self.qr_ttl = max(1.0, float(self.qr_ttl))
         self.alive_interval = max(0.1, float(self.alive_interval))
+        self.startup_heartbeat = bool(self.startup_heartbeat)
+        self.startup_heartbeat_timeout = max(
+            0.05, float(self.startup_heartbeat_timeout)
+        )
+        self.alive_idle_reset = bool(self.alive_idle_reset)
         self.heartbeat_interval = max(1.0, float(self.heartbeat_interval))
         self.reconnect_attempts = max(0, int(self.reconnect_attempts))
         self.reconnect_delay = max(0.0, float(self.reconnect_delay))
         self.offline_retry_interval = max(0.0, float(self.offline_retry_interval))
+        self.ui_beacon = bool(self.ui_beacon)
+        self.ui_beacon_host = str(self.ui_beacon_host or "").strip()
+        if self.ui_beacon and not self.ui_beacon_host:
+            raise ValueError("ui_beacon requires ui_beacon_host")
+        self.ui_beacon_interval = max(1.0, float(self.ui_beacon_interval))
+        transports = {
+            part.strip().lower()
+            for part in str(self.ui_beacon_transports).split(",")
+            if part.strip()
+        }
+        if not transports or not transports <= {"h2", "h3"}:
+            raise ValueError("ui_beacon_transports must be a subset of h2,h3")
+        self.ui_beacon_transports = ",".join(sorted(transports))
+        path = str(self.ui_beacon_path or "/analytics/v2_upload").strip()
+        self.ui_beacon_path = path if path.startswith("/") else "/" + path
+        self.ui_beacon_appkey = str(self.ui_beacon_appkey or "").strip()
+        self.ui_rdt = bool(self.ui_rdt)
+        self.ui_rdt_host = str(self.ui_rdt_host or "").strip()
+        if self.ui_rdt and not self.ui_rdt_host:
+            raise ValueError("ui_rdt requires ui_rdt_host")
+        self.ui_rdt_keepalive = max(1.0, float(self.ui_rdt_keepalive))
+        self.ui_ntp = bool(self.ui_ntp)
+        self.ui_ntp_server = str(self.ui_ntp_server or "").strip()
+        if self.ui_ntp and not self.ui_ntp_server:
+            raise ValueError("ui_ntp requires ui_ntp_server")
+        self.ui_emoji = bool(self.ui_emoji)
+        self.ui_emoji_source = str(self.ui_emoji_source or "").strip()
+        self.ui_emoji_urls = tuple(
+            item for item in _split_config_items(self.ui_emoji_urls) if item
+        )
+        self.ui_emoji_cache_dir = str(self.ui_emoji_cache_dir or "").strip()
+        self.ui_emoji_min_bytes = max(0, int(self.ui_emoji_min_bytes))
+        self.ui_network_timeout = max(0.05, float(self.ui_network_timeout))
         return self
 
 
@@ -318,6 +527,8 @@ class QrLoginEngine:
         self._on_event = on_event
         self._provided_signer = signer
         self._active_signer: SignerClient | None = None
+        self._sec_token_retryable = False
+        self._sec_token_last_error = ""
 
         guid = self.config.guid
         if not guid or len(guid) != 16:
@@ -328,6 +539,71 @@ class QrLoginEngine:
         )
 
         self._lock = threading.RLock()
+        self._observability: dict[str, Any] = {
+            "transport": {
+                "host": self.config.host,
+                "configured_ports": list(self.config.ports),
+                "msf_handshake": self.config.msf_handshake,
+                "connect_mode": "not-connected",
+                "endpoint": "",
+                "fallback_reason": "",
+                "connect_attempts": 0,
+                "msf_attempts": 0,
+                "msf_successes": 0,
+                "msf_fallbacks": 0,
+                "last_handshake_error": "",
+            },
+            "heartbeats": {
+                "alive": _heartbeat_metrics(),
+                "status": _heartbeat_metrics(),
+            },
+            "reconnects": {
+                "count": 0,
+                "attempts": 0,
+                "successes": 0,
+                "failures": 0,
+                "last_at": None,
+                "last_reason": "",
+                "last_error": "",
+            },
+            "ui_realism": {
+                "beacon": {
+                    "attempts": 0,
+                    "successes": 0,
+                    "failures": 0,
+                    "last_at": None,
+                    "last_error": "",
+                },
+                "rdt": {
+                    "connects": 0,
+                    "disconnects": 0,
+                    "failures": 0,
+                    "connected": False,
+                    "last_at": None,
+                    "last_error": "",
+                    "host": self.config.ui_rdt_host,
+                },
+                "ntp": {
+                    "queries": 0,
+                    "successes": 0,
+                    "failures": 0,
+                    "last_rtt_ms": None,
+                    "last_at": None,
+                    "last_error": "",
+                },
+                "emoji": {
+                    "scans": 0,
+                    "copied": 0,
+                    "downloaded": 0,
+                    "deduplicated": 0,
+                    "skipped": 0,
+                    "bytes": 0,
+                    "last_at": None,
+                    "last_error": "",
+                    "completed": False,
+                },
+            },
+        }
         self._state: dict[str, Any] = {
             "running": False,
             "phase": "idle",
@@ -354,6 +630,7 @@ class QrLoginEngine:
             "started_at": None,
             "updated_at": int(time.time()),
             "starts": 0,
+            "observability": copy.deepcopy(self._observability),
         }
         self._task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -366,6 +643,7 @@ class QrLoginEngine:
         self._callback_tasks: set[asyncio.Task[Any]] = set()
         self._incoming: asyncio.Queue[SsoResponse] = asyncio.Queue()
         self._closed_for_good = False
+        self._ui_realism: Any = None
         self._messages = MessageLayer(self.profile, self._emit_message_event)
         self._directory = Directory(self.profile, uid_lookup=self._messages.uid_by_uin.get)
         self._messages.uid_resolver = self._directory.resolve_uid
@@ -376,11 +654,146 @@ class QrLoginEngine:
             self._messages, self._directory
         )
         self._qzone = QzoneCredentials()
+        self._ui_realism = UiRealismLayer(
+            self.config,
+            self.session_path.parent / "ui-emoji-cache",
+            self._record_ui,
+        )
 
     # ------------------------------------------------------------------ state
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return dict(self._state)
+
+    def observability(self) -> dict[str, Any]:
+        """Return a detached copy of the heartbeat/transport diagnostics."""
+
+        with self._lock:
+            return copy.deepcopy(self._observability)
+
+    def _publish_observability(self) -> None:
+        with self._lock:
+            snapshot = copy.deepcopy(self._observability)
+        # Child tasks (UI layers) and the engine's own online tasks may update
+        # metrics.  State changes stay serialized by _update_state's lock.
+        self._update_state({"observability": snapshot})
+
+    def _record_transport(self, client: QqSsoClient) -> None:
+        transport = client.transport
+        with self._lock:
+            self._observability["transport"] = {
+                "host": self.config.host,
+                "configured_ports": list(self.config.ports),
+                "msf_handshake": self.config.msf_handshake,
+                "connect_mode": transport.connect_mode,
+                "endpoint": transport.endpoint,
+                "fallback_reason": transport.fallback_reason,
+                "connect_attempts": transport.connect_attempts,
+                "msf_attempts": transport.msf_attempts,
+                "msf_successes": transport.msf_successes,
+                "msf_fallbacks": transport.msf_fallbacks,
+                "last_handshake_error": transport.last_handshake_error,
+            }
+        self._publish_observability()
+
+    def _record_heartbeat(
+        self,
+        kind: str,
+        *,
+        ok: bool,
+        rtt_ms: float,
+        origin: str,
+        error: str = "",
+    ) -> None:
+        now = int(time.time())
+        with self._lock:
+            entry = self._observability["heartbeats"][kind]
+            entry["attempts"] += 1
+            entry["last_rtt_ms"] = round(rtt_ms, 3)
+            entry["last_attempt_at"] = now
+            entry["last_origin"] = origin
+            if ok:
+                entry["successes"] += 1
+                entry["last_success_at"] = now
+                entry["last_error"] = ""
+            else:
+                entry["failures"] += 1
+                entry["last_error"] = error[:240] or "heartbeat failed"
+        self._publish_observability()
+
+    async def _observed_heartbeat(
+        self,
+        kind: str,
+        origin: str,
+        call: Callable[[], Any],
+        *,
+        timeout: float | None = None,
+    ) -> SsoResponse:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            pending = call()
+            response = (
+                await asyncio.wait_for(pending, timeout)
+                if timeout is not None
+                else await pending
+            )
+        except Exception as exc:  # noqa: BLE001 - recorded then propagated
+            self._record_heartbeat(
+                kind,
+                ok=False,
+                rtt_ms=(loop.time() - started) * 1000.0,
+                origin=origin,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            raise
+        ok = response.ret_code == 0
+        self._record_heartbeat(
+            kind,
+            ok=ok,
+            rtt_ms=(loop.time() - started) * 1000.0,
+            origin=origin,
+            error="" if ok else f"ret_code={response.ret_code} {response.extra}".strip(),
+        )
+        return response
+
+    def _record_reconnect(
+        self, kind: str, *, reason: str = "", error: str = ""
+    ) -> None:
+        now = int(time.time())
+        with self._lock:
+            entry = self._observability["reconnects"]
+            if kind == "lost":
+                entry["count"] += 1
+                entry["last_reason"] = reason[:240]
+                entry["last_at"] = now
+            elif kind == "attempt":
+                entry["attempts"] += 1
+            elif kind == "success":
+                entry["successes"] += 1
+            elif kind == "failure":
+                entry["failures"] += 1
+                entry["last_error"] = error[:240]
+        self._publish_observability()
+
+    def _record_ui(self, layer: str, **changes: Any) -> None:
+        """Merge one opt-in UI-layer metric update and publish it."""
+
+        with self._lock:
+            entry = self._observability["ui_realism"][layer]
+            for key, value in changes.items():
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and key in entry
+                    and isinstance(entry.get(key), (int, float))
+                    and not isinstance(entry.get(key), bool)
+                ):
+                    entry[key] = entry.get(key, 0) + value
+                else:
+                    entry[key] = value
+            entry["last_at"] = int(time.time())
+        self._publish_observability()
 
     @property
     def status(self) -> dict[str, Any]:
@@ -1218,6 +1631,9 @@ class QrLoginEngine:
             sign_mode=self.config.sign_mode,
             host=self.config.host,
             port=self.config.port,
+            ports=self.config.ports,
+            msf_handshake=self.config.msf_handshake,
+            msf_handshake_timeout=self.config.msf_handshake_timeout,
             guid=guid,
             device_name=device_name,
             uid=uid,
@@ -1230,8 +1646,37 @@ class QrLoginEngine:
             request_timeout=self.config.request_timeout,
             server_public_key=self.config.server_public_key or SERVER_PUBLIC_KEY,
         )
-        await client.connect()
+        try:
+            await client.connect()
+        except Exception:
+            self._record_transport(client)
+            raise
+        self._record_transport(client)
+        await self._startup_heartbeat(client)
         return client
+
+    async def _startup_heartbeat(self, client: QqSsoClient) -> None:
+        """Best-effort Heartbeat.Alive immediately after connecting.
+
+        Official QQ sends its first heartbeat before the QR login completes.
+        A rejected or slow startup heartbeat is diagnostic only: the existing
+        login path remains authoritative and still reports real transport
+        failures.
+        """
+
+        if not self.config.startup_heartbeat:
+            return
+        try:
+            await self._observed_heartbeat(
+                "alive",
+                "startup",
+                client.heartbeat_alive,
+                timeout=self.config.startup_heartbeat_timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pre-login probe is optional
+            logger.warning("startup Heartbeat.Alive failed: %s", exc)
 
     async def _close_client(self, client: QqSsoClient | None) -> None:
         if client is None:
@@ -1395,6 +1840,8 @@ class QrLoginEngine:
         live client and is refreshed on the next login/auto-login.
         """
 
+        self._sec_token_retryable = False
+        self._sec_token_last_error = ""
         if (
             not self.config.enable_sec_token
             or self.config.enable_signer is False
@@ -1410,16 +1857,26 @@ class QrLoginEngine:
         if not callable(starter) or not callable(finisher):
             return False
         try:
+            o3_device_info = report_o3_device_info(client.guid)
+        except Exception as exc:  # noqa: BLE001 - host collection is best effort
+            logger.warning("O3 host device-info collection failed: %s", exc)
+            o3_device_info = {"platform": host_platform(), "entries": []}
+        try:
             challenge = await starter(
                 uin=client.uin,
                 guid=client.guid.hex(),
                 qua=self.profile.qua,
                 platform=self.profile.platform,
+                o3_device_info=o3_device_info,
             )
         except SignerUnavailable as exc:
             logger.debug("sec-token exchange unavailable: %s", exc)
+            self._sec_token_retryable = True
+            self._sec_token_last_error = str(exc)
             return False
         except SignerError as exc:
+            self._sec_token_retryable = self._signer_error_retryable(exc)
+            self._sec_token_last_error = str(exc)
             if exc.status in (404, 405, 501):
                 logger.debug("signing server does not expose sec-token exchange: %s", exc)
             else:
@@ -1427,6 +1884,8 @@ class QrLoginEngine:
             return False
         except Exception as exc:  # noqa: BLE001 - optional feature
             logger.warning("sec-token exchange start failed: %s", exc)
+            self._sec_token_retryable = True
+            self._sec_token_last_error = f"{type(exc).__name__}: {exc}"
             return False
         if challenge.token:
             client.update_credentials(sec_token=challenge.token)
@@ -1434,11 +1893,16 @@ class QrLoginEngine:
                 "signature SecToken reused from signer cache (%d bytes)",
                 len(challenge.token),
             )
+            self._sec_token_retryable = False
+            self._sec_token_last_error = ""
             return True
         if challenge.command != SEC_TOKEN_COMMAND:
             logger.warning(
                 "signing server returned an unexpected sec-token command: %s",
                 challenge.command,
+            )
+            self._sec_token_last_error = (
+                f"unexpected sec-token command {challenge.command}"
             )
             return False
         try:
@@ -1452,29 +1916,52 @@ class QrLoginEngine:
             )
         except Exception as exc:  # noqa: BLE001 - token is best-effort
             logger.warning("sec-token O3 request failed: %s", exc)
+            self._sec_token_retryable = True
+            self._sec_token_last_error = f"{type(exc).__name__}: {exc}"
             return False
         if response.ret_code != 0:
             logger.warning(
                 "sec-token O3 request rejected: retCode %s", response.ret_code
             )
+            self._sec_token_retryable = True
+            self._sec_token_last_error = f"O3 retCode {response.ret_code}"
             return False
         if not response.payload:
             logger.warning("sec-token O3 response was empty")
+            self._sec_token_retryable = True
+            self._sec_token_last_error = "empty O3 response"
             return False
         try:
             token = await finisher(challenge.id, response.payload, uin=client.uin)
         except SignerError as exc:
             logger.warning("sec-token exchange finish failed: %s", exc)
+            self._sec_token_retryable = self._signer_error_retryable(exc)
+            self._sec_token_last_error = str(exc)
             return False
         except Exception as exc:  # noqa: BLE001 - optional feature
             logger.warning("sec-token exchange finish failed: %s", exc)
+            self._sec_token_retryable = True
+            self._sec_token_last_error = f"{type(exc).__name__}: {exc}"
             return False
         if not token:
             logger.warning("sec-token exchange returned an empty token")
+            self._sec_token_retryable = True
+            self._sec_token_last_error = "empty SecToken"
             return False
         client.update_credentials(sec_token=token)
         logger.info("signature SecToken acquired (%d bytes)", len(token))
+        self._sec_token_retryable = False
+        self._sec_token_last_error = ""
         return True
+
+    @staticmethod
+    def _signer_error_retryable(error: SignerError) -> bool:
+        if isinstance(error, SignerUnavailable):
+            return True
+        status = error.status
+        if status in (408, 409, 425, 429):
+            return True
+        return status is not None and status >= 500
 
     def _sec_token_refresh_enabled(self) -> bool:
         return bool(
@@ -1488,9 +1975,42 @@ class QrLoginEngine:
     async def _token_refresh_loop(self, client: QqSsoClient) -> None:
         """Periodically let the wrapper decide whether its token needs renewal."""
 
+        interval = self.config.sec_token_refresh_interval
+        backoff = max(
+            0.01,
+            min(self.config.sec_token_retry_initial, interval),
+        )
+        retry_cap = max(backoff, min(self.config.sec_token_retry_max, interval))
+        # Login/reconnect performs one immediate acquisition before starting
+        # this loop.  Honour its transient failure through the same short
+        # backoff instead of waiting a full refresh interval first.
+        next_delay = (
+            max(0.01, min(backoff, retry_cap))
+            if self._sec_token_retryable
+            else interval
+        )
         while True:
-            await asyncio.sleep(self.config.sec_token_refresh_interval)
-            await self._try_acquire_sec_token(client)
+            await asyncio.sleep(next_delay)
+            ok = await self._try_acquire_sec_token(client)
+            if ok:
+                backoff = max(
+                    0.01,
+                    min(self.config.sec_token_retry_initial, interval),
+                )
+                next_delay = interval
+                continue
+            if self._sec_token_retryable:
+                next_delay = max(0.01, min(backoff, retry_cap))
+                logger.info(
+                    "sec-token refresh will retry in %.2fs", next_delay
+                )
+                backoff = min(retry_cap, max(backoff * 2.0, 0.02))
+            else:
+                next_delay = interval
+                backoff = max(
+                    0.01,
+                    min(self.config.sec_token_retry_initial, interval),
+                )
 
     async def _mark_online(self, client: QqSsoClient, nickname: str | None) -> None:
         session = self._session_data
@@ -1768,6 +2288,12 @@ class QrLoginEngine:
         while True:
             keepalive = asyncio.create_task(self._keepalive(current))
             monitor = asyncio.create_task(self._monitor(current))
+            ui_task: asyncio.Task[Any] | None = None
+            if self._ui_realism.enabled:
+                ui_task = asyncio.create_task(
+                    self._ui_realism.run(str(current.uin or self._state.get("uin") or 0)),
+                    name="qsick-ui-realism",
+                )
             tasks = [keepalive, monitor]
             if self._sec_token_refresh_enabled():
                 tasks.append(
@@ -1814,6 +2340,10 @@ class QrLoginEngine:
                     if not task.done():
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                if ui_task is not None and not ui_task.done():
+                    ui_task.cancel()
+                if ui_task is not None:
+                    await asyncio.gather(ui_task, return_exceptions=True)
 
             if isinstance(outcome, _Kicked):
                 reason = ": ".join(part for part in (outcome.title, outcome.info) if part) or "kicked"
@@ -1885,6 +2415,7 @@ class QrLoginEngine:
             logger.warning(
                 "signature connection lost; staying logged in offline: %s", reason
             )
+            self._record_reconnect("lost", reason=reason)
             # The old socket is unusable, and leaving it on the engine would
             # make online-only calls look as if they still had a client.
             self._client = None
@@ -1892,6 +2423,7 @@ class QrLoginEngine:
             attempt = 0
             while True:
                 attempt += 1
+                self._record_reconnect("attempt")
                 if attempt <= self.config.reconnect_attempts:
                     delay = self.config.reconnect_delay * attempt
                 else:
@@ -1912,10 +2444,12 @@ class QrLoginEngine:
                         attempt,
                         exc,
                     )
+                    self._record_reconnect("failure", error=str(exc))
                     await self._close_client(new_client)
                     new_client = None
                     continue
                 except LoginRejected:
+                    self._record_reconnect("failure", error="stored session rejected")
                     await self._close_client(new_client)
                     new_client = None
                     self._set_state(
@@ -1946,28 +2480,52 @@ class QrLoginEngine:
                 logger.info(
                     "signature connection restored after %s reconnect attempt(s)", attempt
                 )
+                self._record_reconnect("success")
                 break
 
     async def _keepalive(self, client: QqSsoClient) -> None:
         loop = asyncio.get_running_loop()
         alive_interval = self.config.alive_interval
         status_interval = self.config.heartbeat_interval
-        next_alive = loop.time() + alive_interval
+        last_alive = loop.time()
         next_status = loop.time() + status_interval
         while True:
-            wait = min(next_alive, next_status) - loop.time()
+            now = loop.time()
+            if self.config.alive_idle_reset:
+                # Like official QQ, channel activity postpones an idle
+                # Heartbeat.Alive.  A hard two-interval cap keeps the online
+                # session alive under a continuous stream of messages.
+                activity_due = (
+                    max(last_alive, client.transport.last_activity) + alive_interval
+                )
+                due_alive = min(
+                    activity_due,
+                    last_alive + alive_interval * 2.0,
+                )
+            else:
+                due_alive = last_alive + alive_interval
+            wait = min(due_alive, next_status) - now
             if wait > 0:
                 await asyncio.sleep(wait)
             now = loop.time()
-            if now >= next_alive:
-                response = await client.heartbeat_alive()
+            if now >= due_alive:
+                response = await self._observed_heartbeat(
+                    "alive",
+                    "idle",
+                    client.heartbeat_alive,
+                )
                 if response.ret_code != 0:
                     raise _InvalidSession(
                         f"Heartbeat.Alive rejected: {response.extra or response.ret_code}"
                     )
-                next_alive = loop.time() + alive_interval
-            if loop.time() >= next_status:
-                response = await client.heartbeat_status()
+                last_alive = loop.time()
+            now = loop.time()
+            if now >= next_status:
+                response = await self._observed_heartbeat(
+                    "status",
+                    "scheduled",
+                    client.heartbeat_status,
+                )
                 if response.ret_code != 0:
                     raise _InvalidSession(
                         f"SsoHeartBeat rejected: {response.extra or response.ret_code}"

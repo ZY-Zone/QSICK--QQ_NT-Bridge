@@ -118,6 +118,86 @@
             <input id="signature-display-name" type="text" autocomplete="off"
                    placeholder="可选，仅用于账户页显示">
           </label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input id="signature-msf-handshake" type="checkbox" checked>
+            MSF 预握手（默认开启；失败自动直连回退）
+          </label>
+          <label>MSF 握手超时（秒）
+            <input id="signature-msf-timeout" type="number" min="0.05" step="0.1" value="3.0">
+          </label>
+          <label>MSF 端口候选（按顺序回退）
+            <input id="signature-msf-ports" type="text" autocomplete="off"
+                   placeholder="8080,80" value="8080,80">
+          </label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input id="signature-startup-heartbeat" type="checkbox" checked>
+            连接后立即发送首个 Heartbeat.Alive（含登录前）
+          </label>
+          <details>
+            <summary>UI / 客户端保真层（5.1、5.3 默认开启；5.2 无价值半成品、5.4 默认关闭）</summary>
+            <div class="stack" style="margin-top:10px">
+              <p class="faint" style="margin:0">5.1、5.3 默认开启；5.2 RDT/CDN 是无实际价值的半成品探测，默认关闭；5.4 因流量/磁盘开销大默认关闭，可按需开启。5.5 loopback 探测不实现。</p>
+              <label style="display:flex;align-items:center;gap:8px">
+                <input id="signature-ui-beacon" type="checkbox" checked>
+                5.1 Beacon（TLS/h2 + QUIC/h3）
+              </label>
+              <label>Beacon 主机
+                <input id="signature-ui-beacon-host" type="text" autocomplete="off" value="otheve.beacon.qq.com">
+              </label>
+              <label>Beacon 周期（秒）
+                <input id="signature-ui-beacon-interval" type="number" min="1" step="1" value="300">
+              </label>
+              <label>Beacon 传输（h2,h3）
+                <input id="signature-ui-beacon-transports" type="text" autocomplete="off" value="h2,h3">
+              </label>
+              <label>Beacon 路径
+                <input id="signature-ui-beacon-path" type="text" autocomplete="off" value="/analytics/v2_upload">
+              </label>
+              <label>Beacon appkey
+                <input id="signature-ui-beacon-appkey" type="text" autocomplete="off" value="0WEB0C0CG154MK0F">
+              </label>
+              <label style="display:flex;align-items:center;gap:8px">
+                <input id="signature-ui-rdt" type="checkbox">
+                5.2 RDT/CDN TLS 1.3 可达性探测（无价值半成品，默认关闭）
+              </label>
+              <label>RDT/CDN 探测主机（由 QQ 服务分配的完整主机名）
+                <input id="signature-ui-rdt-host" type="text" autocomplete="off"
+                       value="4ff30be4836fd42ffff991e02d08fb8a.rdt.tfogc.com"
+                       placeholder="完整服务分配的 RDT 主机名">
+              </label>
+              <label>RDT 重探间隔（秒；空闲 TLS 会被服务端关闭）
+                <input id="signature-ui-rdt-keepalive" type="number" min="1" step="1" value="60">
+              </label>
+              <label style="display:flex;align-items:center;gap:8px">
+                <input id="signature-ui-ntp" type="checkbox" checked>
+                5.3 登录期一次 NTP 查询
+              </label>
+              <label>NTP 服务器
+                <input id="signature-ui-ntp-server" type="text" autocomplete="off" value="106.55.184.199">
+              </label>
+              <label style="display:flex;align-items:center;gap:8px">
+                <input id="signature-ui-emoji" type="checkbox">
+                5.4 首次登录表情资源预置/下载（内容去重）
+              </label>
+              <label>表情资源来源目录（可多行）
+                <textarea id="signature-ui-emoji-source" rows="2" spellcheck="false"
+                          placeholder="本机已有的 QQ Emoji 缓存目录"></textarea>
+              </label>
+              <label>表情资源下载 URL（每行一个，可选）
+                <textarea id="signature-ui-emoji-urls" rows="2" spellcheck="false"
+                          placeholder="https://..."></textarea>
+              </label>
+              <label>表情缓存目录（留空使用 data/signature/ui-emoji-cache）
+                <input id="signature-ui-emoji-cache-dir" type="text" autocomplete="off">
+              </label>
+              <label>资源最小大小（字节）
+                <input id="signature-ui-emoji-min-bytes" type="number" min="0" step="1" value="1048576">
+              </label>
+              <label>网络操作超时（秒）
+                <input id="signature-ui-network-timeout" type="number" min="0.05" step="0.1" value="10">
+              </label>
+            </div>
+          </details>
         </div>
       </details>
       <p class="faint" id="signature-form-error" hidden></p>
@@ -671,6 +751,37 @@
       return button;
     }
 
+    function signatureDiagnostics(status) {
+      var obs = status.observability || {};
+      var parts = [];
+      var transport = obs.transport || {};
+      var modes = { msf: "MSF", "direct-fallback": "直连回退", direct: "直连" };
+      if (transport.connect_mode && transport.connect_mode !== "not-connected") {
+        parts.push("传输=" + (modes[transport.connect_mode] || transport.connect_mode));
+      }
+      if (transport.fallback_reason) {
+        parts.push("握手回退=" + String(transport.fallback_reason).slice(0, 48));
+      }
+      var beats = obs.heartbeats || {};
+      function beat(label, item) {
+        if (!item || !item.attempts) return;
+        var text = label + " " + (item.successes || 0) + "/" + item.attempts;
+        if (item.last_rtt_ms != null) text += " " + Math.round(item.last_rtt_ms) + "ms";
+        parts.push(text);
+      }
+      beat("Alive", beats.alive);
+      beat("Status", beats.status);
+      var reconnects = obs.reconnects || {};
+      if (reconnects.count) {
+        var text = "重连 " + (reconnects.successes || 0) + "/" + reconnects.count;
+        if (reconnects.last_reason) {
+          text += "（" + String(reconnects.last_reason).slice(0, 36) + "）";
+        }
+        parts.push(text);
+      }
+      return parts.join(" · ");
+    }
+
     function signatureRow(status) {
       var row = document.createElement("div");
       row.className = "session-row signature-row";
@@ -691,7 +802,9 @@
 
       var info = document.createElement("div");
       info.className = "signature-info";
-      info.textContent = signatureInfoText(status);
+      var infoText = signatureInfoText(status);
+      var diagnostics = signatureDiagnostics(status);
+      info.textContent = diagnostics ? infoText + " · " + diagnostics : infoText;
 
       var switches = document.createElement("div");
       switches.className = "signature-switches";
@@ -858,6 +971,13 @@
       }
     }
 
+    function signatureAdvNumber(id, fallback) {
+      var raw = document.getElementById(id).value.trim();
+      if (raw === "") return fallback;
+      var value = Number(raw);
+      return Number.isFinite(value) ? value : fallback;
+    }
+
     function openSignatureModal(edit) {
       if (!signatureModal) return;
       var cfg = (signatureCurrent && signatureCurrent.config) || null;
@@ -874,6 +994,40 @@
       document.getElementById("signature-qua").value = adv.qua || "";
       document.getElementById("signature-proxy").value = adv.proxy || "";
       document.getElementById("signature-display-name").value = adv.display_name || "";
+      document.getElementById("signature-msf-handshake").checked = adv.msf_handshake !== false;
+      document.getElementById("signature-msf-timeout").value =
+        adv.msf_handshake_timeout == null ? 3.0 : adv.msf_handshake_timeout;
+      document.getElementById("signature-msf-ports").value = adv.msf_ports || "8080,80";
+      document.getElementById("signature-startup-heartbeat").checked =
+        adv.startup_heartbeat !== false;
+      document.getElementById("signature-ui-beacon").checked = adv.ui_beacon !== false;
+      document.getElementById("signature-ui-beacon-host").value =
+        adv.ui_beacon_host || "otheve.beacon.qq.com";
+      document.getElementById("signature-ui-beacon-interval").value =
+        adv.ui_beacon_interval == null ? 300 : adv.ui_beacon_interval;
+      document.getElementById("signature-ui-beacon-transports").value =
+        adv.ui_beacon_transports || "h2,h3";
+      document.getElementById("signature-ui-beacon-path").value =
+        adv.ui_beacon_path || "/analytics/v2_upload";
+      document.getElementById("signature-ui-beacon-appkey").value =
+        adv.ui_beacon_appkey || "0WEB0C0CG154MK0F";
+      document.getElementById("signature-ui-rdt").checked = adv.ui_rdt === true;
+      document.getElementById("signature-ui-rdt-host").value = adv.ui_rdt_host ||
+        "4ff30be4836fd42ffff991e02d08fb8a.rdt.tfogc.com";
+      document.getElementById("signature-ui-rdt-keepalive").value =
+        adv.ui_rdt_keepalive == null ? 60 : adv.ui_rdt_keepalive;
+      document.getElementById("signature-ui-ntp").checked = adv.ui_ntp !== false;
+      document.getElementById("signature-ui-ntp-server").value =
+        adv.ui_ntp_server || "106.55.184.199";
+      document.getElementById("signature-ui-emoji").checked = Boolean(adv.ui_emoji);
+      document.getElementById("signature-ui-emoji-source").value = adv.ui_emoji_source || "";
+      document.getElementById("signature-ui-emoji-urls").value = adv.ui_emoji_urls || "";
+      document.getElementById("signature-ui-emoji-cache-dir").value =
+        adv.ui_emoji_cache_dir || "";
+      document.getElementById("signature-ui-emoji-min-bytes").value =
+        adv.ui_emoji_min_bytes == null ? 1048576 : adv.ui_emoji_min_bytes;
+      document.getElementById("signature-ui-network-timeout").value =
+        adv.ui_network_timeout == null ? 10 : adv.ui_network_timeout;
       document.getElementById("signature-advanced").open = false;
       showSignatureError("");
       signatureModal.hidden = false;
@@ -914,7 +1068,36 @@
             qq_version: document.getElementById("signature-qq-version").value.trim(),
             qua: document.getElementById("signature-qua").value.trim(),
             proxy: document.getElementById("signature-proxy").value.trim(),
-            display_name: document.getElementById("signature-display-name").value.trim()
+            display_name: document.getElementById("signature-display-name").value.trim(),
+            msf_handshake: document.getElementById("signature-msf-handshake").checked,
+            msf_handshake_timeout: signatureAdvNumber("signature-msf-timeout", 3.0),
+            msf_ports: document.getElementById("signature-msf-ports").value.trim() || "8080,80",
+            startup_heartbeat: document.getElementById("signature-startup-heartbeat").checked,
+            ui_beacon: document.getElementById("signature-ui-beacon").checked,
+            ui_beacon_host:
+              document.getElementById("signature-ui-beacon-host").value.trim() || "otheve.beacon.qq.com",
+            ui_beacon_interval: signatureAdvNumber("signature-ui-beacon-interval", 300),
+            ui_beacon_transports:
+              document.getElementById("signature-ui-beacon-transports").value.trim() || "h2,h3",
+            ui_beacon_path:
+              document.getElementById("signature-ui-beacon-path").value.trim() || "/analytics/v2_upload",
+            ui_beacon_appkey:
+              document.getElementById("signature-ui-beacon-appkey").value.trim() || "0WEB0C0CG154MK0F",
+            ui_rdt: document.getElementById("signature-ui-rdt").checked,
+            ui_rdt_host: document.getElementById("signature-ui-rdt-host").value.trim(),
+            ui_rdt_keepalive: signatureAdvNumber("signature-ui-rdt-keepalive", 60),
+            ui_ntp: document.getElementById("signature-ui-ntp").checked,
+            ui_ntp_server:
+              document.getElementById("signature-ui-ntp-server").value.trim() || "106.55.184.199",
+            ui_emoji: document.getElementById("signature-ui-emoji").checked,
+            ui_emoji_source: document.getElementById("signature-ui-emoji-source").value.trim(),
+            ui_emoji_urls: document.getElementById("signature-ui-emoji-urls").value.trim(),
+            ui_emoji_cache_dir:
+              document.getElementById("signature-ui-emoji-cache-dir").value.trim(),
+            ui_emoji_min_bytes:
+              signatureAdvNumber("signature-ui-emoji-min-bytes", 1048576),
+            ui_network_timeout:
+              signatureAdvNumber("signature-ui-network-timeout", 10)
           }
         };
         if (key) payload.authorizekey = key;

@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 import os
 import socket
+import time
 from collections import OrderedDict
 from typing import Any
 
@@ -48,7 +50,21 @@ from .wtlogin import (
     WtLoginCodec,
 )
 
+logger = logging.getLogger(__name__)
+
 MAX_FRAME = 64 * 1024 * 1024
+
+#: First frame sent by the official QQ client to msfwifi (21 bytes total).
+#: The first four bytes are the inclusive big-endian frame length.
+MSF_HANDSHAKE_FRAME = bytes.fromhex(
+    "000000150133523900000000044d53460500000000"
+)
+#: Fixed 17-byte prefix of the 25-byte server MSF handshake reply.  The final
+#: four bytes vary between connections and are deliberately not pinned.
+MSF_HANDSHAKE_REPLY_PREFIX = bytes.fromhex(
+    "0133523900000000044d53460500000000"
+)
+MSF_HANDSHAKE_REPLY_LENGTH = 25
 
 #: Easy-login errors that prove the stored A1 (or device identity) can no
 #: longer be used and therefore justify a fresh QR login.
@@ -87,11 +103,17 @@ class QqTransport:
         host: str = "msfwifi.3g.qq.com",
         port: int = 8080,
         *,
+        ports: tuple[int, ...] | list[int] | None = None,
+        msf_handshake: bool = True,
+        msf_handshake_timeout: float = 3.0,
         connect_timeout: float = 10.0,
         request_timeout: float = 30.0,
     ) -> None:
         self.host = host
         self.port = port
+        self.ports = tuple(int(item) for item in (ports or (port,)))
+        self.msf_handshake = bool(msf_handshake)
+        self.msf_handshake_timeout = max(0.05, float(msf_handshake_timeout))
         self.connect_timeout = connect_timeout
         self.request_timeout = request_timeout
         self.d2_key = b""
@@ -104,6 +126,17 @@ class QqTransport:
         self._connect_lock = asyncio.Lock()
         self._terminated = True
         self._intentional_close = False
+        self._last_activity = time.monotonic()
+        # Observability for the most recent connect() as well as process-wide
+        # totals.  These never contain packet/user payloads.
+        self.connect_mode = "not-connected"
+        self.endpoint = ""
+        self.fallback_reason = ""
+        self.connect_attempts = 0
+        self.msf_attempts = 0
+        self.msf_successes = 0
+        self.msf_fallbacks = 0
+        self.last_handshake_error = ""
         self.closed_event = asyncio.Event()
         self.closed_event.set()
 
@@ -111,6 +144,74 @@ class QqTransport:
     @property
     def connected(self) -> bool:
         return self._writer is not None and not self._terminated and not self._writer.is_closing()
+
+    @property
+    def last_activity(self) -> float:
+        """Monotonic time of the last read or write on this transport."""
+
+        return self._last_activity
+
+    @property
+    def idle_seconds(self) -> float:
+        return max(0.0, time.monotonic() - self._last_activity)
+
+    def _touch_activity(self) -> None:
+        self._last_activity = time.monotonic()
+
+    async def _open_stream(self, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(self.host, port),
+            self.connect_timeout,
+        )
+        sock = writer.get_extra_info("socket")
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+        return reader, writer
+
+    @staticmethod
+    async def _close_stream(
+        writer: asyncio.StreamWriter | None,
+    ) -> None:
+        if writer is None:
+            return
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except (OSError, RuntimeError):
+            pass
+
+    async def _perform_msf_handshake(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Send the captured official pre-handshake and validate its reply."""
+
+        try:
+            async with asyncio.timeout(self.msf_handshake_timeout):
+                writer.write(MSF_HANDSHAKE_FRAME)
+                await writer.drain()
+                self._touch_activity()
+                header = await reader.readexactly(4)
+                length = int.from_bytes(header, "big")
+                if length != MSF_HANDSHAKE_REPLY_LENGTH:
+                    raise TransportError(
+                        f"MSF handshake reply has length {length}, "
+                        f"expected {MSF_HANDSHAKE_REPLY_LENGTH}"
+                    )
+                payload = await reader.readexactly(length - 4)
+                self._touch_activity()
+                if not payload.startswith(MSF_HANDSHAKE_REPLY_PREFIX):
+                    raise TransportError(
+                        "MSF handshake reply does not contain the expected MSF preamble"
+                    )
+        except TransportError:
+            raise
+        except asyncio.TimeoutError as exc:
+            raise TransportError("MSF handshake timed out") from exc
+        except (asyncio.IncompleteReadError, OSError, RuntimeError) as exc:
+            raise TransportError(f"MSF handshake failed: {exc}") from exc
 
     async def connect(self) -> None:
         async with self._connect_lock:
@@ -124,25 +225,71 @@ class QqTransport:
             self._recent_push_sequences.clear()
             self._intentional_close = False
             self._terminated = False
-            try:
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(self.host, self.port),
-                    self.connect_timeout,
-                )
-            except (OSError, asyncio.TimeoutError) as error:
-                self._terminated = True
-                self.closed_event.set()
-                raise TransportError(f"cannot connect to {self.host}:{self.port}: {error}") from error
-            sock = writer.get_extra_info("socket")
-            if sock is not None:
+            self.connect_mode = "not-connected"
+            self.endpoint = ""
+            self.fallback_reason = ""
+            self.connect_attempts = 0
+            errors: list[str] = []
+            reason = ""
+            for port in self.ports:
+                self.connect_attempts += 1
                 try:
-                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                except OSError:
-                    pass
-            self._reader = reader
-            self._writer = writer
-            self.closed_event.clear()
-            self._read_task = asyncio.create_task(self._read_loop(), name="qsick-signature-reader")
+                    reader, writer = await self._open_stream(port)
+                except (OSError, asyncio.TimeoutError) as error:
+                    errors.append(f"{self.host}:{port}: {error}")
+                    continue
+                mode = "direct"
+                if self.msf_handshake:
+                    self.msf_attempts += 1
+                    try:
+                        await self._perform_msf_handshake(reader, writer)
+                    except (TransportError, asyncio.CancelledError) as error:
+                        if isinstance(error, asyncio.CancelledError):
+                            await self._close_stream(writer)
+                            raise
+                        reason = str(error)
+                        self.last_handshake_error = reason
+                        self.msf_fallbacks += 1
+                        logger.warning(
+                            "MSF handshake failed for %s:%s (%s); falling back to direct SSO",
+                            self.host,
+                            port,
+                            reason,
+                        )
+                        await self._close_stream(writer)
+                        # One direct retry on the same endpoint preserves the
+                        # known-good SSO path without masking the handshake
+                        # failure.  Endpoint fallback still applies afterwards.
+                        try:
+                            self.connect_attempts += 1
+                            reader, writer = await self._open_stream(port)
+                            mode = "direct-fallback"
+                        except (OSError, asyncio.TimeoutError) as direct_error:
+                            errors.append(
+                                f"{self.host}:{port} (direct fallback): {direct_error}"
+                            )
+                            continue
+                    else:
+                        self.msf_successes += 1
+                        mode = "msf"
+                self.fallback_reason = reason if mode == "direct-fallback" else ""
+                self.connect_mode = mode
+                self.endpoint = f"{self.host}:{port}"
+                self._last_activity = time.monotonic()
+                self._reader = reader
+                self._writer = writer
+                self.closed_event.clear()
+                self._read_task = asyncio.create_task(
+                    self._read_loop(), name="qsick-signature-reader"
+                )
+                return
+            self._terminated = True
+            self.closed_event.set()
+            detail = "; ".join(errors) or "no endpoint candidates"
+            raise TransportError(
+                f"cannot connect to {self.host} on ports "
+                f"{', '.join(str(item) for item in self.ports)}: {detail}"
+            )
 
     async def close(self, reason: str = "closed") -> None:
         """Close intentionally; no closed-event error is queued."""
@@ -184,12 +331,14 @@ class QqTransport:
             assert self._reader is not None
             while True:
                 header = await self._reader.readexactly(4)
+                self._touch_activity()
                 length = int.from_bytes(header, "big")
                 if length < 8 or length > MAX_FRAME:
                     raise TransportError(f"invalid QQ frame length: {length}")
                 if self._terminated and self._intentional_close:
                     return
                 payload = await self._reader.readexactly(length - 4)
+                self._touch_activity()
                 try:
                     response = sso.decode_response(payload, d2_key=self.d2_key)
                 except Exception as decode_error:  # noqa: BLE001
@@ -243,6 +392,7 @@ class QqTransport:
         try:
             self._writer.write(frame_bytes)
             await self._writer.drain()
+            self._touch_activity()
         except (OSError, RuntimeError) as exc:
             self._pending.pop(sequence, None)
             raise TransportError(f"cannot send QQ frame: {exc}") from exc
@@ -270,6 +420,9 @@ class QqSsoClient:
         sign_mode: str = "auto",
         host: str = "msfwifi.3g.qq.com",
         port: int = 8080,
+        ports: tuple[int, ...] | list[int] | None = None,
+        msf_handshake: bool = True,
+        msf_handshake_timeout: float = 3.0,
         guid: bytes = b"",
         device_name: str = "",
         uid: str = "",
@@ -302,6 +455,9 @@ class QqSsoClient:
         self.transport = QqTransport(
             host,
             port,
+            ports=ports,
+            msf_handshake=msf_handshake,
+            msf_handshake_timeout=msf_handshake_timeout,
             connect_timeout=connect_timeout,
             request_timeout=request_timeout,
         )

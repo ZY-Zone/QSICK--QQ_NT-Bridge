@@ -39,6 +39,11 @@ from qsick.signature.protocol.proto import (
     pb_varint,
 )
 from qsick.signature.protocol.sso import AppProfile, decode_request
+from qsick.signature.protocol.transport import (
+    MSF_HANDSHAKE_FRAME,
+    MSF_HANDSHAKE_REPLY_LENGTH,
+    MSF_HANDSHAKE_REPLY_PREFIX,
+)
 from qsick.signature.protocol.wtlogin import (  # noqa: F401 - re-exported for tests
     WTLOGIN_VERSION,
     parse_code2d_body,
@@ -198,6 +203,7 @@ class FakeQqServer:
         qr_png: bytes = b"\x89PNG\r\n\x1a\nfake",
         uin: int = 3141592653,
         forward_res_id: str = "fake-forward-res-id",
+        msf_handshake_mode: str = "accept",
     ) -> None:
         self.secret = 0x123456789ABCDEF0123456789ABCDEF
         self.public_key = Secp192K1(self.secret).pack_public(compressed=False)
@@ -218,6 +224,8 @@ class FakeQqServer:
         self.send_time = 1700000000
         self.send_sequence = 4242
         self.forward_res_id = forward_res_id
+        self.msf_handshake_mode = msf_handshake_mode
+        self.msf_handshakes = 0
         self.a1_refresh_error = 0
         self.a1_unusual_device = False
         self.a1_unusual_sig = b"synthetic-unusual-device-sig"
@@ -295,6 +303,20 @@ class FakeQqServer:
                     break
                 payload = await reader.readexactly(length - 4)
                 frame = header + payload
+                if frame == MSF_HANDSHAKE_FRAME:
+                    self.msf_handshakes += 1
+                    if self.msf_handshake_mode == "accept":
+                        writer.write(
+                            MSF_HANDSHAKE_REPLY_LENGTH.to_bytes(4, "big")
+                            + MSF_HANDSHAKE_REPLY_PREFIX
+                            + b"\x70\x15\x2f\xd4"
+                        )
+                        await writer.drain()
+                        continue
+                    if self.msf_handshake_mode == "reject":
+                        writer.write(b"\x00\x00\x00\x09not-msf!!")
+                        await writer.drain()
+                        continue
                 try:
                     request = decode_request(frame, d2_key=self.d2_key)
                 except Exception:

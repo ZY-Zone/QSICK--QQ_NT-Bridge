@@ -57,6 +57,8 @@ ONEBOT_EVENTS: tuple[str, ...] = (
     "request.group",
     "meta_event.lifecycle",
     "meta_event.heartbeat",
+    "meta_event.signature_login",
+    "meta_event.signature_push",
 )
 
 #: 本模块提供的两个元动作名。

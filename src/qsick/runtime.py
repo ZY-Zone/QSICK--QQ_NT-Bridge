@@ -569,6 +569,160 @@ class Runtime:
 
     # ------------------------------------------------------------ online accounts
 
+    @staticmethod
+    def _account_status(*, logged_in: bool, online: bool, kicked: bool) -> str:
+        if kicked:
+            return "kicked"
+        if logged_in and online:
+            return "online"
+        return "offline"
+
+    def account_list(self) -> list[dict[str, Any]]:
+        """Every account the runtime currently knows, in one table.
+
+        This is the single source behind the WebUI network page, ``/account_list`` and the
+        managers' quick-connect picker. Rows are keyed by uin and deduplicated: one QQ
+        number may be reported by two transports at once, and listing it twice would make
+        an operator think they are two accounts. The online row wins; when both are online
+        the order signature > pipe > headless decides, matching the network page's old
+        source order.
+
+        The required columns are ``uin``, ``type`` and ``status``:
+
+        * ``type``    -- ``signature`` / ``pipe`` / ``headless``
+        * ``status``  -- ``online`` / ``offline`` / ``kicked``
+
+        ``logged_in`` / ``online`` / ``running`` are kept separately because they answer
+        different questions (credentials present, transport usable, process alive) and
+        the WebUI renders a different badge for each. ``account`` and ``kind`` are kept as
+        aliases for older plugin readers of :meth:`online_accounts`.
+
+        Built from in-memory state only, so it is cheap enough to call from a page render
+        or an event filter. Accounts that exist only in ``network_profiles`` are not
+        runtime accounts; the network page adds those as configured-only rows itself.
+        """
+        rows: dict[str, dict[str, Any]] = {}
+        type_order = {"signature": 0, "pipe": 1, "headless": 2}
+
+        def rank(item: dict[str, Any]) -> tuple[int, int]:
+            return (0 if item.get("status") == "online" else 1,
+                    type_order.get(str(item.get("type") or ""), 9))
+
+        def offer(row: dict[str, Any]) -> None:
+            uin = str(row.get("uin") or "").strip()
+            if not uin or uin == "0":
+                return
+            row["uin"] = uin
+            # Compatibility aliases: plugin code and older readers use these two names.
+            row["account"] = uin
+            row["kind"] = row["type"]
+            current = rows.get(uin)
+            if current is None or rank(row) < rank(current):
+                rows[uin] = row
+
+        signature = getattr(self, "signature", None)
+        if signature is not None:
+            try:
+                sig = signature.status()
+            except Exception as exc:  # noqa: BLE001 - a broken status must not hide other accounts
+                log.debug("signature status unavailable for account list",
+                          error=f"{type(exc).__name__}: {exc}")
+                sig = {}
+            account = sig.get("account") if isinstance(sig.get("account"), dict) else {}
+            uin = str(account.get("uin") or sig.get("uin") or "").strip()
+            if uin and uin != "0":
+                logged_in = bool(sig.get("logged_in"))
+                kicked = bool(sig.get("kicked"))
+                online = logged_in and bool(sig.get("online")) and not kicked
+                offer({
+                    "uin": uin,
+                    "type": "signature",
+                    "status": self._account_status(logged_in=logged_in, online=online, kicked=kicked),
+                    "nickname": str(account.get("nickname") or ""),
+                    "instance": signature.INSTANCE_ID,
+                    "session": signature.INSTANCE_ID,
+                    "session_id": signature.INSTANCE_ID,
+                    "logged_in": logged_in,
+                    "online": online,
+                    "running": bool(sig.get("running")),
+                    "kicked": kicked,
+                    "reason": str(sig.get("kick_reason") or ""),
+                    "phase": str(sig.get("phase") or ""),
+                    "primary": self._primary_instance == signature.INSTANCE_ID,
+                })
+
+        try:
+            session_rows = self.session_rows()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("session rows unavailable for account list",
+                      error=f"{type(exc).__name__}: {exc}")
+            session_rows = []
+        for row in session_rows:
+            info = row.get("account") if isinstance(row.get("account"), dict) else {}
+            uin = str(info.get("uin") or "").strip()
+            if not uin or uin == "0":
+                continue
+            logged_in = bool(row.get("logged_in"))
+            kicked = bool(row.get("kicked"))
+            online = logged_in and not kicked
+            session_id = str(row.get("tmp_id") or "").strip()
+            offer({
+                "uin": uin,
+                "type": "pipe",
+                "status": self._account_status(logged_in=logged_in, online=online, kicked=kicked),
+                "nickname": str(info.get("nickname") or row.get("nickname") or ""),
+                # A pipe action is addressed by its account, not by the on-disk tmp id.
+                "instance": uin,
+                # `session` keeps the old online_accounts() meaning (the login-map key);
+                # the session directory id lives in session_id.
+                "session": uin,
+                "session_id": session_id or uin,
+                "logged_in": logged_in,
+                "online": online,
+                "running": bool(row.get("running")),
+                "kicked": kicked,
+                "reason": str(row.get("kick_reason") or ""),
+                "phase": str(row.get("phase") or ""),
+                "primary": self._primary_instance == uin,
+            })
+
+        for name, state in sorted(self._logins.items()):
+            uin = str(state.uin or "").strip()
+            if not uin or uin == "0":
+                continue
+            if signature is not None and name == signature.INSTANCE_ID:
+                kind = "signature"
+            elif name == uin:
+                kind = "pipe"
+            else:
+                kind = "headless"
+            logged_in = bool(state.logged_in)
+            kicked = bool(state.kicked)
+            online = logged_in and bool(state.online) and not kicked
+            offer({
+                "uin": uin,
+                "type": kind,
+                "status": self._account_status(logged_in=logged_in, online=online, kicked=kicked),
+                "nickname": str(state.nickname or ""),
+                "instance": name,
+                "session": name,
+                "session_id": name,
+                "logged_in": logged_in,
+                "online": online,
+                "running": logged_in,
+                "kicked": kicked,
+                "reason": str(state.kick_reason or ""),
+                "phase": "",
+                "primary": self._primary_instance == name,
+            })
+
+        status_order = {"online": 0, "offline": 1, "kicked": 2}
+        return sorted(rows.values(), key=lambda item: (
+            status_order.get(str(item.get("status") or ""), 9),
+            type_order.get(str(item.get("type") or ""), 9),
+            str(item.get("uin") or ""),
+        ))
+
     def online_accounts(self) -> list[dict[str, Any]]:
         """The accounts that are logged in **right now** — the same line the 账户管理 page draws.
 
@@ -577,37 +731,14 @@ class Runtime:
         Anything a plugin is allowed to act on has to be an account it could actually reach, so this is the roster
         the plugin API hands out *and* the set it validates against.
 
-        Deliberately built from `_logins` only, which is in-memory: a plugin may call this per message, and reading
-        `instance.json`/`status.json` off disk for every call would turn a filter into a disk benchmark. The kind is
-        inferred the way the rest of the codebase does it — a pipe session keys its login by the uin itself.
+        This is the logged-in slice of :meth:`account_list`, so the plugin roster, the
+        network page and the managers' quick-connect picker all describe the same accounts
+        with the same type/status vocabulary. An account that is logged in but whose
+        transport is currently offline stays here (as it did before); callers that need
+        reachability read ``status == "online"`` from :meth:`account_list`.
         """
-        found: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for name, state in sorted(self._logins.items()):
-            uin = str(state.uin or "").strip()
-            if not uin or uin == "0" or not state.logged_in or uin in seen:
-                continue
-            seen.add(uin)
-            is_pipe = name == uin
-            signature = getattr(self, "signature", None)
-            if signature is not None and name == signature.INSTANCE_ID:
-                kind = "signature"
-            elif is_pipe:
-                kind = "pipe"
-            else:
-                kind = "headless"
-            found.append({
-                "account": uin,
-                "uin": uin,
-                "nickname": state.nickname,
-                "instance": name,
-                "session": name,
-                "kind": kind,
-                "logged_in": True,
-                "online": bool(state.online),
-                "kicked": bool(state.kicked),
-                "reason": state.kick_reason,
-            })
+        found = [dict(item) for item in self.account_list()
+                 if item.get("logged_in") and not item.get("kicked")]
         found.sort(key=lambda item: (item["kind"] != "pipe", item["account"]))
         return found
 
@@ -2418,6 +2549,18 @@ class Runtime:
             self.mapper.self_id = previous_self_id
 
     async def _dispatch_event(self, event: PacketEvent) -> None:
+        if event.cmd == "signature.meta":
+            # The signature engine's lifecycle / signature_push meta events are
+            # already OneBot-shaped; they only skipped the mapper. Run them
+            # through the same plugin hook and fan-out as every other event.
+            payload = event.json()
+            if str(payload.get("post_type") or "") != "meta_event":
+                return
+            item = await self.plugins.dispatch_event(payload)
+            if item is None:
+                return
+            await self._publish(item)
+            return
         if event.cmd == "olpush.push":
             payload = event.json()
             raw_hex = str(payload.get("data_hex") or "")

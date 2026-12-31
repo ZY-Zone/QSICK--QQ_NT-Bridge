@@ -58,7 +58,13 @@ layout.
 
 ## Protocol flow
 
-1. TCP connect to `msfwifi.3g.qq.com:8080`.  Frames are
+1. Try `msfwifi.3g.qq.com` on `8080`, then `80` by default.  A configured
+   single port stays single.  Unless disabled, each TCP connection first sends
+   the official 21-byte `MSF` pre-handshake and requires the 25-byte reply with
+   its fixed 17-byte prefix (the trailing 4 bytes vary and are not pinned).  A
+   timeout, malformed reply or EOF closes that socket and reconnects once
+   without the preamble (direct SSO fallback); a TCP connect failure advances
+   to the next port.  Frames after the preamble remain
    `[u32 total_length][SSO packet]`, big-endian, length includes itself.
 2. SSO protocol 12 packets are TEA-encrypted (empty key before login, D2 key
    afterwards) and carry A2/command/guid plus a reserved protobuf with trace,
@@ -76,10 +82,15 @@ layout.
 5. After confirmation, `wtlogin.login` (inner command `0x09`) exchanges the
    temporary A1/TGTGT key for A2, D2, D2-key, UID and nickname (TLV `0x543`,
    `0x11A`).
-6. Online registration tries `RegisterProxy.SsoInfoSync` first and falls back
-   to `StatusService.Register`; both require the "register success" message.
-   `Heartbeat.Alive` (protocol 13) and `StatusService.SsoHeartBeat` keep the
-   session alive.
+6. Immediately after every connection, before QR/login, the engine sends one
+   best-effort `Heartbeat.Alive` and records its result separately.  Online
+   registration tries `RegisterProxy.SsoInfoSync` first and falls back to
+   `StatusService.Register`; both require the "register success" message.
+   `Heartbeat.Alive` (protocol 13) keeps the session alive on an idle-channel
+   cadence: channel traffic postpones its 10-second trigger, capped at two
+   intervals.  `StatusService.SsoHeartBeat` is a separate scheduled heartbeat
+   (270 seconds initially, replaced by the server-provided interval, minimum
+   15 seconds).
 7. A kick push (`StatusService.KickNT`) ends the session with a retained
    reason.  A network drop is retried with the persisted session; rejection
    clears the session and (once) falls back to QR.
@@ -97,6 +108,46 @@ layout.
    is attempted before registering an A1-only session, after a ticket-expiry
    registration rejection, during reconnects, and after a heartbeat rejection.
    Signer and transient failures keep the old session.
+
+### Heartbeat and reconnect observability
+
+`QrLoginEngine.snapshot()` (and therefore the signature status API) carries an
+`observability` object with three independent areas:
+
+- `transport`: effective `connect_mode` (`msf`, `direct-fallback`, `direct`),
+  endpoint, fallback reason, cumulative MSF attempts/successes/fallbacks and
+  the last handshake error;
+- `heartbeats.alive` and `heartbeats.status`: separate attempt/success/failure
+  counters, last RTT in milliseconds, last attempt/success timestamps, origin
+  (`startup`, `idle` or `scheduled`) and last error;
+- `reconnects`: loss count, last loss reason, attempt/success/failure counters
+  and last error.
+
+The counters are diagnostic only.  They never include SSO sequence payloads,
+tokens, qskey values or message content.  `startup_heartbeat` defaults to true;
+`alive_idle_reset` defaults to true.  Setting `msf_handshake=false` uses the
+legacy direct SSO connection while keeping the same port fallback.
+
+### UI/client-shaped layers (5.1–5.4)
+
+5.1 and 5.3 are **enabled by default**.  5.2 is **disabled by default**: it is
+an incomplete, no-value TLS probe that cannot issue a real resource request.
+5.4 is **disabled by default** because of its bandwidth/disk cost.  Every layer
+is configurable through the advanced fields of the signature instance or the
+matching `EngineConfig` fields.  Layer 5.5 (loopback polling/port probes) is
+intentionally not implemented.
+
+| Layer | Config toggle | Behaviour |
+|---|---|---|
+| 5.1 Beacon | `ui_beacon` | On login, and every `ui_beacon_interval` seconds (default 300), POSTs a minimal event-free JSON envelope to `https://<ui_beacon_host><ui_beacon_path>?appkey=<ui_beacon_appkey>`. `ui_beacon_transports` chooses `h2`, `h3` or both. h2 requires an actual HTTP/2 negotiation; h3 uses a real QUIC v1 + HTTP/3 connection. Default host/path are `otheve.beacon.qq.com` and `/analytics/v2_upload`. The encrypted SDK body was not recovered, so this reproduces the endpoint/transport/cadence, not the private payload. |
+| 5.2 RDT/CDN | `ui_rdt`, `ui_rdt_host` | **Disabled by default; incomplete, no-value experiment.** Opens a TLS 1.3 connection to `ui_rdt_host:49156` with no ALPN and drains application bytes. This is a reachability probe, not a long-lived private RDT session: the captured endpoint is an HTTPS CDN edge, a bare server-assigned host label has no signed resource URL, and the server closes an idle TLS connection. No private frames or half-open sockets are fabricated. The default is a captured live-verified RDT node (`4ff30be4836fd42ffff991e02d08fb8a.rdt.tfogc.com`); the complete service-assigned host can be overridden. A random DNS label does not resolve. |
+| 5.3 NTP | `ui_ntp` | One validated UDP/123 client query per login using `ui_ntp_server` (default `106.55.184.199`). It records RTT but does not change the system clock. |
+| 5.4 Emoji | `ui_emoji` | First-login resource preload from local sources (`ui_emoji_source`, one directory per line) and/or configured HTTP(S) URLs (`ui_emoji_urls`). Files below `ui_emoji_min_bytes` are skipped; eligible local files and downloads are content-addressed by SHA-256 and deduplicated across files and runs. A persistent manifest in `ui_emoji_cache_dir` (default `<session dir>/ui-emoji-cache`) records local source fingerprints, downloaded URLs and completion markers. When no source/URL is configured but the cache already contains complete preloaded objects, those objects satisfy the first-login preload without network or a live QQ directory. Markers use an HMAC keyed by a random per-cache salt, not the raw UIN. |
+
+Layer state and counters are published under `observability.ui_realism`.
+Beacon/NTP failures are logged through those counters and never fail login.
+The optional RDT host and emoji sources stay local configuration; nothing in
+5.1–5.4 adds QQ account credentials to telemetry.
 
 ## Engine integration
 
@@ -149,16 +200,19 @@ the A1 heartbeat-repair path, and periodically while online:
 
 1. `SignerClient.start_sec_token()` posts `uin`, `guid`, `qua` and `platform`
    to `/milky/sign/sec-token/request` (or the `/onebot` / `/api` equivalent)
-   with the normal qskey authentication.
-2. QSICK-sign returns either a `cached=true` token (the wrapper's UIN token
-   cache is still valid) or an exchange challenge with a random id, the
+   with the normal qskey authentication and, when available, an optional
+   `o3_device_info` report.
+2. QSICK-sign returns either a `cached=true` token (the signer's UIN plus
+   effective O3 profile cache is still valid) or an exchange challenge with a random id, the
    `trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey` command and the
-   wrapper-generated request bytes.
+   signer-generated request bytes.
 3. For a challenge, the engine sends the command through the existing
    `QqSsoClient` with D2 request/encrypt framing and signing enabled.  The raw
    QQ response payload is passed to `/sign/sec-token/response` with the
-   exchange id.  QSICK-sign feeds it to the native wrapper through
-   `0x694ff55(..., 1, 0)`, reads the wrapper's cached SecToken, and returns it.
+   exchange id.  The pure backend decrypts it with that exchange's ephemeral
+   ECDH session, returns the server-issued SecToken and caches it under the
+   same UIN+profile key.  Wrapper/hybrid deployments still hand this response
+   to their native wrapper; their cache remains UIN-only.
 4. The engine stores the returned bytes only in the live `QqSsoClient` and
    injects them into later SSO `SsoSecureInfo` frames.  The token echoed by
    normal `/sign/sec-sign` responses is deliberately not adopted: it is the
@@ -167,26 +221,49 @@ the A1 heartbeat-repair path, and periodically while online:
    session, and the client retains that token across a network reconnect until
    a broker refresh replaces it.
 
+On Linux the signature instance collects the 55-entry O3-only device
+information with `device_info.collect_o3_device_info()`, including the
+protocol-supplied `guid` at entry 16, and reports
+`{"platform":"linux","entries":[...]}`.  On a non-Linux host it reports only
+the host platform and an empty entry list; it never fabricates a device name
+or B48 fields (`devType`/`osVer`/`vendorOs`) and never substitutes them.
+QSICK-sign compares the reported host platform with the target protocol
+platform.  On a mismatch it selects a pre-stored Linux profile and permanently
+binds that profile to the qskey for later O3 requests.  A matching Linux host
+reports real entries and does not consume a stored profile.
+
 `enable_sec_token` (default `true`) toggles the feature and
 `sec_token_refresh_interval` (default `300.0` seconds, `0` disables periodic
 checks) controls how often the engine asks the broker again.  A periodic call
-does not force rotation: the wrapper returns its cached token while it is
-valid and emits a new O3 challenge only when it chooses to.  Repeating
-`/request` is therefore idempotent, and a QSICK-sign process restart clears the
-wrapper cache so the next check obtains a fresh token.
+does not force rotation: the signer returns its cached token while it is
+valid and emits a new O3 challenge only when the cache needs renewal.
+Repeating `/request` is therefore idempotent, and a QSICK-sign process restart
+clears all in-memory state so the next check obtains a fresh token.
 
-The two token endpoints are stateful and are deliberately not retried.  A
+The pure token cache and pending exchanges are keyed by UIN plus the effective
+O3 profile (a qskey-bound profile id, a digest of explicit matching Linux host
+entries, or the stable default).  A transient signer failure (offline service,
+HTTP 408/409/425/429/5xx, timeout or an empty/rejected O3 round) is retried with
+bounded exponential backoff (`sec_token_retry_initial`, default 5 s;
+`sec_token_retry_max`, default 120 s) instead of waiting the entire refresh
+interval.  Authentication, 404/405/501 and unsupported-backend responses stay
+on the normal refresh interval.
+
+The two token endpoints are stateful and are deliberately not retried inside
+`SignerClient`.  A
 404/405/501 from `/request` means an older or third-party signer does not
 support the broker; the engine skips acquisition quietly and continues without
 a SecToken rather than adopting a signer-cached one.  Other start, QQ-call or
-finish failures are logged
-and do not fail an otherwise successful login.  The broker allows one pending
-exchange (HTTP 409 on conflict) and is limited to Linux QQ 3.2.36-55723 with a
-wrapper/hybrid QSICK-sign configured for full native session init.
+finish failures are logged and do not fail an otherwise successful login.  The
+pure broker allows one pending exchange per UIN+profile key; a duplicate key
+returns HTTP 409 with `Retry-After: 1`, while different keys complete
+independently.  The broker is limited to Linux QQ 3.2.36-55723.  Wrapper/hybrid
+deployments retain their existing native pending/cache semantics and are not
+O3-profile-isolated.
 
 Token bytes are never written to `session.json`, qskey files, logs or status
-snapshots.  They are kept by the wrapper and by the live client only; a signer
-restart loses the server-side cache, and a client reconnect carries the
+snapshots.  They are kept by the signer process and by the live client only; a signer
+restart loses the signer-process cache, and a client reconnect carries the
 in-memory token forward until a refresh replaces it.
 
 Production verification (2026-12-28): after the local QSICK manager was
@@ -197,6 +274,24 @@ QSICK-sign journal recorded an O3 challenge of 1834 bytes followed by a cached
 session file.  The production QQ process was not restarted.  Staging processes,
 the isolated QQ profile, root-only session/token captures and temporary local
 raw files were removed after validation.
+
+Production verification (2026-12-30): the qsick-sign pure release was rebuilt,
+deployed and restarted; `/health` remained `status=ok`, `signer_backend=pure`,
+`signer_ready=true`, and additionally returned `readiness=ready`,
+`token_broker_pending=0` and a healthy process-clock diagnostic.  QSICK was
+restarted without a console through its built-in `/restart-hidden` path.  The
+new process loaded the local ignored instance configuration with
+`msf_handshake=true`, `ports=8080,80`, `startup_heartbeat=true`, UI layers
+5.1/5.3 enabled by default (5.2 RDT was enabled in that run; it is now off by
+default as an incomplete, no-value probe) and `ui_emoji=true` in the local
+ignored config; 5.4 points at the preloaded gitignored cache and needs no
+source directory or URL on first login.  Its status showed
+`connect_mode=msf`, `msf_attempts=1`, `msf_successes=1`,
+`msf_fallbacks=0`, no fallback reason, and one successful startup
+`Heartbeat.Alive` (RTT tens of milliseconds).  The local 5.4 preload
+deduplicated 43 eligible source files into 20 content-addressed objects
+(148,115,169 bytes) in the gitignored data cache.  No full QQ UIN or token was
+written to status output, the manifest, logs or this repository.
 
 ### Configuration
 
@@ -209,6 +304,18 @@ itself.  Important fields: `platform` (`linux`/`windows`), `protocol`
 `heartbeat_interval`, `reconnect_attempts`, `reconnect_delay`,
 `offline_retry_interval`,
 `server_public_key`).  Unknown mapping keys are ignored.
+
+Transport and fidelity additions: `ports` (default `(8080, 80)`),
+`msf_handshake` (default true), `msf_handshake_timeout`,
+`startup_heartbeat` (default true), `startup_heartbeat_timeout`,
+`alive_idle_reset`, `sec_token_retry_initial` (5 seconds) and
+`sec_token_retry_max` (120 seconds).  A transient SecToken failure (signer
+offline, HTTP 408/409/425/429/5xx, timeout or an empty/rejected O3 round)
+retries with bounded exponential backoff; 404/405/501 and authentication
+failures fall back to the normal refresh interval.  The `ui_*` fields described
+above are configurable: `ui_beacon` and `ui_ntp` default to true; `ui_rdt`
+defaults to false (incomplete, no-value experiment); `ui_emoji` defaults to
+false.
 
 ### Session
 
@@ -631,6 +738,8 @@ self-sent message is local until a server push assigns the real MsgUid.
 python -m pytest tests/test_signature_protocol_crypto.py \
   tests/test_signature_protocol_signer.py \
   tests/test_signature_protocol_engine.py \
+  tests/test_signature_protocol_transport.py \
+  tests/test_signature_ui_realism.py \
   tests/test_signature_protocol_messaging.py \
   tests/test_signature_protocol_events.py \
   tests/test_signature_rich_media.py \

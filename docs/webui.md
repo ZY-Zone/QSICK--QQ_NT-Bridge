@@ -144,6 +144,7 @@ WebUI 是 QSICK 的操作面板，与内核同进程运行（FastAPI + Jinja2）
 
 - 除登录页外，所有页面与接口都要求 WebUI 令牌（`webui.access_token`）。
 - `/metrics` 也在令牌之后——它含消息量与动作统计，不适合匿名暴露。
+- `/account_list` 同样在令牌/密码会话之后；未授权时返回 JSON 401，不会重定向到登录页。
 - 令牌用 `secrets.compare_digest` 比对，不做前缀匹配。
 
 ## 聊天栏已移除
@@ -172,6 +173,7 @@ EXTemotions 聊天协议）和一整套 `/api/chat/*` 账户级接口，现在�
 
 | 端点 | 用途 |
 | --- | --- |
+| `/account_list` | 运行时统一账号表（`uin` / `type` / `status` 等列，合并签名实例、pipe 与 headless）；网络配置页和两个 manager 的快速接入都用它 |
 | `/api/network/profiles` | 网络配置的增删改与即时应用 |
 | `/api/sessions` | pipe 会话的列表与新建（`POST` 起一个新进程；列表项带 `port` / `nowport` / `running` / `logged_in` / `port_changed`） |
 | `/api/sessions/{id}/{start,close,delete,port,status-command}` | 单个会话的生命周期与端口；`delete` 在 DLL 被占用时回 `409` |

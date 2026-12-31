@@ -8,6 +8,7 @@ does not accidentally persist a stale account or QR state.
 from __future__ import annotations
 
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,6 +38,13 @@ DEFAULT_QUA = {
     "linux": "V1_LNX_NQ_3.2.36_55723_GW_B",
     "windows": "V1_WIN_NQ_9.9.33_52230_GW_B",
 }
+
+#: A captured QQ RDT/CDN edge used only by the incomplete 5.2 TLS probe.
+#: RDT hosts are service-assigned labels rather than a public wildcard, and the
+#: endpoint is ordinary HTTPS (HTTP/1.1 after TLS 1.3, no ALPN).  A bare label
+#: does not carry the server-issued resource path, so it cannot sustain a real
+#: HTTP keep-alive session.  This layer has no practical value and defaults off.
+DEFAULT_RDT_HOST = "4ff30be4836fd42ffff991e02d08fb8a.rdt.tfogc.com"
 
 #: Empty means "use this server".  A non-empty value is a user-supplied base
 #: URL, with or without a trailing /milky or /onebot root.
@@ -82,6 +90,36 @@ class SignatureAdvanced:
     qua: str = ""
     proxy: str = ""
     display_name: str = ""
+    #: Official QQ opens MSF with a fixed client handshake before SSO traffic.
+    #: Keep automatic fallback to the legacy direct-SSO connection on failure.
+    msf_handshake: bool = True
+    msf_handshake_timeout: float = 3.0
+    #: Ordered endpoint candidates for the MSF/SSO connection.
+    msf_ports: str = "8080,80"
+    #: Send Heartbeat.Alive immediately after each connection (pre-login too).
+    startup_heartbeat: bool = True
+    #: UI/client-shaped background traffic.  5.1 and 5.3 default on; 5.4 (the
+    #: large first-login resource pull) remains opt-in and defaults off.
+    ui_beacon: bool = True
+    ui_beacon_host: str = "otheve.beacon.qq.com"
+    ui_beacon_interval: float = 300.0
+    ui_beacon_transports: str = "h2,h3"
+    ui_beacon_path: str = "/analytics/v2_upload"
+    ui_beacon_appkey: str = "0WEB0C0CG154MK0F"
+    #: 5.2 RDT/CDN is an incomplete, no-value experiment: without a server-issued
+    #: resource URL it only opens an idle TLS connection that the HTTP server
+    #: closes.  Disabled by default; kept only for research/compatibility.
+    ui_rdt: bool = False
+    ui_rdt_host: str = DEFAULT_RDT_HOST
+    ui_rdt_keepalive: float = 60.0
+    ui_ntp: bool = True
+    ui_ntp_server: str = "106.55.184.199"
+    ui_emoji: bool = False
+    ui_emoji_source: str = ""
+    ui_emoji_urls: str = ""
+    ui_emoji_cache_dir: str = ""
+    ui_emoji_min_bytes: int = 1048576
+    ui_network_timeout: float = 10.0
 
     def effective_qq_version(self, platform: str) -> str:
         return self.qq_version.strip() or default_qq_version(platform)
@@ -89,13 +127,165 @@ class SignatureAdvanced:
     def effective_qua(self, platform: str) -> str:
         return self.qua.strip() or default_qua(platform)
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "qq_version": self.qq_version,
             "qua": self.qua,
             "proxy": self.proxy,
             "display_name": self.display_name,
+            "msf_handshake": self.msf_handshake,
+            "msf_handshake_timeout": self.msf_handshake_timeout,
+            "msf_ports": self.msf_ports,
+            "startup_heartbeat": self.startup_heartbeat,
+            "ui_beacon": self.ui_beacon,
+            "ui_beacon_host": self.ui_beacon_host,
+            "ui_beacon_interval": self.ui_beacon_interval,
+            "ui_beacon_transports": self.ui_beacon_transports,
+            "ui_beacon_path": self.ui_beacon_path,
+            "ui_beacon_appkey": self.ui_beacon_appkey,
+            "ui_rdt": self.ui_rdt,
+            "ui_rdt_host": self.ui_rdt_host,
+            "ui_rdt_keepalive": self.ui_rdt_keepalive,
+            "ui_ntp": self.ui_ntp,
+            "ui_ntp_server": self.ui_ntp_server,
+            "ui_emoji": self.ui_emoji,
+            "ui_emoji_source": self.ui_emoji_source,
+            "ui_emoji_urls": self.ui_emoji_urls,
+            "ui_emoji_cache_dir": self.ui_emoji_cache_dir,
+            "ui_emoji_min_bytes": self.ui_emoji_min_bytes,
+            "ui_network_timeout": self.ui_network_timeout,
         }
+
+    @classmethod
+    def from_mapping(cls, raw: Any) -> "SignatureAdvanced":
+        if raw is None:
+            return cls()
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, dict):
+            raise ConfigError("advanced must be an object")
+        known = set(cls.__dataclass_fields__)
+        unknown = set(raw) - known
+        if unknown:
+            raise ConfigError(f"unknown keys in advanced: {', '.join(sorted(unknown))}")
+        defaults = cls()
+
+        def text(name: str) -> str:
+            return str(raw.get(name) or "").strip()
+
+        def boolean(name: str, default: bool) -> bool:
+            value = raw.get(name, default)
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)):
+                return bool(value)
+            text_value = str(value).strip().lower()
+            if text_value in {"1", "true", "yes", "on"}:
+                return True
+            if text_value in {"0", "false", "no", "off"}:
+                return False
+            raise ConfigError(f"advanced.{name} must be a boolean")
+
+        def number(name: str, default: float) -> float:
+            value = raw.get(name, default)
+            if value in (None, ""):
+                return default
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"advanced.{name} must be a number") from exc
+            if parsed <= 0:
+                raise ConfigError(f"advanced.{name} must be greater than zero")
+            return parsed
+
+        def integer(name: str, default: int) -> int:
+            value = raw.get(name, default)
+            if value in (None, ""):
+                return default
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"advanced.{name} must be an integer") from exc
+            if parsed < 0:
+                raise ConfigError(f"advanced.{name} must not be negative")
+            return parsed
+
+        ports = text("msf_ports") or defaults.msf_ports
+        port_values: list[int] = []
+        for chunk in ports.split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            try:
+                port = int(chunk)
+            except ValueError as exc:
+                raise ConfigError("advanced.msf_ports must be comma-separated ports") from exc
+            if not 1 <= port <= 65535:
+                raise ConfigError("advanced.msf_ports ports must be between 1 and 65535")
+            if port not in port_values:
+                port_values.append(port)
+        if not port_values:
+            raise ConfigError("advanced.msf_ports must contain at least one port")
+        transports = text("ui_beacon_transports") or defaults.ui_beacon_transports
+        modes = {item.strip().lower() for item in transports.split(",") if item.strip()}
+        if not modes or not modes <= {"h2", "h3"}:
+            raise ConfigError("advanced.ui_beacon_transports must be a subset of h2,h3")
+        path = text("ui_beacon_path") or defaults.ui_beacon_path
+        if not path.startswith("/"):
+            path = "/" + path
+        result = cls(
+            qq_version=text("qq_version"),
+            qua=text("qua"),
+            proxy=text("proxy"),
+            display_name=text("display_name"),
+            msf_handshake=boolean("msf_handshake", defaults.msf_handshake),
+            msf_handshake_timeout=number(
+                "msf_handshake_timeout", defaults.msf_handshake_timeout
+            ),
+            msf_ports=",".join(str(port) for port in port_values),
+            startup_heartbeat=boolean("startup_heartbeat", defaults.startup_heartbeat),
+            ui_beacon=boolean("ui_beacon", defaults.ui_beacon),
+            ui_beacon_host=text("ui_beacon_host") or defaults.ui_beacon_host,
+            ui_beacon_interval=number("ui_beacon_interval", defaults.ui_beacon_interval),
+            ui_beacon_transports=",".join(sorted(modes)),
+            ui_beacon_path=path,
+            ui_beacon_appkey=text("ui_beacon_appkey") or defaults.ui_beacon_appkey,
+            ui_rdt=boolean("ui_rdt", defaults.ui_rdt),
+            ui_rdt_host=text("ui_rdt_host") or defaults.ui_rdt_host,
+            ui_rdt_keepalive=number("ui_rdt_keepalive", defaults.ui_rdt_keepalive),
+            ui_ntp=boolean("ui_ntp", defaults.ui_ntp),
+            ui_ntp_server=text("ui_ntp_server") or defaults.ui_ntp_server,
+            ui_emoji=boolean("ui_emoji", defaults.ui_emoji),
+            ui_emoji_source=text("ui_emoji_source"),
+            ui_emoji_urls=text("ui_emoji_urls"),
+            ui_emoji_cache_dir=text("ui_emoji_cache_dir"),
+            ui_emoji_min_bytes=integer("ui_emoji_min_bytes", defaults.ui_emoji_min_bytes),
+            ui_network_timeout=number("ui_network_timeout", defaults.ui_network_timeout),
+        )
+        result.validate()
+        return result
+
+    def validate(self) -> "SignatureAdvanced":
+        if self.ui_beacon and not self.ui_beacon_host.strip():
+            raise ConfigError("advanced.ui_beacon requires advanced.ui_beacon_host")
+        if self.ui_rdt and not self.ui_rdt_host.strip():
+            raise ConfigError(
+                "advanced.ui_rdt requires advanced.ui_rdt_host"
+            )
+        if self.ui_ntp and not self.ui_ntp_server.strip():
+            raise ConfigError(
+                "advanced.ui_ntp requires advanced.ui_ntp_server"
+            )
+        for item in self.ui_emoji_urls.replace(",", "\n").splitlines():
+            url = item.strip()
+            if not url:
+                continue
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ConfigError(
+                    "advanced.ui_emoji_urls must contain http:// or https:// URLs"
+                )
+        return self
 
 
 def default_advanced() -> SignatureAdvanced:
@@ -129,18 +319,10 @@ class SignatureConfig:
                 raise ConfigError("sign server must be an http:// or https:// URL")
         advanced = self.advanced or SignatureAdvanced()
         if isinstance(advanced, dict):
-            adv_known = {"qq_version", "qua", "proxy", "display_name"}
-            adv_unknown = set(advanced) - adv_known
-            if adv_unknown:
-                raise ConfigError(f"unknown keys in advanced: {', '.join(sorted(adv_unknown))}")
-            advanced = SignatureAdvanced(
-                qq_version=str(advanced.get("qq_version") or "").strip(),
-                qua=str(advanced.get("qua") or "").strip(),
-                proxy=str(advanced.get("proxy") or "").strip(),
-                display_name=str(advanced.get("display_name") or "").strip(),
-            )
+            advanced = SignatureAdvanced.from_mapping(advanced)
         if not isinstance(advanced, SignatureAdvanced):
             raise ConfigError("advanced must be an object")
+        advanced.validate()
         return SignatureConfig(
             platform=platform,
             protocol=protocol,
@@ -197,20 +379,11 @@ class SignatureConfig:
         raw_advanced = raw.get("advanced") or {}
         if raw_advanced is not None and not isinstance(raw_advanced, dict):
             raise ConfigError("advanced must be an object")
-        adv_known = {"qq_version", "qua", "proxy", "display_name"}
-        adv_unknown = set(raw_advanced or {}) - adv_known
-        if adv_unknown:
-            raise ConfigError(f"unknown keys in advanced: {', '.join(sorted(adv_unknown))}")
         key = str(raw.get("authorizekey") or "").strip()
         # An edit dialog leaves the key blank to mean "keep the stored key".
         if not key:
             key = fallback_key
-        advanced = SignatureAdvanced(
-            qq_version=str((raw_advanced or {}).get("qq_version") or "").strip(),
-            qua=str((raw_advanced or {}).get("qua") or "").strip(),
-            proxy=str((raw_advanced or {}).get("proxy") or "").strip(),
-            display_name=str((raw_advanced or {}).get("display_name") or "").strip(),
-        )
+        advanced = SignatureAdvanced.from_mapping(raw_advanced)
         return cls(
             platform=normalize_platform(raw.get("platform")),
             protocol=normalize_protocol(raw.get("protocol")),

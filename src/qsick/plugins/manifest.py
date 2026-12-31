@@ -29,6 +29,7 @@ PERMISSIONS = {
     "config.read",       # read own config
     "config.write",      # write own config
     "runtime.read",      # read status, metrics, account info
+    "signature.manage",  # control the signature instance (QR login, lifecycle, toggles)
     "core.hooks",        # install hooks outside the declared ones
 }
 

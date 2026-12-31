@@ -54,6 +54,7 @@ tier 是一道上限检查：`plugins.max_tier`（默认 `core`）会拒绝要�
 | `config.read` | `ctx.read_config()` | 抛 `PermissionDenied` |
 | `config.write` | `ctx.write_config()` | 抛 `PermissionDenied` |
 | `runtime.read` | `ctx.runtime_info()` / `ctx.accounts()` | 抛 `PermissionDenied` |
+| `signature.manage` | 签名实例状态、二维码、配置、启停、刷新二维码、自动登录与 #QS 开关 | 抛 `PermissionDenied` |
 | `core.hooks` | **当前不授予任何能力**（见下） | — |
 
 未声明权限就调用对应 API 会抛出 `PermissionDenied`，宿主会记录并隔离本次调用。
@@ -92,14 +93,37 @@ QSICK 同时驱动多个 QQ 账号，而"当前主账号"会随会话登录、�
 `["ALL"]` 不能和具体号码混写（`["ALL", "10001"]` 无意义），会加载失败。
 写实例号（`C0`）也会加载失败：`accounts` 匹配的是消息上的 `account`（uin），实例号永远对不上。
 
-### 账号的来源：只认「已在线」
+### 账号的来源：运行时统一账号表
 
-`ctx.accounts()` 和按账号的接口，用的是**账户管理页那条线**——`logged_in` 为真的账号：
+`ctx.accounts()` 和按账号的接口，用的是运行时 `Runtime.account_list()` 的
+**已登录切片**（`logged_in` 为真且未被踢出）。这张表由运行时内存状态合并了三种来源：
 
 ```
-pipe session 的登录状态
-无头实例的登录状态
+签名实例      type = signature
+pipe session  type = pipe
+无头实例      type = headless
 ```
+
+`Runtime.account_list()` 也是 WebUI 网络配置页、`GET /account_list` 与两个 manager
+（QSICKmanager / SSHmanager）“快速接入”账号选择器的同一数据源。`/account_list` 使用
+WebUI 的现有鉴权，返回 `{"ok": true, "accounts": [...], "count": N}`；manager 只取
+`status == "online"` 的账号。
+
+| 列 | 含义 |
+| --- | --- |
+| `uin` | QQ 号，也是跨来源去重的键 |
+| `type` | `signature` / `pipe` / `headless` |
+| `status` | `online`（登录且可用）/ `offline`（已知但当前离线或未登录）/ `kicked`（被踢下线） |
+| `nickname` / `phase` | 昵称与来源状态（签名的 `phase` 包含扫码、离线等阶段） |
+| `instance` | 动作路由使用的实例 id：签名是 `signature`，pipe 是 QQ 号，无头实例是 `C0` 等 |
+| `session` / `session_id` | `session` 是兼容的登录会话键（签名 `signature`、pipe 为 QQ 号、无头实例为 `C0`）；`session_id` 是具体会话标识（pipe 的目录 id；其余同 `session`） |
+| `logged_in` / `online` / `running` / `kicked` / `reason` | 细分状态；`online` 表示传输当前可用 |
+| `account` / `kind` | 兼容别名，分别等于 `uin` / `type` |
+| `primary` | 是否为当前主实例 |
+
+同一个 QQ 号被两个传输同时报告时只保留一行：在线行优先；同为在线按
+`signature > pipe > headless` 取一行。表只读内存状态，不扫描 `instance.json` /
+`status.json`，可以在高频路径调用。
 
 不包含：注册了但没登录的实例、已停止的 session、只有网络配置没有登录的账号。
 这些在磁盘上看着像账号，但都够不着——把它们交给插件，等于发一份用不了的目标清单；
@@ -110,13 +134,19 @@ pipe session 的登录状态
 
 ```python
 for entry in ctx.accounts():
-    # {'account': '10001', 'uin': '10001', 'nickname': '…', 'instance': 'C0', 'session': 'C0',
-    #  'kind': 'headless',            # 或 'pipe'
-    #  'logged_in': True, 'online': True, 'kicked': False, 'reason': '',
+    # {'uin': '10001', 'type': 'headless', 'status': 'online',
+    #  'account': '10001', 'kind': 'headless',
+    #  'nickname': '…', 'instance': 'C0', 'session': 'C0',
+    #  'logged_in': True, 'online': True, 'running': True,
+    #  'kicked': False, 'reason': '', 'phase': '', 'primary': True,
     #  'allowed': True}
     if not entry["allowed"]:
         continue   # 它在线，只是不在本插件声明的 accounts 里
 ```
+
+`type` 为 `signature`、`pipe` 或 `headless`。`ctx.accounts()` 只返回已登录账号，
+所以 `status` 通常是 `online`（签名实例已登录但暂时断网时可为 `offline`）；
+需要完整状态表（包括离线、被踢与已配置实例）时请读 WebUI 的 `/account_list`。
 
 `allowed` 回答的是**范围**问题，不是可用性问题：列表里的每一个都够得着，
 所以 `False` 只意味着"清单没声明它"。这就是为什么列表要包含本插件碰不到的账号——
@@ -190,6 +220,58 @@ ctx.restrictions()                               # {'10001': 'out'}
 - 目前 WebUI 不展示这些限制。要排查"为什么发不出去"，看 `Plugins` / `Plugin.<id>` 分类的
   `account restricted at the kernel level` 与 `send refused` 日志。
 
+### 签名实例管理（`signature.manage`）
+
+签名实例是单例，既可能作为纯协议传输单独运行，也可能与 pipe/headless 实例并存。
+声明 `signature.manage` 后，插件可以完整控制它，不必借 WebUI 的
+`/api/signature-instance/*` 路由：
+
+```python
+status = ctx.signature_status()                 # 状态与公开配置（不含 qskey）
+await ctx.signature_configure({                 # 创建/修改配置；实例须先停止
+    "platform": "linux", "protocol": "lagrange_v2",
+    "authorizekey": "0123456789", "auto_login": True,
+})
+await ctx.signature_start()                     # 启动并进入扫码/会话恢复
+qr = ctx.signature_qrcode()                     # 当前二维码与阶段
+await ctx.signature_refresh_qr()                # 刷新二维码
+await ctx.signature_stop()                      # 停止，保留配置与会话
+await ctx.signature_delete()                    # 停止并删除配置与会话
+ctx.signature_set_auto_login(True)              # 开机自动登录
+ctx.signature_set_status_command(True)          # 该账号的 #QS 开关
+```
+
+这些方法全部要求 `signature.manage`；**不需要**声明 `accounts`（管理的是实例本身，
+不是以某个账号身份收发）。配置非法、实例未配置或未运行时，manager 会抛
+`ConfigError`。
+
+- `signature_status()` 返回 WebUI 使用的同一份快照：`configured`、`running`、
+  `logged_in`、`online`、`phase`、`account`、`qr`、`auto_login`、`status_command` 等。
+  qskey 永不回显，只有 `config.authorizekey_set`。
+- `signature_qrcode()` 返回 `qr`、`qr_url`、`stage`、`uin`、`logged_in`、`online`、
+  `error`。二维码等同于登录凭据，因此只在 `signature.manage` 之后提供。
+- `signature_configure()` 的字段与 WebUI 相同；`authorizekey` 省略时沿用已保存的 key。
+- 除 `signature_status` / `signature_qrcode` 与两个 `set_*` 开关外，其余为
+  async 方法。
+
+### 签名实例的 meta event
+
+签名引擎产生的 `signature_login`（生命周期与二维码阶段）和 `signature_push`
+（底层 SSO 推送）会作为 `post_type = "meta_event"` 进入插件 `on_event`，并继续广播给
+OneBot 客户端（Milky 对不认识的 meta 类型会忽略）：
+
+```json
+{"post_type": "meta_event", "meta_event_type": "signature_login", "sub_type": "qr_ready",
+ "login": {"phase": "qr_ready", "uin": "…"}}
+{"post_type": "meta_event", "meta_event_type": "signature_push",
+ "command": "trpc.…", "sequence": 7, "ret_code": 0, "payload_b64": "…"}
+```
+
+`login` 快照里的 `qr_url` / `qr_data` / `qr_image_png_b64` 等二维码凭据在进入事件流前
+会被移除；需要二维码时调用受权限保护的 `signature_qrcode()`。`signature_push` 的
+`payload_b64` 是原始推送的 base64，能读 `events.read` 的插件即可看到，请按账号数据
+对待。标准的 `lifecycle` / `heartbeat` 不受影响。
+
 ## 4. 生命周期钩子
 
 ```python
@@ -207,6 +289,8 @@ class MyPlugin:
   不在清单 `accounts` 范围内的消息会直接跳过（TRACE 级日志）。
 - `on_event` 在映射**之后**运行，每个 OneBot 事件执行一次；返回 dict 会为下游
   客户端替换该事件，`ctx.drop()` 则该事件不再发布。
+- 除标准 `lifecycle` / `heartbeat` 外，签名实例还会发出 `signature_login`、
+  `signature_push` 两种 meta event，详见 §3。
 - **`ctx.drop()` 在两个钩子里都有效。** `on_message` 里丢弃意味着消息不落库、
   不发插件、不发客户端；`on_event` 里丢弃意味着事件不发布。早先只有 `on_message` 支持，
   `on_event` 里调用会被当成异常记一条 `on_event failed`。
@@ -241,6 +325,15 @@ class MyPlugin:
 | `await ctx.send_group_msg(gid, msg, account="", auto_escape=None)` | `messages.send` + 声明 `accounts` | |
 | `await ctx.send_private_msg(uid, msg, account="", auto_escape=None)` | `messages.send` + 声明 `accounts` | |
 | `ctx.register_action(spec)` | `actions.register` | 同名会被替换（热重载需要） |
+| `ctx.signature_status()` | `signature.manage` | 签名实例状态与公开配置 |
+| `ctx.signature_qrcode()` | `signature.manage` | 当前二维码与阶段（二维码是登录凭据） |
+| `await ctx.signature_configure(config)` | `signature.manage` | 创建/修改配置，实例须先停止；不回显 qskey |
+| `await ctx.signature_start()` | `signature.manage` | 启动签名实例，返回状态 |
+| `await ctx.signature_stop()` | `signature.manage` | 停止，保留配置与会话 |
+| `await ctx.signature_refresh_qr()` | `signature.manage` | 在等待扫码期间刷新二维码 |
+| `await ctx.signature_delete()` | `signature.manage` | 停止并删除配置与会话 |
+| `ctx.signature_set_auto_login(enabled)` | `signature.manage` | 自动登录开关 |
+| `ctx.signature_set_status_command(enabled)` | `signature.manage` | 签名账号的 #QS 开关 |
 | `ctx.runtime_info()` | `runtime.read` | 与 WebUI 用的是同一份 status 快照 |
 
 `invoke_for(instance, …)` 与 `call(…)` 的区别只在身份：前者明确点名实例，不依赖

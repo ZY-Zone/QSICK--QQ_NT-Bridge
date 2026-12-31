@@ -14,6 +14,11 @@ dependencies = [
     "python-multipart>=0.0.9",
     "websockets>=12",
     "httpx>=0.27",
+    # Opt-in UI/client-shaped beacon probes (5.1).  The layer stays off unless
+    # explicitly enabled, but ships the real HTTP/2 and HTTP/3 clients.
+    "h2>=4.1",
+    "aioquic>=1.0",
+    "certifi>=2024.2.2",
     # PC NTLogin A1 refresh (ECDH P-256 + AES-GCM):
     "cryptography>=42",
     # 语音转码（get_record 的 out_format）：

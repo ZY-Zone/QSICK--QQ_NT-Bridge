@@ -49,6 +49,9 @@ PUBLIC_API = {
     "read_config", "write_config",
     # actions
     "call", "invoke_for", "send_group_msg", "send_private_msg", "register_action",
+    # signature instance
+    "signature_status", "signature_qrcode", "signature_configure", "signature_start", "signature_stop",
+    "signature_refresh_qr", "signature_delete", "signature_set_auto_login", "signature_set_status_command",
     # status
     "runtime_info",
 }
@@ -262,6 +265,8 @@ class TestEveryCallWorks:
 
         # status
         assert isinstance(ctx.runtime_info(), dict)
+        assert isinstance(ctx.signature_status(), dict)
+        assert isinstance(ctx.signature_qrcode(), dict)
 
     async def test_logging_uses_the_declared_category(self, runtime, tmp_path):
         manifest = a_manifest(tmp_path, log={"register": True, "category": "Contract"})

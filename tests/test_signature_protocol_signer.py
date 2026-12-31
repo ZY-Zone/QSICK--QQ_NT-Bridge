@@ -428,6 +428,7 @@ async def test_sec_token_exchange_uses_broker_endpoints_and_qskey_auth() -> None
             challenge = await client.start_sec_token(
                 uin=123456,
                 guid="00" * 16,
+                o3_device_info={"platform": "linux", "entries": []},
             )
             token = await client.finish_sec_token(
                 challenge.id,
@@ -452,6 +453,7 @@ async def test_sec_token_exchange_uses_broker_endpoints_and_qskey_auth() -> None
             "qua": "V1_LNX_NQ_3.2.36_55723_GW_C",
             "platform": "Linux",
             "qskey": "aabbccddee",
+            "o3_device_info": {"platform": "linux", "entries": []},
         },
         {
             "id": "exchange-id",

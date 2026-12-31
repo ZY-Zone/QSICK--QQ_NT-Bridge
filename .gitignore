@@ -258,6 +258,9 @@ tests/testaccount.json
 # Local design notes for the native rkey collector/server experiment.
 /docs/rkey-server-taskbook.md
 
+# 本地协议审计记录，不入库。
+/docs/yogurt-protocol-audit.md
+
 # Native offset table is a runtime asset shipped with the DLLs.
 !native/qsick-payload/offsets.json
 

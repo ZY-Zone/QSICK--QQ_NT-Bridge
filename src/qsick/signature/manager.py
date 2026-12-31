@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
 from io import BytesIO
 from typing import Any, Callable
@@ -67,6 +68,7 @@ class SignatureManager:
         self._kicked = False
         self._kick_reason = ""
         self._security_kicked = False
+        self._observability: dict[str, Any] = {}
         self._login = LoginState()
         self._login_identity = ""
         self._report_task: asyncio.Task[None] | None = None
@@ -131,6 +133,7 @@ class SignatureManager:
             "config": cfg.public_dict() if cfg is not None else None,
             "auto_login": bool(cfg.auto_login) if cfg is not None else False,
             "status_command": bool(cfg.status_command) if cfg is not None else False,
+            "observability": self._observability,
         }
 
     def qrcode(self) -> dict[str, Any]:
@@ -448,6 +451,8 @@ class SignatureManager:
                 self._running = True
             if phase in ("stopped", "offline", "error", "idle"):
                 self._running = False
+        if isinstance(state.get("observability"), dict):
+            self._observability = state["observability"]
         self._kicked = kicked
         self._kick_reason = kick_reason if kicked else ""
         self._security_kicked = security if kicked else False
@@ -485,9 +490,30 @@ class SignatureManager:
             return
         if not isinstance(event, dict):
             return
-        # Engine meta events (signature_login / signature_push) duplicate the
-        # state callback and are not chat/notice events for the mapper.
+        # Engine meta events (signature_login / signature_push) are lifecycle and
+        # observability events, not chat/notice events for the mapper.  They still
+        # belong on the runtime event bus so plugins and OneBot clients can see
+        # them.  Strip the QR credential: callers that need it go through the
+        # permission-gated signature_qrcode() API instead of every events.read
+        # plugin receiving it as a side effect.
         if str(event.get("post_type") or "") == "meta_event":
+            payload = copy.deepcopy(event)
+            login = payload.get("login")
+            for key in ("qr", "qr_image", "qr_image_png_b64", "qr_url", "qr_data",
+                        "qr_token", "qr_string"):
+                payload.pop(key, None)
+                if isinstance(login, dict):
+                    login.pop(key, None)
+            account = str(event.get("self_id") or "").strip()
+            if not account or account == "0":
+                account = str(self._login.uin or "")
+            self._publish(PacketEvent(
+                cmd="signature.meta",
+                body=json.dumps(payload, ensure_ascii=False).encode(),
+                kind="meta",
+                instance=self.INSTANCE_ID,
+                account=account,
+            ))
             return
         if "qsick_cmd" in event or "cmd" in event:
             cmd = str(event.get("qsick_cmd") or event.get("cmd") or "")
