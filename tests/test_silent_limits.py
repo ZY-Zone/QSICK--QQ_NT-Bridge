@@ -22,6 +22,7 @@ from qsick import headless as headless_mod  # noqa: E402
 
 PROBE = REPO / "native" / "qsick-pipe" / "src" / "ipc_probe.cpp"
 HTTP = REPO / "native" / "qsick-pipe" / "src" / "qsick_http.cpp"
+REPLY = REPO / "native" / "qsick-pipe" / "src" / "qsick_task_reply.h"
 CJS = REPO / "src" / "qsick" / "headless_actions.cjs"
 
 
@@ -49,22 +50,40 @@ class TestTheQueueIsReadFromTheTail:
 
 
 class TestATruncatedResultSaysSo:
-    def test_the_flag_exists(self):
-        assert "g_resultTruncated" in PROBE.read_text(encoding="utf-8", errors="replace")
+    def test_the_reply_limit_is_one_mebibyte_and_lives_in_one_place(self):
+        header = REPLY.read_text(encoding="utf-8", errors="replace")
+        assert "QSICK_TASK_REPLY_CAPACITY = 1024u * 1024u" in header
+        assert "1024 * 1024" not in HTTP.read_text(encoding="utf-8", errors="replace"), \
+            "HTTP 层不能再拿另一个容量值去描述同一个结果"
 
-    def test_the_copy_loops_set_it(self):
+    def test_the_writer_owns_the_capacity(self):
+        """The old pointer/capacity pair let HTTP allocate 128 KiB while promising the writer 1 MiB."""
+        header = REPLY.read_text(encoding="utf-8", errors="replace")
+        probe = PROBE.read_text(encoding="utf-8", errors="replace")
+        http = HTTP.read_text(encoding="utf-8", errors="replace")
+        assert "std::string value;" in header
+        assert "bool truncated = false;" in header
+        assert "CappedReplyText" in probe
+        assert "kTaskReplyMaxBytes = QSICK_TASK_REPLY_CAPACITY;" in probe
+        assert "QsickSubmitTaskReply(" in http
+        assert "QsickSubmitTaskQ(" not in http
+        assert "g_resultTruncated" not in http
+        assert "HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 128 * 1024)" not in http
+
+    def test_the_copy_stops_at_the_limit_and_reports_the_full_length(self):
         text = PROBE.read_text(encoding="utf-8", errors="replace")
-        # Both branches: a JSON string result, and a raw object/array.
-        assert text.count("InterlockedExchange(&g_resultTruncated, 1)") >= 2
+        # Both decoded shapes (JSON string and raw object/array) go through the same bounded writer.
+        assert "AppendJsonStringValue(resultAt, out)" in text
+        assert "AppendJsonContainerValue(resultAt, out)" in text
+        assert "fullLength += count" in text
+        assert text.count("truncated = true") >= 2
 
     def test_the_http_layer_reports_it_instead_of_serving_half_json(self):
         text = HTTP.read_text(encoding="utf-8", errors="replace")
         assert '\\"truncated\\":true' in text
-        assert "g_resultTruncated" in text
-
-    def test_the_reply_buffer_is_not_the_old_128k(self):
-        text = HTTP.read_text(encoding="utf-8", errors="replace")
-        assert "1024 * 1024" in text
+        assert "reply.truncated" in text
+        assert "reply.fullLength" in text
+        assert "reply.value" in text
 
 
 class TestTheEventStreamIsPruned:
