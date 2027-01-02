@@ -207,7 +207,14 @@ class WtLoginCodec:
         )
 
     # -------------------------------------------------------------- QR fetch
-    def build_trans_emp_fetch(self, guid: bytes, device_name: str, *, unusual_sig: bytes | None = None) -> bytes:
+    def build_trans_emp_fetch(
+        self,
+        guid: bytes,
+        device_name: str,
+        *,
+        unusual_sig: bytes | None = None,
+        timestamp: int | None = None,
+    ) -> bytes:
         qr_tlvs = _build_qr_tlvs(self.profile, guid, device_name, unusual_sig=unusual_sig)
         body = ByteWriter()
         body.u16(0)
@@ -216,10 +223,17 @@ class WtLoginCodec:
         body.u8(0)  # empty TGT (raw, no length prefix)
         body.u16(0)  # empty TLV prefix
         body.raw(qr_tlvs)
-        code2d = _build_code2d_request(self.profile, TRANS_EMP_FETCH_QR, body.build())
+        code2d = _build_code2d_request(
+            self.profile,
+            TRANS_EMP_FETCH_QR,
+            body.build(),
+            timestamp=timestamp,
+        )
         return self.build_packet(TRANS_EMP_COMMAND, code2d, uin=0)
 
-    def build_trans_emp_query(self, qr_token: bytes) -> bytes:
+    def build_trans_emp_query(
+        self, qr_token: bytes, *, timestamp: int | None = None
+    ) -> bytes:
         body = ByteWriter()
         body.u16(0)
         body.u32(self.profile.app_id)
@@ -228,7 +242,12 @@ class WtLoginCodec:
         body.u8(0)  # empty TGT (raw, no length prefix)
         body.u16(0)  # empty TLV
         body.u16(0)  # TLV count
-        code2d = _build_code2d_request(self.profile, TRANS_EMP_QUERY_QR, body.build())
+        code2d = _build_code2d_request(
+            self.profile,
+            TRANS_EMP_QUERY_QR,
+            body.build(),
+            timestamp=timestamp,
+        )
         return self.build_packet(TRANS_EMP_COMMAND, code2d, uin=0)
 
     # ------------------------------------------------------------ QR parsing

@@ -11,11 +11,14 @@ import pytest
 
 from qsick.config import ConfigError
 from qsick.signature.config import SignatureAdvanced, SignatureConfig
+from qsick.signature.protocol.clock import ProtocolClock
 from qsick.signature.protocol.engine import EngineConfig
+from qsick.signature.protocol.sso import AppProfile
 from qsick.signature.protocol.transport import (
     MSF_HANDSHAKE_FRAME,
     MSF_HANDSHAKE_REPLY_LENGTH,
     MSF_HANDSHAKE_REPLY_PREFIX,
+    QqSsoClient,
     QqTransport,
 )
 
@@ -138,6 +141,61 @@ async def test_invalid_msf_reply_falls_back_to_direct_sso() -> None:
         await transport.close("test complete")
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_qr_fetch_uses_calibrated_protocol_clock() -> None:
+    timestamps: list[int | None] = []
+
+    class _Codec:
+        def build_trans_emp_fetch(
+            self,
+            guid: bytes,
+            device_name: str,
+            *,
+            unusual_sig: bytes | None = None,
+            timestamp: int | None = None,
+        ) -> bytes:
+            timestamps.append(timestamp)
+            raise RuntimeError("captured")
+
+    clock = ProtocolClock(wall_time=lambda: 1000.0)
+    clock.apply_ntp_offset_ms(5000.0)
+    client = QqSsoClient(
+        AppProfile.for_platform("linux"),
+        codec=_Codec(),
+        clock=clock,
+    )
+    with pytest.raises(RuntimeError, match="captured"):
+        await client.fetch_qr()
+    assert timestamps == [1005]
+
+
+@pytest.mark.asyncio
+async def test_a1_refresh_uses_calibrated_protocol_clock(monkeypatch) -> None:
+    import qsick.signature.protocol.transport as transport_module
+
+    timestamps: list[int | None] = []
+
+    def fake_build_key_exchange(uin, guid, *, timestamp=None):
+        timestamps.append(timestamp)
+        raise RuntimeError("captured")
+
+    monkeypatch.setattr(
+        transport_module, "build_key_exchange_request", fake_build_key_exchange
+    )
+    clock = ProtocolClock(wall_time=lambda: 1000.0)
+    clock.apply_ntp_offset_ms(5000.0)
+    client = QqSsoClient(
+        AppProfile.for_platform("linux"),
+        uin=123456789,
+        guid=bytes(range(16)),
+        device_name="QSICK-TEST",
+        clock=clock,
+    )
+    with pytest.raises(RuntimeError, match="captured"):
+        await client.refresh_a1(b"fake-a1")
+    assert timestamps == [1005]
 
 
 @pytest.mark.asyncio

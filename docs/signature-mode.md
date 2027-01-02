@@ -66,6 +66,11 @@ QSICK 自己的重启仍通过原进程参数重启，因此 `--signature` 会�
 账户管理页新增与 pipe session 同级的 **签名协议** 版块。实例是单例，
 配置保存在 QSICK data 目录的 `signature/instance.json`，登录会话保存在
 `signature/session.json`（POSIX 0600，原子写入）。
+已完成在线注册的账号 UIN 历史保存在 `signature/known_uins.json`，用于决定
+上线注册时 `isFirstRegisterProxyOnline` 的值；该文件不包含票据或 qskey，删除
+签名实例时一并清除。
+开启 NTP 后，上线时测得的时间偏差会用于校准签名实例进程内协议时间戳；系统
+时钟不会被修改。偏差及是否已校准显示在签名实例的 UI 观测数据中。
 
 创建/更改配置弹窗复用网络配置页的模态框风格，字段：
 

@@ -7,7 +7,7 @@ client adds after/around login:
 * 5.1 beacon uploads over TLS/HTTP2 and QUIC/HTTP3;
 * 5.2 a TLS 1.3 reachability probe to an RDT/CDN edge (incomplete, no practical
   value, and disabled by default);
-* 5.3 one NTP query during login;
+* 5.3 one NTP query after online, whose offset calibrates the protocol clock;
 * 5.4 first-login emoji resource preload/download with content deduplication.
 
 5.1 and 5.3 are enabled by default in :class:`EngineConfig`.  Layer 5.2 is an
@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+from .clock import ProtocolClock
 
 logger = logging.getLogger(__name__)
 
@@ -326,6 +328,22 @@ async def rdt_probe_once(
             on_disconnected()
 
 
+def _ntp_metrics(
+    t1: float, t2: float, t3: float, t4: float
+) -> tuple[float, float]:
+    """Return ``(rtt_ms, offset_ms)`` for one NTP exchange.
+
+    The offset is server time minus local time, so it can be added to the
+    local protocol clock.
+    """
+
+    rtt_ms = ((t4 - t1) - (t3 - t2)) * 1000.0
+    # t2/t3 are server timestamps, t1/t4 are local timestamps.  Positive means
+    # the server is ahead of this host.
+    offset_ms = ((t2 - t1) + (t3 - t4)) * 500.0
+    return round(max(0.0, rtt_ms), 3), round(offset_ms, 3)
+
+
 async def ntp_query(
     server: str,
     *,
@@ -377,11 +395,10 @@ async def ntp_query(
     server_transmit_sec, server_transmit_frac = struct.unpack("!II", response[40:48])
     t2 = server_receive_sec - NTP_EPOCH_DELTA + server_receive_frac / (1 << 32)
     t3 = server_transmit_sec - NTP_EPOCH_DELTA + server_transmit_frac / (1 << 32)
-    offset_ms = ((t2 - t3) + (t1 - t4)) * 500.0
-    rtt_ms = ((t4 - t1) - (t3 - t2)) * 1000.0
+    rtt_ms, offset_ms = _ntp_metrics(t1, t2, t3, t4)
     return {
-        "rtt_ms": round(max(0.0, rtt_ms), 3),
-        "offset_ms": round(offset_ms, 3),
+        "rtt_ms": rtt_ms,
+        "offset_ms": offset_ms,
         "stratum": stratum,
     }
 
@@ -771,9 +788,12 @@ class UiRealismLayer:
         config: Any,
         default_cache_dir: str | Path,
         record: Callable[..., None],
+        *,
+        clock: ProtocolClock | None = None,
     ) -> None:
         self.config = config
         self.record = record
+        self.clock = clock or ProtocolClock()
         self.cache_dir = Path(config.ui_emoji_cache_dir or default_cache_dir)
         self._ntp_done = False
         self._emoji_attempted: set[str] = set()
@@ -885,11 +905,32 @@ class UiRealismLayer:
                 self.config.ui_ntp_server,
                 timeout=min(5.0, self.config.ui_network_timeout),
             )
+            offset_ms = float(result["offset_ms"])
+            try:
+                applied_offset_ms = self.clock.apply_ntp_offset_ms(offset_ms)
+            except ValueError as exc:
+                current_offset_ms = (
+                    self.clock.offset_ms if self.clock.synchronized else None
+                )
+                self.record(
+                    "ntp",
+                    queries=1,
+                    successes=1,
+                    last_rtt_ms=float(result["rtt_ms"]),
+                    last_offset_ms=offset_ms,
+                    applied_offset_ms=current_offset_ms,
+                    clock_synced=self.clock.synchronized,
+                    last_error=f"clock calibration rejected: {exc}",
+                )
+                return
             self.record(
                 "ntp",
                 queries=1,
                 successes=1,
                 last_rtt_ms=float(result["rtt_ms"]),
+                last_offset_ms=offset_ms,
+                applied_offset_ms=applied_offset_ms,
+                clock_synced=True,
                 last_error="",
             )
         except asyncio.CancelledError:

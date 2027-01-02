@@ -378,6 +378,7 @@ class SignatureManager:
         return QrLoginEngine(
             self._config,
             session_path=self._store.session_path,
+            known_uins_path=self._store.known_uins_path,
             on_state=self._on_engine_state,
             on_event=self._on_engine_event,
         )

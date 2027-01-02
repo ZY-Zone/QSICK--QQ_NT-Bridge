@@ -41,6 +41,7 @@ from typing import Any
 from . import sso
 from . import oidb
 from .capabilities import service_methods
+from .clock import ProtocolClock
 from .directory import Directory
 from .forward import MessageForwarder
 from .forward_send import FORWARD_OPS, ForwardSender
@@ -61,7 +62,13 @@ from .errors import (
     UnusualDeviceRequired,
     WtLoginError,
 )
-from .session import SessionCredentials, SessionData, SessionStore
+from .session import (
+    KNOWN_UINS_FILENAME,
+    KnownUinStore,
+    SessionCredentials,
+    SessionData,
+    SessionStore,
+)
 from .device_info import host_platform, report_o3_device_info
 from .messaging import MSG_PUSH_COMMAND, PUSH_PARAMS_COMMAND, MessageLayer
 from .qzone import QzoneCredentials
@@ -512,6 +519,7 @@ class QrLoginEngine:
         on_event: Callable[[dict[str, Any]], Any] | None = None,
         *,
         signer: SignerClient | None = None,
+        known_uins_path: str | Path | None = None,
     ) -> None:
         if session_path is None:
             raise ValueError("session_path is required")
@@ -523,6 +531,12 @@ class QrLoginEngine:
         )
         self.session_path = Path(session_path)
         self.store = SessionStore(self.session_path)
+        self.known_uins_path = (
+            Path(known_uins_path)
+            if known_uins_path is not None
+            else self.session_path.with_name(KNOWN_UINS_FILENAME)
+        )
+        self.known_uins = KnownUinStore(self.known_uins_path)
         self._on_state = on_state
         self._on_event = on_event
         self._provided_signer = signer
@@ -588,6 +602,9 @@ class QrLoginEngine:
                     "successes": 0,
                     "failures": 0,
                     "last_rtt_ms": None,
+                    "last_offset_ms": None,
+                    "applied_offset_ms": None,
+                    "clock_synced": False,
                     "last_at": None,
                     "last_error": "",
                 },
@@ -644,8 +661,15 @@ class QrLoginEngine:
         self._incoming: asyncio.Queue[SsoResponse] = asyncio.Queue()
         self._closed_for_good = False
         self._ui_realism: Any = None
-        self._messages = MessageLayer(self.profile, self._emit_message_event)
-        self._directory = Directory(self.profile, uid_lookup=self._messages.uid_by_uin.get)
+        self._clock = ProtocolClock()
+        self._messages = MessageLayer(
+            self.profile, self._emit_message_event, clock=self._clock
+        )
+        self._directory = Directory(
+            self.profile,
+            uid_lookup=self._messages.uid_by_uin.get,
+            clock=self._clock,
+        )
         self._messages.uid_resolver = self._directory.resolve_uid
         self._history = MessageHistory(self._messages, self._directory)
         self._forward = MessageForwarder(self._messages)
@@ -653,11 +677,12 @@ class QrLoginEngine:
         self._media_downloader = SignatureMediaDownloader(
             self._messages, self._directory
         )
-        self._qzone = QzoneCredentials()
+        self._qzone = QzoneCredentials(clock=self._clock)
         self._ui_realism = UiRealismLayer(
             self.config,
             self.session_path.parent / "ui-emoji-cache",
             self._record_ui,
+            clock=self._clock,
         )
 
     # ------------------------------------------------------------------ state
@@ -1628,6 +1653,7 @@ class QrLoginEngine:
         client = QqSsoClient(
             self.profile,
             signer=self._active_signer,
+            clock=self._clock,
             sign_mode=self.config.sign_mode,
             host=self.config.host,
             port=self.config.port,
@@ -1803,20 +1829,38 @@ class QrLoginEngine:
                 raise
 
     async def _register_online(self, client: QqSsoClient) -> None:
+        uin = int(getattr(client, "uin", 0) or 0)
+        is_first = True
+        if uin > 0:
+            try:
+                is_first = not await asyncio.to_thread(
+                    self.known_uins.contains, uin
+                )
+            except SessionError as exc:
+                # Unknown history must not be misreported as a first online
+                # registration.  Keep the login usable; history stays unchanged
+                # until the storage error is repaired.
+                is_first = False
+                logger.warning(
+                    "cannot read signature UIN history; "
+                    "not claiming first online registration: %s",
+                    exc,
+                )
         info_error = ""
         try:
-            info = await client.info_sync()
+            info = await client.info_sync(is_first=is_first)
         except TransportError:
             raise
         if info.ret_code == 0:
             message = sso.parse_info_sync_message(info.payload)
             if message == "register success":
+                await self._remember_registered_uin(uin)
                 return
             info_error = message or "empty InfoSync response"
         else:
             info_error = info.extra or f"retCode {info.ret_code}"
 
-        register = await client.register_online()
+        register = await client.register_online(is_first=is_first)
         if register.ret_code != 0:
             raise OnlineRejected(
                 f"online registration rejected ({register.extra or register.ret_code}); "
@@ -1825,12 +1869,28 @@ class QrLoginEngine:
             )
         message = sso.parse_register_message(register.payload)
         if message == "register success":
+            await self._remember_registered_uin(uin)
             return
         raise OnlineRejected(
             f"online registration failed: {message or 'empty Register response'}; "
             f"InfoSync: {info_error}",
             code=register.ret_code,
         )
+
+    async def _remember_registered_uin(self, uin: int) -> None:
+        if uin <= 0:
+            return
+        try:
+            changed = await asyncio.to_thread(
+                self.known_uins.remember, uin
+            )
+        except SessionError as exc:
+            logger.warning(
+                "cannot save registered signature UIN history: %s", exc
+            )
+            return
+        if changed:
+            logger.info("recorded UIN in signature first-register history")
 
     async def _try_acquire_sec_token(self, client: QqSsoClient) -> bool:
         """Best-effort O3 token exchange through QSICK-sign.

@@ -112,6 +112,8 @@ class SignatureAdvanced:
     ui_rdt: bool = False
     ui_rdt_host: str = DEFAULT_RDT_HOST
     ui_rdt_keepalive: float = 60.0
+    #: One NTP query per engine lifecycle.  The measured offset calibrates
+    #: protocol-generated timestamps only; it never changes the OS clock.
     ui_ntp: bool = True
     ui_ntp_server: str = "106.55.184.199"
     ui_emoji: bool = False

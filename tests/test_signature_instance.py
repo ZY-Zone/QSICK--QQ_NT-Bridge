@@ -48,6 +48,18 @@ def test_signature_config_roundtrips_without_exposing_qskey(tmp_path):
     assert json.dumps(public, ensure_ascii=False).find("0123456789") == -1
 
 
+def test_deleting_signature_instance_removes_registration_history(tmp_path):
+    store = SignatureStore(_config(tmp_path))
+    store.known_uins_path.write_text(
+        '{"version": 1, "uins": ["12345"]}\n', encoding="utf-8"
+    )
+
+    assert store.delete() is True
+    assert not store.instance_path.exists()
+    assert not store.session_path.exists()
+    assert not store.known_uins_path.exists()
+
+
 def test_qskey_login_report_url_uses_the_selected_protocol_root():
     base = SignatureConfig(
         platform="linux", protocol="lagrange_v2", authorizekey="0123456789",

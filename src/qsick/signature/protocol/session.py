@@ -18,6 +18,7 @@ import dataclasses
 import json
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,8 @@ from typing import Any
 from .errors import SessionError
 
 SESSION_SCHEMA_VERSION = 1
+KNOWN_UINS_SCHEMA_VERSION = 1
+KNOWN_UINS_FILENAME = "known_uins.json"
 
 _CREDENTIAL_FIELDS = (
     "a2",
@@ -240,8 +243,123 @@ class SessionStore:
             pass
 
 
+class KnownUinStore:
+    """Persist UINs that have completed online registration.
+
+    This history is deliberately separate from :class:`SessionStore`: the
+    single-account session is cleared on logout or ticket rejection, while the
+    server-facing "first register proxy online" decision is account-based and
+    must survive those normal lifecycle events.  The file contains only decimal
+    UIN strings and no tickets, qskey, or device identifiers.
+    """
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        self.path = Path(path)
+        self._lock = threading.RLock()
+
+    def load(self) -> set[int]:
+        with self._lock:
+            path = self.path
+            try:
+                text = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return set()
+            except OSError as error:
+                raise SessionError(f"cannot read known UIN file {path}: {error}") from error
+            try:
+                raw = json.loads(text)
+            except json.JSONDecodeError as error:
+                raise SessionError(
+                    f"known UIN file {path} is not valid JSON: {error}"
+                ) from error
+            if not isinstance(raw, dict):
+                raise SessionError("known UIN file must contain a JSON object")
+            if raw.get("version") != KNOWN_UINS_SCHEMA_VERSION:
+                raise SessionError(
+                    f"unsupported known UIN schema version {raw.get('version')!r} "
+                    f"(expected {KNOWN_UINS_SCHEMA_VERSION})"
+                )
+            entries = raw.get("uins")
+            if not isinstance(entries, list):
+                raise SessionError("known UINs must be a list")
+            uins: set[int] = set()
+            for entry in entries:
+                if isinstance(entry, bool) or not isinstance(entry, (int, str)):
+                    raise SessionError("known UIN entries must be decimal strings")
+                text_entry = str(entry).strip()
+                if not text_entry.isascii() or not text_entry.isdigit():
+                    raise SessionError("known UIN entries must be decimal strings")
+                uin = int(text_entry)
+                if uin <= 0:
+                    raise SessionError("known UIN entries must be positive")
+                uins.add(uin)
+            return uins
+
+    def contains(self, uin: int) -> bool:
+        value = int(uin)
+        if value <= 0:
+            return False
+        return value in self.load()
+
+    def remember(self, uin: int) -> bool:
+        """Record *uin* after a successful online registration.
+
+        Returns ``True`` when the history changed.  Writes use an atomic
+        replace so a crash cannot leave a truncated account list.
+        """
+
+        value = int(uin)
+        if value <= 0:
+            raise SessionError("known UIN must be positive")
+        with self._lock:
+            known = self.load()
+            if value in known:
+                return False
+            known.add(value)
+            payload = {
+                "version": KNOWN_UINS_SCHEMA_VERSION,
+                "uins": [str(item) for item in sorted(known)],
+            }
+            text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+            path = self.path
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                os.chmod(path.parent, 0o700)
+            except OSError:
+                pass
+            tmp_name = ""
+            try:
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+                )
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
+                os.replace(tmp_name, path)
+                tmp_name = ""
+            except OSError as error:
+                raise SessionError(
+                    f"cannot write known UIN file {path}: {error}"
+                ) from error
+            finally:
+                if tmp_name:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+            return True
+
+
 __all__ = [
+    "KNOWN_UINS_FILENAME",
+    "KNOWN_UINS_SCHEMA_VERSION",
     "SESSION_SCHEMA_VERSION",
+    "KnownUinStore",
     "SessionCredentials",
     "SessionData",
     "SessionStore",

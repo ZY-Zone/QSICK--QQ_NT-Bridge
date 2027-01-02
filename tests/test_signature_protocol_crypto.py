@@ -276,9 +276,21 @@ def test_online_payloads_parse() -> None:
     register = pb_first(fields, 9).as_bytes()
     assert register  # RegisterInfo exists
     assert pb_first(pb_fields(register), 3).as_text() == profile.qq_version
+    assert pb_first(pb_fields(register), 4).as_int() == 1
+
+    later_info = build_info_sync(
+        profile, guid, "QSICK-TEST", req_random=100, is_first=False
+    )
+    later_register = pb_first(pb_fields(later_info), 9).as_bytes()
+    assert pb_first(pb_fields(later_register), 4).as_int() == 0
 
     register_payload = build_register(profile, guid, "QSICK-TEST")
     assert pb_first(pb_fields(register_payload), 1).as_text() == guid.hex().upper()
+    assert pb_first(pb_fields(register_payload), 4).as_int() == 1
+    later_register_payload = build_register(
+        profile, guid, "QSICK-TEST", is_first=False
+    )
+    assert pb_first(pb_fields(later_register_payload), 4).as_int() == 0
     assert parse_info_sync_message(pb_message(7, pb_string(2, "register success"))) == "register success"
     assert parse_info_sync_message(b"") == ""
     assert build_heartbeat() == b"\x08\x01"

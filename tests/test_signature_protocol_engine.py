@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import qsick.signature.protocol.ui_realism as ui_realism
 from qsick.signature.protocol import (
     EngineConfig,
     MessageSendError,
@@ -24,17 +25,32 @@ from qsick.signature.protocol import (
     SignResult,
     TransportError,
 )
+from qsick.signature.protocol.messaging import READED_REPORT_COMMAND
 from qsick.signature.protocol.ntlogin import (
     EASY_LOGIN_COMMAND,
     EASY_LOGIN_UNUSUAL_COMMAND,
     KEY_EXCHANGE_COMMAND,
 )
+from qsick.signature.protocol.proto import pb_fields, pb_first
+from qsick.signature.protocol.session import KnownUinStore
 from qsick.signature.protocol.sso import decode_reserved
 
 from signature_protocol_helpers import FakeQqServer
 
 TEST_GUID = bytes(range(16))
 SEC_TOKEN_COMMAND = "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"
+
+
+def _registration_flags(requests: list[dict]) -> list[int]:
+    flags: list[int] = []
+    for entry in requests:
+        command = entry["command"]
+        if command == "trpc.msg.register_proxy.RegisterProxy.SsoInfoSync":
+            register_info = pb_first(pb_fields(entry["payload"]), 9).as_bytes()
+            flags.append(pb_first(pb_fields(register_info), 4).as_int())
+        elif command == "trpc.qq_new_tech.status_svc.StatusService.Register":
+            flags.append(pb_first(pb_fields(entry["payload"]), 4).as_int())
+    return flags
 
 
 def make_engine(
@@ -207,6 +223,95 @@ async def test_auto_login_from_persisted_session_skips_qr(tmp_path: Path) -> Non
         assert "trpc.msg.register_proxy.RegisterProxy.SsoInfoSync" in new_commands
         second.stop()
         await second.wait_done(timeout=5)
+
+
+async def test_uin_history_controls_first_online_registration(tmp_path: Path) -> None:
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        first = make_engine(server, session_path, auto_login=False)
+        first.start()
+        await first.wait_online(timeout=5)
+        first.stop()
+        await first.wait_done(timeout=5)
+
+        assert _registration_flags(server.requests) == [1]
+        known = KnownUinStore(session_path.with_name("known_uins.json"))
+        assert known.load() == {server.uin}
+
+        before = len(server.requests)
+        second = make_engine(server, session_path, auto_login=True)
+        second.start()
+        await second.wait_online(timeout=5)
+        second.stop()
+        await second.wait_done(timeout=5)
+
+        assert _registration_flags(server.requests[before:]) == [0]
+        assert known.load() == {server.uin}
+
+
+async def test_uin_history_keeps_other_accounts_first(tmp_path: Path) -> None:
+    session_path = tmp_path / "session.json"
+    known = KnownUinStore(session_path.with_name("known_uins.json"))
+    assert known.remember(12345) is True
+    assert known.remember(12345) is False
+
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine = make_engine(server, session_path, auto_login=False)
+        engine.start()
+        await engine.wait_online(timeout=5)
+        engine.stop()
+        await engine.wait_done(timeout=5)
+
+        assert _registration_flags(server.requests) == [1]
+        assert known.load() == {12345, server.uin}
+
+
+async def test_ntp_offset_calibrates_protocol_timestamps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_ntp(server: str, *, timeout: float) -> dict:
+        return {"rtt_ms": 1.25, "offset_ms": 120000.0, "stratum": 1}
+
+    monkeypatch.setattr(ui_realism, "ntp_query", fake_ntp)
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine = make_engine(
+            server, session_path, auto_login=False, ui_ntp=True
+        )
+        try:
+            engine.start()
+            await engine.wait_online(timeout=5)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5
+            while loop.time() < deadline:
+                ntp = engine.snapshot()["observability"]["ui_realism"]["ntp"]
+                if engine._clock.synchronized and ntp["clock_synced"]:
+                    break
+                await asyncio.sleep(0.02)
+            assert engine._clock.synchronized is True
+            assert engine._clock.offset_ms == pytest.approx(120000.0)
+            assert engine.client is not None
+            assert engine.client.clock is engine._clock
+            assert engine.messages.clock is engine._clock
+            assert ntp["applied_offset_ms"] == pytest.approx(120000.0)
+            assert ntp["clock_synced"] is True
+
+            engine.messages.uid_by_uin[20001] = "u_peer"
+            before = len(server.requests)
+            await engine.send(
+                "message.read", {"user_id": 20001, "message_seq": 7}
+            )
+            request = next(
+                entry
+                for entry in server.requests[before:]
+                if entry["command"] == READED_REPORT_COMMAND
+            )
+            info = pb_fields(pb_first(pb_fields(request["payload"]), 2).as_bytes())
+            timestamp = pb_first(info, 3).as_int()
+            assert abs(timestamp - engine._clock.now_int()) <= 1
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
 
 
 async def test_invalid_persisted_session_is_cleared_and_falls_back_to_qr(

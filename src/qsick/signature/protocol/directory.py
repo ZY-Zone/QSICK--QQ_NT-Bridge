@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import oidb
+from .clock import ProtocolClock
 from .avatar import SelfAvatarUploader
 from .custom_face import (
     fetch_custom_face,
@@ -440,8 +441,10 @@ class Directory:
         uid_lookup: Callable[[int], str] | None = None,
         file_uploader: GroupFileUploader | None = None,
         avatar_uploader: SelfAvatarUploader | None = None,
+        clock: ProtocolClock | None = None,
     ) -> None:
         self.profile = profile
+        self.clock = clock or ProtocolClock()
         self._ttl = max(0.0, float(ttl))
         self._uid_lookup = uid_lookup
         self.file_uploader = file_uploader or GroupFileUploader()
@@ -481,7 +484,7 @@ class Directory:
             members = await self._member_list(
                 client, group_id, bool(params.get("no_cache"))
             )
-            now = int(time.time())
+            now = self.clock.now_int()
             return {
                 "members": [
                     {
@@ -3951,7 +3954,7 @@ class Directory:
             raise MessageSendError("peer.pin peer_id must be positive")
         raw_timestamp = params.get("timestamp")
         if raw_timestamp in (None, ""):
-            timestamp = int(time.time())
+            timestamp = self.clock.now_int()
         else:
             try:
                 timestamp = int(raw_timestamp)

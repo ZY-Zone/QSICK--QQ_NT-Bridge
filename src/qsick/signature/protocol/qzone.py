@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from . import oidb
+from .clock import ProtocolClock
 from .errors import MessageSendError
 from .proto import pb_fields, pb_string
 
@@ -69,8 +70,14 @@ def _parse_client_key(body: bytes) -> tuple[str, int, int]:
 class QzoneCredentials:
     """Fetch and briefly cache web tickets for one signed-in account."""
 
-    def __init__(self, *, ttl: float = 60.0) -> None:
+    def __init__(
+        self,
+        *,
+        ttl: float = 60.0,
+        clock: ProtocolClock | None = None,
+    ) -> None:
         self._ttl = max(0.0, float(ttl))
+        self.clock = clock or ProtocolClock()
         self._cache: tuple[float, dict[str, Any]] | None = None
 
     def clear(self) -> None:
@@ -116,7 +123,7 @@ class QzoneCredentials:
         except MessageSendError:
             pass
 
-        now = int(time.time())
+        now = self.clock.now_int()
         ttl = self._ttl
         if pskey_expiration > now:
             ttl = min(ttl, max(1.0, float(pskey_expiration - now)))

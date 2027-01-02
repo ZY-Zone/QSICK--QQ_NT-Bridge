@@ -12,7 +12,6 @@ import copy
 import gzip
 import json
 import secrets
-import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -740,7 +739,11 @@ class ForwardSender:
             except (TypeError, ValueError):
                 node_time = 0
             if node_time <= 0:
-                node_time = int(record.time) if record is not None else int(time.time())
+                node_time = (
+                    int(record.time)
+                    if record is not None
+                    else self._messages.clock.now_int()
+                )
 
             nt_sequence = _uint32(
                 node_data.get("msg_seq")

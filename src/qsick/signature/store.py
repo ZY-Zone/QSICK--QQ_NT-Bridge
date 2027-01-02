@@ -17,6 +17,7 @@ from .config import SignatureConfig
 
 _INSTANCE_FILE = "instance.json"
 _SESSION_FILE = "session.json"
+_KNOWN_UINS_FILE = "known_uins.json"
 
 
 class SignatureStore:
@@ -35,6 +36,12 @@ class SignatureStore:
     @property
     def session_path(self) -> Path:
         return self.root() / _SESSION_FILE
+
+    @property
+    def known_uins_path(self) -> Path:
+        """Accounts that already completed an online registration."""
+
+        return self.root() / _KNOWN_UINS_FILE
 
     def load(self) -> SignatureConfig | None:
         path = self.instance_path
@@ -56,7 +63,11 @@ class SignatureStore:
 
     def delete(self) -> bool:
         removed = False
-        for path in (self.instance_path, self.session_path):
+        for path in (
+            self.instance_path,
+            self.session_path,
+            self.known_uins_path,
+        ):
             try:
                 path.unlink()
                 removed = True

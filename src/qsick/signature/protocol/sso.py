@@ -498,7 +498,13 @@ def _device_info(profile: AppProfile, device_name: str) -> bytes:
     return bytes(out)
 
 
-def _register_info(profile: AppProfile, guid_hex: str, device_name: str) -> bytes:
+def _register_info(
+    profile: AppProfile,
+    guid_hex: str,
+    device_name: str,
+    *,
+    is_first: bool,
+) -> bytes:
     device = _device_info(profile, device_name)
     business = pb_varint(1, 1) + pb_varint(2, 1)
     out = bytearray()
@@ -507,7 +513,7 @@ def _register_info(profile: AppProfile, guid_hex: str, device_name: str) -> byte
     out += pb_string(1, guid_hex.upper())
     out += pb_varint(2, 0)  # kick PC
     out += pb_string(3, profile.qq_version)
-    out += pb_varint(4, 1)  # first register proxy online
+    out += pb_varint(4, 1 if is_first else 0)  # first register proxy online
     out += pb_varint(5, _LOCALE_ID)
     out += pb_message(6, device)
     out += pb_varint(7, 0)
@@ -525,6 +531,7 @@ def build_info_sync(
     device_name: str,
     *,
     req_random: int | None = None,
+    is_first: bool = True,
 ) -> bytes:
     """PC online registration request (``RegisterProxy.SsoInfoSync``)."""
 
@@ -532,7 +539,9 @@ def build_info_sync(
     c2c_cookie = pb_varint(1, 0)
     c2c = pb_message(1, c2c_cookie) + pb_varint(2, 0) + pb_message(3, c2c_cookie)
     normal_config = b""  # field 8 present, empty map
-    register = _register_info(profile, guid.hex(), device_name)
+    register = _register_info(
+        profile, guid.hex(), device_name, is_first=is_first
+    )
     unknown = pb_varint(1, 0) + pb_varint(2, 2)
     app_state = pb_varint(1, 0) + pb_varint(2, 0) + pb_varint(3, 0)
     out = bytearray()
@@ -548,10 +557,16 @@ def build_info_sync(
     return bytes(out)
 
 
-def build_register(profile: AppProfile, guid: bytes, device_name: str) -> bytes:
+def build_register(
+    profile: AppProfile,
+    guid: bytes,
+    device_name: str,
+    *,
+    is_first: bool = True,
+) -> bytes:
     """PC online registration request (``StatusService.Register``)."""
 
-    return _register_info(profile, guid.hex(), device_name)
+    return _register_info(profile, guid.hex(), device_name, is_first=is_first)
 
 
 def build_unregister(profile: AppProfile, device_name: str) -> bytes:

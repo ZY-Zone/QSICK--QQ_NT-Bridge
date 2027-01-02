@@ -20,9 +20,14 @@ from qsick.signature.protocol.engine import EngineConfig
 from qsick.signature.protocol.ui_realism import (
     UiRealismLayer,
     _beacon_payload,
+    _ntp_metrics,
     _rdt_ssl_context,
     ntp_query,
     run_emoji_warmup,
+)
+from qsick.signature.protocol.clock import (
+    MAX_NTP_OFFSET_SECONDS,
+    ProtocolClock,
 )
 
 
@@ -218,6 +223,23 @@ def test_rdt_requires_tls13_and_beacon_payload_has_no_account_identity() -> None
     assert "token" not in text.lower()
 
 
+def test_ntp_offset_is_server_minus_local_and_clock_is_bounded() -> None:
+    rtt_ms, offset_ms = _ntp_metrics(100.0, 103.0, 104.0, 103.0)
+    assert rtt_ms == 2000.0
+    assert offset_ms == 2000.0
+
+    clock = ProtocolClock(wall_time=lambda: 1000.0)
+    assert clock.synchronized is False
+    assert clock.apply_ntp_offset_ms(250.5) == pytest.approx(250.5)
+    assert clock.offset_ms == pytest.approx(250.5)
+    assert clock.now() == pytest.approx(1000.2505)
+    assert clock.synchronized is True
+
+    with pytest.raises(ValueError, match="safety limit"):
+        clock.apply_ntp_offset_ms(MAX_NTP_OFFSET_SECONDS * 1000.0 + 1.0)
+    assert clock.offset_ms == pytest.approx(250.5)
+
+
 async def test_ui_layer_supervisor_records_beacon_and_ntp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,7 +272,8 @@ async def test_ui_layer_supervisor_records_beacon_and_ntp(
     def record(layer: str, **changes: object) -> None:
         events.append((layer, changes))
 
-    layer = UiRealismLayer(config, tmp_path / "cache", record)
+    clock = ProtocolClock(wall_time=lambda: 1000.0)
+    layer = UiRealismLayer(config, tmp_path / "cache", record, clock=clock)
     task = asyncio.create_task(layer.run("123456"))
     try:
         for _ in range(50):
@@ -271,3 +294,5 @@ async def test_ui_layer_supervisor_records_beacon_and_ntp(
         name == "ntp" and changes.get("successes") == 1
         for name, changes in events
     )
+    assert clock.offset_ms == pytest.approx(0.5)
+    assert clock.synchronized is True

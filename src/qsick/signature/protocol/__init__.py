@@ -19,6 +19,7 @@ cache.  See ``README.md`` in this directory for the wire/protocol layers.
 """
 
 from .engine import EngineConfig, QrLoginEngine
+from .clock import ProtocolClock
 from .errors import (
     A1RefreshError,
     LoginCancelled,
@@ -90,6 +91,7 @@ __all__ = [
     "MAX_SEC_TOKEN_BYTES",
     "OnlineRejected",
     "ProtocolError",
+    "ProtocolClock",
     "QqSsoClient",
     "QqTransport",
     "QrCodeInfo",

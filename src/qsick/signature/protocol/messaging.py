@@ -34,9 +34,11 @@ from typing import Any
 from urllib.parse import quote
 
 from . import oidb
+from .clock import ProtocolClock
 from .errors import MessageSendError, SignatureError
 from .files import (
     DEFAULT_GROUP_FILE_BUS_ID,
+    PRIVATE_FILE_EXPIRE_SECONDS,
     PrivateFileUploader,
     build_private_file_extra,
 )
@@ -519,9 +521,16 @@ def _quoted_source_elements(
 class MessageLayer:
     """Decode message pushes and send canonical messages over the SSO client."""
 
-    def __init__(self, profile: AppProfile, emit: Callable[[dict[str, Any]], None]) -> None:
+    def __init__(
+        self,
+        profile: AppProfile,
+        emit: Callable[[dict[str, Any]], None],
+        *,
+        clock: ProtocolClock | None = None,
+    ) -> None:
         self.profile = profile
         self._emit = emit
+        self.clock = clock or ProtocolClock()
         self.records: "OrderedDict[int, CachedMessage]" = OrderedDict()
         self.uid_by_uin: dict[int, str] = {}
         self.name_by_uin: dict[int, str] = {}
@@ -1074,7 +1083,7 @@ class MessageLayer:
         return CachedMessage(
             message_id=int(message_id),
             seq=int(sequence),
-            time=int(msg_time or time.time()),
+            time=int(msg_time or self.clock.now_int()),
             chat_type=chat_type,
             chat_id=int(chat_id),
             sender_uin=int(sender_uin),
@@ -2392,7 +2401,7 @@ class MessageLayer:
         random = secrets.randbelow(0xFFFFFFFF) + 1
         client_sequence = secrets.randbelow(0x7FFFFFFF - 10000) + 10000
         message_id = (0x10000000 << 32) | random
-        now = int(time.time())
+        now = self.clock.now_int()
         request = self._build_send_request(
             chat_type=chat_type,
             chat_id=chat_id,
@@ -2502,11 +2511,14 @@ class MessageLayer:
             file_size=int(uploaded["file_size"]),
             md5=bytes(uploaded["md5"]),
             file_hash=str(uploaded.get("file_hash") or ""),
+            expire_time=(
+                self.clock.now_int() + PRIVATE_FILE_EXPIRE_SECONDS
+            ),
         )
         random = secrets.randbelow(0xFFFFFFFF) + 1
         client_sequence = secrets.randbelow(0x7FFFFFFF - 10000) + 10000
         message_id = (0x10000000 << 32) | random
-        now = int(time.time())
+        now = self.clock.now_int()
         request = self._build_private_file_send_request(
             target_uin=user_id,
             target_uid=target_uid,
@@ -2746,7 +2758,7 @@ class MessageLayer:
                         "message.read time must be an integer"
                     ) from exc
             if sent_at <= 0:
-                sent_at = int(time.time())
+                sent_at = self.clock.now_int()
             request = pb_message(
                 2,
                 pb_string(2, target_uid)
@@ -2969,7 +2981,7 @@ class MessageLayer:
                 sender_uin_value = 0
         if sender_uin_value:
             source_msg += pb_varint(2, sender_uin_value)
-        source_msg += pb_varint(3, int(time.time()))
+        source_msg += pb_varint(3, self.clock.now_int())
         if target is not None:
             for raw_element in _quoted_source_elements(
                 target.raw_elements, is_group=target.chat_type == "group"

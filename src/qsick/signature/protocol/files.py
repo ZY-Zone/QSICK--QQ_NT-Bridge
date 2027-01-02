@@ -44,6 +44,8 @@ from .rich_media import (
 
 logger = logging.getLogger(__name__)
 
+PRIVATE_FILE_EXPIRE_SECONDS = 7 * 24 * 60 * 60
+
 GROUP_FILE_UPLOAD_COMMAND = (0x6D6, 0)
 GROUP_FILE_TRANS_COMMAND = (0x6D9, 0)
 GROUP_FILE_PUBLISH_COMMAND = (0x6D9, 4)
@@ -434,7 +436,7 @@ def build_private_file_extra(
     expire = (
         int(expire_time)
         if expire_time is not None
-        else int(time.time()) + 7 * 24 * 60 * 60
+        else int(time.time()) + PRIVATE_FILE_EXPIRE_SECONDS
     )
     file = (
         pb_varint(1, 0)

@@ -19,6 +19,7 @@ from collections import OrderedDict
 from typing import Any
 
 from . import sso
+from .clock import ProtocolClock
 from .errors import (
     A1RefreshError,
     LoginRejected,
@@ -435,6 +436,7 @@ class QqSsoClient:
         request_timeout: float = 30.0,
         codec: WtLoginCodec | None = None,
         server_public_key: bytes = SERVER_PUBLIC_KEY,
+        clock: ProtocolClock | None = None,
     ) -> None:
         self.profile = profile
         self.signer = signer
@@ -448,6 +450,7 @@ class QqSsoClient:
         self.a2 = a2
         self.d2 = d2
         self.d2_key = d2_key
+        self.clock = clock or ProtocolClock()
         # Memory-only session value.  It is never persisted in session.json;
         # the engine carries it across a network reconnect of the same login.
         self.sec_token = bytes(sec_token)
@@ -653,13 +656,20 @@ class QqSsoClient:
 
     # --------------------------------------------------------------- QR flow
     async def fetch_qr(self, *, unusual_sig: bytes | None = None) -> QrCodeInfo:
-        packet = self.codec.build_trans_emp_fetch(self.guid, self.device_name, unusual_sig=unusual_sig)
+        packet = self.codec.build_trans_emp_fetch(
+            self.guid,
+            self.device_name,
+            unusual_sig=unusual_sig,
+            timestamp=self.clock.now_int(),
+        )
         response = await self.call("wtlogin.trans_emp", packet, encrypt_type="empty")
         self._raise_retcode(response, "qr_fetch")
         return self.codec.parse_qr_fetch(response.payload)
 
     async def query_qr(self, token: bytes) -> QrStateInfo:
-        packet = self.codec.build_trans_emp_query(token)
+        packet = self.codec.build_trans_emp_query(
+            token, timestamp=self.clock.now_int()
+        )
         response = await self.call("wtlogin.trans_emp", packet, encrypt_type="empty")
         self._raise_retcode(response, "qr_poll")
         return self.codec.parse_qr_state(response.payload)
@@ -709,7 +719,9 @@ class QqSsoClient:
         # unusual-device attempt must not leak into it.
         self.nt_login_cookie = ""
         self._unusual_login = None
-        request, private_key = build_key_exchange_request(self.uin, self.guid)
+        request, private_key = build_key_exchange_request(
+            self.uin, self.guid, timestamp=self.clock.now_int()
+        )
         response = await self.call(
             KEY_EXCHANGE_COMMAND,
             request,
@@ -858,16 +870,20 @@ class QqSsoClient:
         return result
 
     # ------------------------------------------------------------- online
-    async def info_sync(self) -> SsoResponse:
-        payload = sso.build_info_sync(self.profile, self.guid, self.device_name)
+    async def info_sync(self, *, is_first: bool = True) -> SsoResponse:
+        payload = sso.build_info_sync(
+            self.profile, self.guid, self.device_name, is_first=is_first
+        )
         return await self.call(
             "trpc.msg.register_proxy.RegisterProxy.SsoInfoSync",
             payload,
             encrypt_type="d2",
         )
 
-    async def register_online(self) -> SsoResponse:
-        payload = sso.build_register(self.profile, self.guid, self.device_name)
+    async def register_online(self, *, is_first: bool = True) -> SsoResponse:
+        payload = sso.build_register(
+            self.profile, self.guid, self.device_name, is_first=is_first
+        )
         return await self.call(
             "trpc.qq_new_tech.status_svc.StatusService.Register",
             payload,

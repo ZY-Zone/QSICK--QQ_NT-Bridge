@@ -10,7 +10,6 @@ client to avoid server-side rate limiting.
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -273,7 +272,9 @@ class MessageHistory:
     ) -> list[CachedMessage]:
         request = (
             pb_string(1, uid)
-            + pb_varint(2, min(_MAX_SEQUENCE, int(time.time()) + 1))
+            + pb_varint(
+                2, min(_MAX_SEQUENCE, self._messages.clock.now_int() + 1)
+            )
             + pb_varint(3, 0)
             + pb_varint(4, max(1, min(_MAX_COUNT, int(count))))
             + pb_varint(5, 1)
