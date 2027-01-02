@@ -329,6 +329,48 @@ async def test_signer_retries_transport_errors_then_succeeds() -> None:
     assert result.sign == b"\xaa\xbb"
 
 
+async def test_signer_replaces_wedged_http_client_after_transport_error() -> None:
+    replacement_calls = 0
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("wedged keep-alive pool", request=request)
+
+    def working_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "message": "",
+                "platform": "Linux",
+                "version": "3.2.36-55723",
+                "value": {"sec_sign": "AABB", "sec_token": "", "sec_extra": ""},
+            },
+        )
+
+    first = httpx.AsyncClient(transport=httpx.MockTransport(failing_handler))
+    replacement = httpx.AsyncClient(transport=httpx.MockTransport(working_handler))
+    async with SignerClient(
+        "ffffffffff",
+        base_url="http://signer.invalid",
+        protocol="lagrange_v2",
+        retry_backoff=0,
+        max_attempts=2,
+    ) as client:
+        await client._client.aclose()
+        client._client = first
+
+        def factory() -> httpx.AsyncClient:
+            nonlocal replacement_calls
+            replacement_calls += 1
+            return replacement
+
+        client._new_http_client = factory  # type: ignore[method-assign]
+        result = await client.sign("wtlogin.login", 99, b"\x00")
+
+    assert replacement_calls == 1
+    assert result.sign == b"\xaa\xbb"
+
+
 async def test_signer_does_not_retry_401() -> None:
     server = FakeSignerServer(
         lambda path, body: (

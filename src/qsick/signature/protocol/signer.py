@@ -151,11 +151,9 @@ class SignerClient:
         self.max_attempts = max(1, int(max_attempts))
         self.retry_backoff = max(0.0, float(retry_backoff))
         self._external_client = client is not None
-        self._client = client or httpx.AsyncClient(
-            timeout=timeout,
-            proxy=self.proxy,
-            headers={"User-Agent": "QSICK-signature-protocol/1.0"},
-        )
+        self._client_generation = 0
+        self._client_lock = asyncio.Lock()
+        self._client = client or self._new_http_client()
         self._v1_url, self._v2_url = self._endpoints()
         self._number_url = self._v1_url.rstrip("/") + "/sign/number"
         token_root = self._v1_url.rstrip("/")
@@ -219,6 +217,35 @@ class SignerClient:
     @property
     def endpoints(self) -> dict[str, str]:
         return {"v1": self._v1_url, "v2": self._v2_url}
+
+    def _new_http_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=self.timeout,
+            proxy=self.proxy,
+            headers={"User-Agent": "QSICK-signature-protocol/1.0"},
+        )
+
+    async def _replace_http_client(self, observed_generation: int) -> None:
+        """Drop a dead pooled connection after a transport-level failure.
+
+        QSICK keeps one signing client for the life of a signature instance.  If
+        the signing server restarts, its keep-alive pool can stay wedged and every
+        request fails with "all connection attempts failed" while a newly created
+        client works.  Rebuild the owned client on the first failure; other
+        in-flight requests see the generation change and retry on the replacement.
+        """
+        if self._external_client or self._closed:
+            return
+        async with self._client_lock:
+            if self._closed or self._client_generation != observed_generation:
+                return
+            previous = self._client
+            self._client = self._new_http_client()
+            self._client_generation += 1
+        try:
+            await previous.aclose()
+        except Exception:  # noqa: BLE001 - a dead pool must not block recovery
+            pass
 
     # ------------------------------------------------------------------ public
     async def sign(
@@ -443,12 +470,13 @@ class SignerClient:
     ) -> SignResult:
         attempt = 0
         while True:
+            client = self._client
+            generation = self._client_generation
             try:
-                response = await self._client.post(
-                    url, json=payload, headers=self._headers()
-                )
+                response = await client.post(url, json=payload, headers=self._headers())
             except httpx.HTTPError as error:
                 if attempt + 1 < self.max_attempts:
+                    await self._replace_http_client(generation)
                     await asyncio.sleep(self.retry_backoff * (2**attempt))
                     attempt += 1
                     continue
@@ -506,9 +534,12 @@ class SignerClient:
         one-time response, so these endpoints deliberately get one attempt.
         """
 
+        client = self._client
+        generation = self._client_generation
         try:
-            response = await self._client.post(url, json=payload, headers=self._headers())
+            response = await client.post(url, json=payload, headers=self._headers())
         except httpx.HTTPError as error:
+            await self._replace_http_client(generation)
             raise SignerUnavailable(f"signing server unreachable: {error}") from error
         try:
             data = response.json()
