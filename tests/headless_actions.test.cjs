@@ -480,6 +480,31 @@ test('forward retrieval returns standard node array and rejects empty results', 
   await rejects(ackOnly.execute('get_forward_msg', { id: 'resid_abc123456', chat: { type: 'group', id: 456 } }), 'INVALID_RESULT');
 });
 
+test('forward retrieval keeps raw snapshots only when the request asks for them', async () => {
+  const textElement = { elementType: 1, elementId: '1', textElement: { content: 'inside', atType: 0, atUid: '', atTinyId: '', atNtUid: '' } };
+  const unknownElement = { elementType: 999, payload: { nested: { raw: 'nested-value' } } };
+  const Msg = { async getMultiMsg() { return { result: 0, msgList: [{
+    chatType: 2, peerUid: '456', peerUin: '456', senderUid: 'u_src', senderUin: '789',
+    msgId: '9007199254740993', msgSeq: '1', msgTime: '1700000000',
+    elements: [textElement, unknownElement],
+  }] }; } };
+  const d = fixture({ Msg }, { codec: require('../src/qsick/headless_codec.cjs') });
+  const base = { res_id: 'resource-1', chat: { type: 'group', id: '456' } };
+
+  const kept = await d.execute('forward.get', { ...base, keep_raw: true });
+  assert.equal(kept.message[0].data.content[0].raw.textElement.content, 'inside');
+  assert.equal(kept.message[0].data.content[1].data.raw.payload.nested.raw, 'nested-value');
+
+  const dropped = await d.execute('forward.get', { ...base, keep_raw: false });
+  assert.deepEqual(dropped.message[0].data.content[0], { type: 'text', data: { text: 'inside' } });
+  assert.equal('raw' in dropped.message[0].data.content[1], false);
+  assert.equal('raw' in dropped.message[0].data.content[1].data, false);
+  assert.equal(JSON.stringify(dropped).includes('"raw"'), false);
+
+  const defaulted = await d.execute('forward.get', base);
+  assert.equal('raw' in defaulted.message[0].data.content[0], false);
+});
+
 test('card/admin void setters require exact forced member readback and invoke writer once', async () => {
   let row = member();
   const writes = [];

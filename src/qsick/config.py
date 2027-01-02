@@ -227,6 +227,9 @@ class RuntimeConfig:
     rotation: RotationConfig = field(default_factory=RotationConfig)
     # Forward "noise" events (typing, input status) to OneBot clients.
     forward_noise: bool = False
+    # 合并转发检索（get_forward_msg / forward.get）是否在每个节点段上保留 QQ 原始对象快照 `raw`。
+    # QQ 的原始对象会重复正文、引用和媒体元数据，较大的转发返回会被明显放大；默认不返回。
+    forward_raw_snapshot: bool = False
     # Attach to the newest QQ process when several are running.
     account_hint: str = ""
     # 这份配置是从哪个文件读来的。WebUI 保存设置时必须写回**同一个文件**：

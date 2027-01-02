@@ -1269,6 +1269,13 @@ def create_app(runtime: "Runtime") -> FastAPI:
         _write_setting(runtime, {"plugins": {"watch": enabled}})
         return RedirectResponse("/settings?saved=1", status_code=303)
 
+    @app.post("/settings/forward-raw")
+    async def save_forward_raw(forward_raw_snapshot: str = Form("0")) -> RedirectResponse:
+        keep = forward_raw_snapshot == "1"
+        runtime.config.forward_raw_snapshot = keep
+        _write_setting(runtime, {"forward_raw_snapshot": keep})
+        return RedirectResponse("/settings?saved=1&tab=advanced", status_code=303)
+
     @app.get("/settings/config.json")
     async def download_config(request: Request) -> Response:
         """The sanitized config as a download.

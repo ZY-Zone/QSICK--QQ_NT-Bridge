@@ -19,6 +19,38 @@ from qsick.protocol.elements import _forward_summary
 WHERE = "get forward message"
 
 
+def _keep_forward_raw(ctx: Any) -> bool:
+    """Whether forward nodes should keep their per-segment QQ raw snapshots."""
+    config = getattr(ctx, "config", None)
+    return bool(getattr(config, "forward_raw_snapshot", False))
+
+
+def _strip_forward_raw(value: Any) -> Any:
+    """Return forward node content without raw snapshots.
+
+    The payload action already omits them when the switch is off, before the result
+    crosses the native reply buffer. This mirror keeps transports that predate or ignore
+    that option from leaking `raw` into the public action result.
+    """
+    if isinstance(value, list):
+        return [_strip_forward_raw(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    out = {key: item for key, item in value.items() if key != "raw"}
+    data = out.get("data")
+    if isinstance(data, dict):
+        cleaned = dict(data)
+        # Unknown elements carry their original QQ object in `data.raw`; it is the
+        # snapshot, not part of the extracted segment data, so the switch covers it too.
+        if out.get("type") == "unknown":
+            cleaned.pop("raw", None)
+        for key in ("content", "message"):
+            if isinstance(cleaned.get(key), list):
+                cleaned[key] = [_strip_forward_raw(item) for item in cleaned[key]]
+        out["data"] = cleaned
+    return out
+
+
 def _preview_nodes(xml: str) -> list[dict[str, Any]]:
     """Turn QQ's forward-card preview titles into node segments.
 
@@ -79,6 +111,7 @@ async def _handle(ctx: Any, id: str = "", message_id: Any = None, chat_type: str
     res_id = str(id or message_id or "").strip()
     if not res_id:
         raise ActionError("get_forward_msg requires id or message_id")
+    keep_raw = _keep_forward_raw(ctx)
     kind = str(chat_type or "").strip()
     target = chat_id
     stored = None
@@ -91,10 +124,12 @@ async def _handle(ctx: Any, id: str = "", message_id: Any = None, chat_type: str
     if kind not in ("group", "private") or target in (None, ""):
         # No cached conversation (after restart, or the caller only has the
         # forward resource id): use the service-side LongMsg resource.
-        data = await call(ctx, "forward.get.by_resid", {"res_id": res_id}, WHERE)
+        data = await call(ctx, "forward.get.by_resid", {"res_id": res_id, "keep_raw": keep_raw}, WHERE)
         nodes = data.get("message") or []
         if not isinstance(nodes, list) or not nodes:
             raise ActionError(f"{WHERE}: forward returned no readable messages")
+        if not keep_raw:
+            nodes = _strip_forward_raw(nodes)
         return {"message": nodes, "messages": [
             forward_node_json({
                 "sender": {"uin": n["data"].get("user_id", 0),
@@ -113,6 +148,7 @@ async def _handle(ctx: Any, id: str = "", message_id: Any = None, chat_type: str
     try:
         data = await call(ctx, "forward.get", {
             "res_id": res_id, "chat": chat,
+            "keep_raw": keep_raw,
             **({"root_msg_id": root} if root else {}),
             **({"msg_id": msg_id} if msg_id not in (None, "") else {}),
         }, WHERE)
@@ -129,6 +165,8 @@ async def _handle(ctx: Any, id: str = "", message_id: Any = None, chat_type: str
         if cached is not None:
             return cached
         raise ActionError(f"{WHERE}: forward returned no readable messages")
+    if not keep_raw:
+        nodes = _strip_forward_raw(nodes)
     result = {"message": nodes, "messages": [forward_node_json({"sender": {"uin": n["data"].get("user_id", 0), "nickname": n["data"].get("nickname", "")}, "time": n["data"].get("time", 0), "elements": n["data"].get("content", [])}) for n in nodes]}
     for element in getattr(stored, "elements", None) or []:
         if getattr(element, "type", "") == "forward":

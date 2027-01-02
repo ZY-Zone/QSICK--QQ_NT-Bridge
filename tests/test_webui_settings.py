@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -130,6 +131,31 @@ class TestNewSettings:
         assert "allow_remote_install" in body
         assert "max_tier" in body
         assert "日志级别" in body
+
+    def test_advanced_offers_a_default_off_forward_raw_switch(self, runtime):
+        with TestClient(create_app(runtime)) as web:
+            body = web.get("/settings?tab=advanced").text
+        assert "forward-raw快照" in body
+        tag = re.search(r'<input[^>]*name="forward_raw_snapshot"[^>]*>', body)
+        assert tag is not None
+        assert "checked" not in tag.group(0)
+
+    def test_the_forward_raw_switch_is_persisted(self, runtime):
+        with TestClient(create_app(runtime)) as web:
+            response = web.post("/settings/forward-raw",
+                                data={"forward_raw_snapshot": "1"},
+                                follow_redirects=False)
+            assert response.status_code == 303
+        assert runtime.config.forward_raw_snapshot is True
+        on_disk = json.loads(runtime.config.path("qsick.json").read_text(encoding="utf-8"))
+        assert on_disk["forward_raw_snapshot"] is True
+
+        with TestClient(create_app(runtime)) as web:
+            body = web.get("/settings?tab=advanced").text
+            tag = re.search(r'<input[^>]*name="forward_raw_snapshot"[^>]*>', body)
+            assert tag is not None and "checked" in tag.group(0)
+            web.post("/settings/forward-raw", data={}, follow_redirects=False)
+        assert runtime.config.forward_raw_snapshot is False
 
     def test_an_unknown_tier_is_refused(self, runtime):
         with TestClient(create_app(runtime)) as web:

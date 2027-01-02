@@ -67,6 +67,30 @@ class ActionError extends Error {
 const fail = (code, message, details) => { throw new ActionError(code, message, details); };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Forward retrieval normally attaches each segment's full QQ object as `raw`. That snapshot
+// duplicates text, quote metadata and media details, so a large forward grows quickly. The
+// WebUI setting reaches this dispatcher as `keep_raw` on every request, which also makes a
+// changed setting visible to an already-running session. Only drop snapshots here: `data`
+// stays intact, except an unknown segment's `data.raw`, which is the snapshot itself.
+function stripForwardRaw(value) {
+  if (Array.isArray(value)) return value.map(stripForwardRaw);
+  if (!object(value)) return value;
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key !== 'raw') out[key] = item;
+  }
+  if (object(out.data)) {
+    const data = { ...out.data };
+    if (out.type === 'unknown') delete data.raw;
+    for (const key of ['content', 'message']) {
+      if (Array.isArray(data[key])) data[key] = data[key].map(stripForwardRaw);
+    }
+    out.data = data;
+  }
+  return out;
+}
+
 const invalid = message => fail('INVALID_PARAMS', message);
 const badResult = message => fail('INVALID_RESULT', message);
 
@@ -3207,6 +3231,8 @@ function createActionDispatcher(options = {}) {
       // `get_forwarded_messages(forward_id)` does not have one. Read the
       // service-side resource directly through the LongMsg TRPC service.
       const resId = text(p.res_id === undefined ? p.id : p.res_id, 'res_id');
+      // The switch defaults to off, so a caller that omits the option gets no snapshots.
+      const keepRaw = bool(p, 'keep_raw', false);
       const who = await options.getIdentity();
       if (!object(who) || (!who.uid && !who.uin)) {
         fail('NOT_READY', 'Login identity is not available for the forward request');
@@ -3350,7 +3376,7 @@ function createActionDispatcher(options = {}) {
           message_seq: Number(mapped.seq) || 0,
           avatar_url: senderUin && senderUin !== '0'
             ? `https://q.qlogo.cn/headimg_dl?dst_uin=${senderUin}&spec=0&img_type=jpg` : '',
-          content: mapped.elements,
+          content: keepRaw ? mapped.elements : stripForwardRaw(mapped.elements),
         } });
       }
       if (!nodes.length) fail('NOT_FOUND', 'Forward contains no readable messages');
@@ -3359,6 +3385,7 @@ function createActionDispatcher(options = {}) {
     if (op === 'forward.get') {
       const resId = p.res_id === undefined ? p.id : p.res_id;
       if (typeof resId !== 'string' || !/^[A-Za-z0-9_+/=-]{8,4096}$/.test(resId)) invalid('res_id must be a forward resource ID string');
+      const keepRaw = bool(p, 'keep_raw', false);
       const rootId = p.root_msg_id === undefined ? resId : text(p.root_msg_id, 'root_msg_id', false);
       const chat = p.chat;
       if (!object(chat) || !['group', 'private'].includes(chat.type)) invalid('chat must specify group/private');
@@ -3398,7 +3425,7 @@ function createActionDispatcher(options = {}) {
           message_seq: Number(mapped.seq) || 0,
           avatar_url: senderUin && senderUin !== '0'
             ? `https://q.qlogo.cn/headimg_dl?dst_uin=${senderUin}&spec=0&img_type=jpg` : '',
-          content: mapped.elements
+          content: keepRaw ? mapped.elements : stripForwardRaw(mapped.elements)
         };
         // A nested forward card needs its own message id for
         // getMultiMsg(peer, parentMsgId, msgId); this is not the sequence.

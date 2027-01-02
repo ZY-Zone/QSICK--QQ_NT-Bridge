@@ -1,6 +1,7 @@
 {
   "data_dir": "data",
   "forward_noise": false,
+  "forward_raw_snapshot": false,
   "account_hint": "",
   "onebot": {
     "host": "127.0.0.1",

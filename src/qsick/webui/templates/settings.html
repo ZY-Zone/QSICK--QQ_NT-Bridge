@@ -340,6 +340,18 @@
     </form>
   </section>
 
+  <section class="card">
+    <div class="card-head"><h2>合并转发</h2></div>
+    <form method="post" action="/settings/forward-raw" class="stack narrow auto-form">
+      <label class="check">
+        <input type="checkbox" name="forward_raw_snapshot" value="1"
+               {{ "checked" if config.forward_raw_snapshot else "" }} />
+        forward-raw快照
+      </label>
+      <p class="faint autosave-note">开启后，get_forward_msg / forward.get 返回的节点段保留 QQ 原始对象快照（raw）；关闭时移除这些快照，减小大转发的返回体积。默认关闭。</p>
+    </form>
+  </section>
+
   <section class="card wide-card">
     <div class="card-head"><h2>数据</h2><span class="sub">{{ config.data_dir }}</span></div>
     <dl class="kv">
