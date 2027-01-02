@@ -937,6 +937,70 @@ async def test_keepalive_sends_alive_and_status_heartbeats(tmp_path: Path) -> No
         await engine.wait_done(timeout=5)
 
 
+async def test_status_heartbeat_interval_can_ignore_server_value(
+    tmp_path: Path,
+) -> None:
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=False,
+            alive_interval=3600.0,
+            heartbeat_interval=1.0,
+            heartbeat_follow_server=False,
+        )
+        try:
+            engine.start()
+            await engine.wait_online(timeout=5)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5
+            while loop.time() < deadline:
+                beats = engine.snapshot()["observability"]["heartbeats"]
+                if beats["status"]["successes"] >= 2:
+                    break
+                await asyncio.sleep(0.05)
+            beats = engine.snapshot()["observability"]["heartbeats"]
+            assert beats["status"]["successes"] >= 2
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
+async def test_status_heartbeat_follows_server_value_by_default(
+    tmp_path: Path,
+) -> None:
+    session_path = tmp_path / "session.json"
+    async with FakeQqServer(poll_states=[48, 0]) as server:
+        # The synthetic server answers field 3 with 270 seconds.
+        engine = make_engine(
+            server,
+            session_path,
+            auto_login=False,
+            alive_interval=3600.0,
+            heartbeat_interval=1.0,
+        )
+        try:
+            engine.start()
+            await engine.wait_online(timeout=5)
+            deadline = asyncio.get_running_loop().time() + 5
+            while asyncio.get_running_loop().time() < deadline:
+                beats = engine.snapshot()["observability"]["heartbeats"]
+                if beats["status"]["successes"] >= 1:
+                    break
+                await asyncio.sleep(0.05)
+            assert engine.snapshot()["observability"]["heartbeats"]["status"][
+                "successes"
+            ] >= 1
+            await asyncio.sleep(1.8)
+            assert engine.snapshot()["observability"]["heartbeats"]["status"][
+                "successes"
+            ] == 1
+        finally:
+            engine.stop()
+            await engine.wait_done(timeout=5)
+
+
 async def test_default_msf_handshake_and_prelogin_startup_heartbeat(tmp_path: Path) -> None:
     session_path = tmp_path / "session.json"
     async with FakeQqServer(poll_states=[48]) as server:
@@ -1265,6 +1329,7 @@ async def test_qr_login_acquires_sec_token_and_injects_it_into_next_sso_frame(
             auto_login=False,
             signer=signer,
             sign_mode="auto",
+            sign_ssoheartbeat=True,
             enable_signer=True,
             heartbeat_interval=0.05,
         )

@@ -89,8 +89,10 @@ layout.
    `Heartbeat.Alive` (protocol 13) keeps the session alive on an idle-channel
    cadence: channel traffic postpones its 10-second trigger, capped at two
    intervals.  `StatusService.SsoHeartBeat` is a separate scheduled heartbeat
-   (270 seconds initially, replaced by the server-provided interval, minimum
-   15 seconds).
+   (default 360 seconds, configurable in the advanced signature settings).
+   With `heartbeat_follow_server` enabled (default), field 3 of a successful
+   response replaces the interval, with a minimum of 15 seconds; disabling it
+   keeps the configured cadence fixed.
 7. A kick push (`StatusService.KickNT`) ends the session with a retained
    reason.  A network drop is retried with the persisted session; rejection
    clears the session and (once) falls back to QR.
@@ -139,15 +141,18 @@ intentionally not implemented.
 
 | Layer | Config toggle | Behaviour |
 |---|---|---|
-| 5.1 Beacon | `ui_beacon` | On login, and every `ui_beacon_interval` seconds (default 300), POSTs a minimal event-free JSON envelope to `https://<ui_beacon_host><ui_beacon_path>?appkey=<ui_beacon_appkey>`. `ui_beacon_transports` chooses `h2`, `h3` or both. h2 requires an actual HTTP/2 negotiation; h3 uses a real QUIC v1 + HTTP/3 connection. Default host/path are `otheve.beacon.qq.com` and `/analytics/v2_upload`. The encrypted SDK body was not recovered, so this reproduces the endpoint/transport/cadence, not the private payload. |
+| 5.1 Beacon | `ui_beacon` | On login, and every `ui_beacon_interval` seconds (default 600), POSTs the captured QQ Web-SDK heartbeat shape to `https://<ui_beacon_host><ui_beacon_path>?appkey=<ui_beacon_appkey>`. The 600-second default matches the captured `ev_bas_ntpc_heartbeat` event cadence. The body has the live top-level envelope, 12 `common` SDK keys and one `ev_bas_ntpc_heartbeat` event with its 43-field `mapValue`. It uses the running UIN, an engine-GUID-derived `A2`, session/event ids, the configured QQ version and the captured Linux/Windows UA shape. Default host/path/appkey are `otheve.beacon.qq.com`, `/analytics/v2_upload` and `0WEB04SGH543EALS`; the old `0WEB0C0CG154MK0F` placeholder migrates on load. `ui_beacon_transports` chooses `h2`, `h3` or both. h2 requires an actual HTTP/2 negotiation; h3 uses a real QUIC v1 + HTTP/3 connection. The content type is `application/json;charset=utf-8`. |
 | 5.2 RDT/CDN | `ui_rdt`, `ui_rdt_host` | **Disabled by default; incomplete, no-value experiment.** Opens a TLS 1.3 connection to `ui_rdt_host:49156` with no ALPN and drains application bytes. This is a reachability probe, not a long-lived private RDT session: the captured endpoint is an HTTPS CDN edge, a bare server-assigned host label has no signed resource URL, and the server closes an idle TLS connection. No private frames or half-open sockets are fabricated. The default is a captured live-verified RDT node (`4ff30be4836fd42ffff991e02d08fb8a.rdt.tfogc.com`); the complete service-assigned host can be overridden. A random DNS label does not resolve. |
 | 5.3 NTP | `ui_ntp` | One validated UDP/123 client query per engine lifecycle after online using `ui_ntp_server` (default `106.55.184.199`). The resulting server-minus-local offset calibrates the in-process protocol clock used for wire timestamps. RTT/offset are published under `observability.ui_realism.ntp`; the system clock is never changed. |
 | 5.4 Emoji | `ui_emoji` | First-login resource preload from local sources (`ui_emoji_source`, one directory per line) and/or configured HTTP(S) URLs (`ui_emoji_urls`). Files below `ui_emoji_min_bytes` are skipped; eligible local files and downloads are content-addressed by SHA-256 and deduplicated across files and runs. A persistent manifest in `ui_emoji_cache_dir` (default `<session dir>/ui-emoji-cache`) records local source fingerprints, downloaded URLs and completion markers. When no source/URL is configured but the cache already contains complete preloaded objects, those objects satisfy the first-login preload without network or a live QQ directory. Markers use an HMAC keyed by a random per-cache salt, not the raw UIN. |
 
 Layer state and counters are published under `observability.ui_realism`.
 Beacon/NTP failures are logged through those counters and never fail login.
-The optional RDT host and emoji sources stay local configuration; nothing in
-5.1–5.4 adds QQ account credentials to telemetry.
+The Beacon heartbeat intentionally includes the signed-in UIN, the device id
+derived from the engine GUID and per-session/event identifiers, matching the
+live SDK payload. It never includes tokens, signatures, qskey values, passwords
+or message content. The optional RDT host and emoji sources stay local
+configuration.
 
 ## Engine integration
 
@@ -299,7 +304,9 @@ written to status output, the manifest, logs or this repository.
 itself.  Important fields: `platform` (`linux`/`windows`), `protocol`
 (`lagrange_v1`/`lagrange_v2`/`onebot`), `qskey`, `server_url`, `auto_login`,
 `qq_version`, `qua`, `proxy`, `sign_mode`, `enable_signer`, `enable_sec_token`,
-`sec_token_refresh_interval`, and login timing/override fields used by tests
+`sign_policy`, `sign_ssoheartbeat`, `ssoheartbeat_interval`,
+`ssoheartbeat_follow_server`, `sec_token_refresh_interval`, and login
+timing/override fields used by tests
 (`host`, `port`, `qr_poll_interval`, `qr_timeout`, `qr_ttl`, `alive_interval`,
 `heartbeat_interval`, `reconnect_attempts`, `reconnect_delay`,
 `offline_retry_interval`,
@@ -315,7 +322,22 @@ retries with bounded exponential backoff; 404/405/501 and authentication
 failures fall back to the normal refresh interval.  The `ui_*` fields described
 above are configurable: `ui_beacon` and `ui_ntp` default to true; `ui_rdt`
 defaults to false (incomplete, no-value experiment); `ui_emoji` defaults to
-false.
+false.  `ssoheartbeat_interval` defaults to 360 seconds; the
+`ssoheartbeat_follow_server` switch defaults to true.  Omitted legacy Beacon
+intervals of 300 seconds migrate to the 600-second default on load.
+
+### Signing policy
+
+`sign_policy` defaults to `whitelist`.  It uses the 179-command runtime-effective
+type-2 union captured from Linux QQ 3.2.36-55723, embedded in
+`qsick.signature.sign_policy` (`TYPE2_SIGNING_WHITELIST`).  `maximum` signs every
+ordinary command, overriding the older per-command/platform hints, but still
+excludes `Heartbeat.Alive` and, unless its independent switch is enabled,
+`StatusService.SsoHeartBeat`.  `sign_ssoheartbeat` defaults to false and works
+in both policies; `Heartbeat.Alive` is never signed.  These two fields are the
+advanced signature-instance options in the WebUI.  The internal `sign_mode`
+keeps its availability/fallback semantics: `off` disables all signing and
+`required` retains the legacy force-all behaviour for non-heartbeat commands.
 
 ### Session
 

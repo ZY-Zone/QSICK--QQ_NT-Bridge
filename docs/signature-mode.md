@@ -83,8 +83,36 @@ QSICK 自己的重启仍通过原进程参数重启，因此 `--signature` 会�
   - QUA（留空按平台/版本生成）
   - 代理
   - 实例显示名
+  - 签名策略：白名单签名（默认）/ 最大限度签名
+  - SsoHeartbeat 签名（默认关闭）
+  - SsoHeartbeat 周期（默认 360 秒）与服务端自适应开关（默认开启）
+  - MSF 预握手、超时与端口候选、连接后首个 `Heartbeat.Alive`
+  - UI / 客户端保真层：Beacon（默认开启，默认周期 600 秒）、RDT、NTP、表情预置等
 - 申请 qskey 的链接：<https://qm.qq.com/q/ZeL9PtqDcs>，显示为
   “点我加群申请qskey”。
+
+**签名策略。** 默认的“白名单签名”使用 Linux QQ 3.2.36-55723 实测的
+179 条 type2 有效命令集合（内嵌于 `qsick.signature.sign_policy`，不依赖
+逆向报告文件），白名单外的请求不签名。“最大限度签名”会覆盖旧的白名单，
+对普通命令全部签名，但默认仍排除 `SsoHeartbeat` 和 `Heartbeat.Alive`。
+`SsoHeartbeat` 是否签名由独立开关决定，默认关闭；开启后两种策略下都会签。
+`Heartbeat.Alive` 始终不签。以上签名策略与 SsoHeartbeat 签名开关均位于
+签名实例弹窗的“高级选项”中。
+
+**SsoHeartbeat 周期。** 高级选项中的“SsoHeartbeat 周期”默认 360 秒，与实抓的
+稳态间隔一致。“跟随服务端返回的间隔”默认开启：收到成功的 `SsoHeartbeat`
+响应后，读取字段 3 并更新周期（不小于 15 秒）。关闭该开关后固定使用上方
+填写的周期，不再采用服务端返回值。两个字段均保存在高级选项中。
+
+**Beacon。** 选项位于“高级选项 → UI / 客户端保真层”，默认开启。它不再发送
+空事件占位包，而是按实抓的 QQ Web-SDK 结构发送
+`ev_bas_ntpc_heartbeat` 事件：包含真实顶层信封、12 个 `common` 字段、43 个
+心跳字段、运行账号 UIN、由引擎 GUID 派生的设备 ID，以及递增的会话/事件 ID；
+不包含 token、签名、qskey、密码或消息内容。默认 appkey 为
+`0WEB04SGH543EALS`，默认上传周期为 600 秒（对齐实抓的
+`ev_bas_ntpc_heartbeat` 事件周期）。旧配置中的 `0WEB0C0CG154MK0F` 占位值会
+自动迁移；旧布局没有 `ssoheartbeat_interval` 且 Beacon 周期仍为默认 300 秒时，
+会迁移为 600 秒。
 
 签名实例支持启动、关闭、删除、更改配置、#QS 开关、登录二维码、自动登录开关，
 并显示运行/扫码/已登录/已登录·离线/被踢出/错误状态和当前账号。两种模式下都只

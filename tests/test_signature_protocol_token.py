@@ -21,6 +21,7 @@ from qsick.signature.protocol.transport import QqSsoClient
 
 TOKEN = b"TestToken123"
 NEW_TOKEN = b"NewToken4567"
+SIGNED_COMMAND = "OidbSvcTrpcTcp.0x102a_1"
 
 
 def _inner(token: bytes = TOKEN, timestamp: int = 1_700_000_000) -> bytes:
@@ -144,12 +145,12 @@ def test_client_ignores_signer_cached_tokens_for_new_session() -> None:
     # Only the explicit broker may seed a live client.  Signer echoes must not
     # replace that token either.
     client.update_credentials(sec_token=NEW_TOKEN)
-    second = _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")
+    second = _call_and_decode(client, SIGNED_COMMAND)
     assert second["sec_sign"] == b"s2"
     assert second["sec_token"] == NEW_TOKEN
     assert second["sec_extra"] == b"e2"
 
-    third = _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")
+    third = _call_and_decode(client, SIGNED_COMMAND)
     assert third["sec_sign"] == b"s3"
     assert third["sec_token"] == NEW_TOKEN
     assert third["sec_extra"] == b"e3"
@@ -181,11 +182,11 @@ def test_client_preloaded_token_and_update_credentials() -> None:
         signer=signer,
         sec_token=TOKEN,
     )
-    first = _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")
+    first = _call_and_decode(client, SIGNED_COMMAND)
     assert first["sec_token"] == TOKEN
 
     client.update_credentials(sec_token=NEW_TOKEN)
-    second = _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")
+    second = _call_and_decode(client, SIGNED_COMMAND)
     assert second["sec_token"] == NEW_TOKEN
 
 
@@ -196,11 +197,11 @@ def test_client_clear_credentials_drops_cached_token() -> None:
     )
     client = QqSsoClient(AppProfile.for_platform("linux"), signer=signer)
     client.update_credentials(sec_token=TOKEN)
-    assert _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")["sec_token"] == TOKEN
+    assert _call_and_decode(client, SIGNED_COMMAND)["sec_token"] == TOKEN
 
     client.clear_credentials()
     assert client.has_sec_token is False
-    reserved = _call_and_decode(client, "OidbSvcTrpcTcp.0xfe1_2")
+    reserved = _call_and_decode(client, SIGNED_COMMAND)
     assert reserved["sec_sign"] == b"s2"
     assert reserved["sec_token"] == b""
     assert reserved["sec_extra"] == b"e2"

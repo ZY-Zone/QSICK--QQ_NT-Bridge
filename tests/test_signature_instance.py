@@ -91,6 +91,32 @@ async def test_editing_without_a_new_qskey_keeps_the_saved_key(tmp_path):
     assert manager.config.advanced.display_name == "改名"
 
 
+@pytest.mark.asyncio
+async def test_signing_policy_and_ssoheartbeat_are_saved_in_advanced(tmp_path):
+    manager = SignatureManager(_config(tmp_path))
+    await manager.save_config({
+        "platform": "linux",
+        "protocol": "lagrange_v2",
+        "authorizekey": "0123456789",
+        "advanced": {
+            "sign_policy": "maximum",
+            "sign_ssoheartbeat": True,
+            "ssoheartbeat_interval": 480,
+            "ssoheartbeat_follow_server": False,
+        },
+    })
+    assert manager.config is not None
+    assert manager.config.advanced.sign_policy == "maximum"
+    assert manager.config.advanced.sign_ssoheartbeat is True
+    assert manager.config.advanced.ssoheartbeat_interval == 480.0
+    assert manager.config.advanced.ssoheartbeat_follow_server is False
+    public = manager.config.public_dict()["advanced"]
+    assert public["sign_policy"] == "maximum"
+    assert public["sign_ssoheartbeat"] is True
+    assert public["ssoheartbeat_interval"] == 480.0
+    assert public["ssoheartbeat_follow_server"] is False
+
+
 class _FakeEngine:
     def __init__(self, on_state, on_event):
         self._on_state = on_state
@@ -437,6 +463,17 @@ async def test_signature_mode_disables_pipe_session_buttons(tmp_path):
     assert 'data-signature-mode="1"' in page
     assert 'id="pipe-start" disabled' in page
     assert '"/api/signature-instance/qr/refresh"' in page
+    assert 'id="signature-sign-policy"' in page
+    assert '<option value="whitelist" selected>' in page
+    assert '<option value="maximum">' in page
+    assert 'id="signature-sign-ssoheartbeat" type="checkbox">' in page
+    assert 'id="signature-ssoheartbeat-interval" type="number" min="15" step="1" value="360">' in page
+    assert 'id="signature-ssoheartbeat-follow-server" type="checkbox" checked>' in page
+    assert 'id="signature-ui-beacon" type="checkbox" checked>' in page
+    assert 'id="signature-ui-beacon-interval" type="number" min="1" step="1" value="600">' in page
+    assert 'id="signature-msf-timeout" type="number" min="0.05" step="any" value="3.0">' in page
+    assert 'id="signature-ui-network-timeout" type="number" min="0.05" step="any" value="10">' in page
+    assert 'value="0WEB04SGH543EALS"' in page
 
 
 @pytest.mark.asyncio

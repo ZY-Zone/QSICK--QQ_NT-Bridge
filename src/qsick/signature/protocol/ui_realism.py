@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -49,27 +50,199 @@ MANIFEST_VERSION = 1
 _MANIFEST_NAME = "manifest.json"
 _DOWNLOAD_CHUNK = 256 * 1024
 
+_BEACON_PAGE_URL = (
+    "app://./renderer/index.html?"
+    "webcontentsid%3D2%26processGroupNS%3DcreateBlankWindow1#/main/message"
+)
+_BEACON_PAGE_QUERY = "?webcontentsid%3D2%26processGroupNS%3DcreateBlankWindow1"
+_BEACON_SDK_VERSION = "4.7.0-web"
+_BEACON_H5_SDK_VERSION = "4.5.4"
+_BEACON_WEB_CORE_VERSION = "537.36"
+_BEACON_CHROME_VERSION = "144.0.7559.60"
+_BEACON_ELECTRON_VERSION = "40.0.0"
+_BEACON_APP_ID = "537410844"
+_BEACON_DISPLAY = "2560*1600*1"
+_BEACON_RESOLUTION = "2560"
+
+
+def _new_beacon_session_id() -> str:
+    """Return a fresh 16-digit browser-session id."""
+
+    return f"{secrets.randbelow(10**16):016d}"
+
+
+def _beacon_user_agent(platform: str, qq_version: str) -> str:
+    system = (
+        "Windows NT 10.0; Win64; x64"
+        if str(platform).strip().lower() == "windows"
+        else "X11; Linux x86_64"
+    )
+    return (
+        f"Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) "
+        f"QQ/{qq_version} Chrome/{_BEACON_CHROME_VERSION} "
+        f"Electron/{_BEACON_ELECTRON_VERSION} Safari/537.36 "
+        f"QqAppId/{_BEACON_APP_ID}"
+    )
+
 
 # ---------------------------------------------------------------------------
 # 5.1 beacon: TLS/HTTP2 and QUIC/HTTP3
 # ---------------------------------------------------------------------------
 
 
-def _beacon_payload(appkey: str, qq_version: str) -> dict[str, Any]:
-    """Small, privacy-preserving telemetry envelope accepted by the endpoint.
+@dataclasses.dataclass(slots=True)
+class BeaconSession:
+    """Per-engine Beacon identity and monotonic heartbeat event state."""
 
-    The real SDK body is encrypted/private and was not decrypted in the capture.
-    This sends a minimal event-free JSON envelope over the same transport, path
-    and SNI; it never includes the QQ account, tokens or message data.
+    start_ms: int = dataclasses.field(
+        default_factory=lambda: int(time.time() * 1000)
+    )
+    session_id: str = dataclasses.field(default_factory=_new_beacon_session_id)
+    device_id: str = dataclasses.field(
+        default_factory=lambda: secrets.token_hex(16)
+    )
+    uin: str = ""
+    event_id: int = 2
+    heartbeat_count: int = 1
+
+    def payload(self, config: Any) -> dict[str, Any]:
+        return _beacon_payload(
+            config.ui_beacon_appkey,
+            config.qq_version,
+            uin=self.uin,
+            device_id=self.device_id,
+            platform=getattr(config, "platform", "linux"),
+            session_id=self.session_id,
+            session_start_ms=self.start_ms,
+            event_id=self.event_id,
+            heartbeat_count=self.heartbeat_count,
+        )
+
+    def advance(self) -> None:
+        self.event_id += 1
+        self.heartbeat_count += 1
+
+
+def _beacon_payload(
+    appkey: str,
+    qq_version: str,
+    *,
+    uin: str = "",
+    device_id: str = "",
+    platform: str = "linux",
+    session_id: str = "",
+    session_start_ms: int | None = None,
+    event_id: int = 2,
+    heartbeat_count: int = 1,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Build the QQ Web-SDK heartbeat body recovered from live traffic.
+
+    The fields and values mirror the captured ``ev_bas_ntpc_heartbeat`` upload:
+    the top-level envelope, the 12 common SDK keys and the 43-key event map.
+    The running account UIN, engine-GUID-derived device id and a per-session id
+    are part of the real SDK shape.  Tokens, signatures, passwords and message
+    content are never included.
     """
 
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    session_start = now if session_start_ms is None else int(session_start_ms)
+    session = str(session_id or "").strip() or _new_beacon_session_id()
+    device = str(device_id or "").strip() or secrets.token_hex(16)
+    account = str(uin or "").strip()
+    if account == "0":
+        account = ""
+    version = str(qq_version or "").strip()
+    platform_name = str(platform or "linux").strip().lower()
+    hardware_os = "windows" if platform_name == "windows" else "linux"
+    scenes_version = version.split("-", 1)[0]
+    event_text = str(int(event_id))
+    page_state = json.dumps(
+        {
+            "cur_pg": {
+                "ref_pg": {"pgid": "vr_page_none"},
+                "ref_ele": {},
+                "pgid": "pg_mainpage_pc",
+                "panel_style": 1,
+                "main_panel_mode": 0,
+            },
+            "heartbeat_increment_cnt": int(heartbeat_count),
+        },
+        separators=(",", ":"),
+    )
+    common = {
+        "A2": device,
+        "A8": "",
+        "A12": "en-US",
+        "A17": _BEACON_DISPLAY,
+        "A23": "",
+        "A50": "",
+        "A76": f"{appkey}_{session_start}",
+        "A101": _beacon_user_agent(platform_name, version),
+        "A102": _BEACON_PAGE_URL,
+        "A104": "",
+        "A119": _BEACON_PAGE_QUERY,
+        "A153": "",
+    }
+    heartbeat = {
+        "platform": "pc",
+        "hardware_os": hardware_os,
+        "os_version": "",
+        "target_sdk": "0",
+        "resolution": _BEACON_RESOLUTION,
+        "dpi": "96",
+        "brand": "",
+        "mf": "",
+        "model": "",
+        "web_core_type": "webkit",
+        "web_core_version": _BEACON_WEB_CORE_VERSION,
+        "web_channel": "",
+        "network_type": "4g",
+        "dt_sdkversion_h5": _BEACON_H5_SDK_VERSION,
+        "dt_omgid": "",
+        "dt_sessionid_h5": session,
+        "ptag": "pcqq",
+        "app_version": version,
+        "web_version": "",
+        "scenes_plat": "qq",
+        "scenes_version": scenes_version,
+        "dt_qq_h5": account,
+        "dt_qqopenid_h5": "",
+        "dt_wxopenid_h5": "",
+        "dt_wbopenid_h5": "",
+        "dt_mainlogin_h5": "",
+        "dt_qq": "",
+        "dt_qqopenid": "",
+        "dt_wxopenid": "",
+        "dt_wbopenid": "",
+        "dt_mainlogin": "",
+        "url": _BEACON_PAGE_URL,
+        "ref_url": "",
+        "dt_pgid": "pg_mainpage_pc",
+        "dt_ref_pgid": "vr_page_none",
+        "dt_pgstp": "1",
+        "dt_eventid_h5": event_text,
+        "dt_uid": "",
+        "udf_kv": page_state,
+        "A99": "N",
+        "A100": event_text,
+        "A72": _BEACON_SDK_VERSION,
+        "A88": str(session_start),
+    }
     return {
+        "appVersion": "",
+        "sdkId": "js",
+        "sdkVersion": _BEACON_SDK_VERSION,
         "mainAppKey": appkey,
-        "sdkId": "",
-        "platform": "Linux",
-        "appVersion": qq_version,
-        "events": [],
-        "timestamp": int(time.time() * 1000),
+        "platformId": 3,
+        "common": common,
+        "events": [
+            {
+                "eventCode": "ev_bas_ntpc_heartbeat",
+                "eventTime": str(now),
+                "mapValue": heartbeat,
+            }
+        ],
     }
 
 
@@ -81,6 +254,7 @@ async def beacon_h2(
     *,
     timeout: float,
     qq_version: str = "",
+    user_agent: str = "",
 ) -> dict[str, Any]:
     """POST one beacon over TLS with HTTP/2 required."""
 
@@ -99,8 +273,11 @@ async def beacon_h2(
             url,
             json=body,
             headers={
-                "content-type": "application/json",
-                "user-agent": f"QQ/{qq_version}" if qq_version else "QQ",
+                "content-type": "application/json;charset=utf-8",
+                "user-agent": (
+                    user_agent
+                    or (f"QQ/{qq_version}" if qq_version else "QQ")
+                ),
             },
         )
     if response.http_version != "HTTP/2":
@@ -124,6 +301,7 @@ async def beacon_h3(
     *,
     timeout: float,
     qq_version: str = "",
+    user_agent: str = "",
     port: int = 443,
 ) -> dict[str, Any]:
     """POST one beacon over a real QUIC v1 + HTTP/3 connection."""
@@ -160,10 +338,13 @@ async def beacon_h3(
                 (b":scheme", b"https"),
                 (b":authority", authority.encode("ascii")),
                 (b":path", target.encode("ascii")),
-                (b"content-type", b"application/json"),
+                (b"content-type", b"application/json;charset=utf-8"),
                 (
                     b"user-agent",
-                    (f"QQ/{qq_version}" if qq_version else "QQ").encode("ascii"),
+                    (
+                        user_agent
+                        or (f"QQ/{qq_version}" if qq_version else "QQ")
+                    ).encode("ascii"),
                 ),
             ]
             self._http.send_headers(stream_id, headers, end_stream=False)
@@ -221,10 +402,17 @@ async def beacon_h3(
     }
 
 
-async def beacon_probe(config: Any) -> list[dict[str, Any]]:
+async def beacon_probe(
+    config: Any,
+    *,
+    session: BeaconSession | None = None,
+) -> list[dict[str, Any]]:
     """Run all configured beacon transports once and return per-result info."""
 
-    body = _beacon_payload(config.ui_beacon_appkey, config.qq_version)
+    active = session if session is not None else BeaconSession()
+    body = active.payload(config)
+    active.advance()
+    user_agent = str(body.get("common", {}).get("A101") or "")
     hosts = [mode.strip() for mode in config.ui_beacon_transports.split(",") if mode.strip()]
     tasks = []
     for mode in hosts:
@@ -237,6 +425,7 @@ async def beacon_probe(config: Any) -> list[dict[str, Any]]:
                     body,
                     timeout=config.ui_network_timeout,
                     qq_version=config.qq_version,
+                    user_agent=user_agent,
                 )
             )
         elif mode == "h3":
@@ -248,6 +437,7 @@ async def beacon_probe(config: Any) -> list[dict[str, Any]]:
                     body,
                     timeout=config.ui_network_timeout,
                     qq_version=config.qq_version,
+                    user_agent=user_agent,
                 )
             )
     values = await asyncio.gather(*tasks, return_exceptions=True)
@@ -797,6 +987,7 @@ class UiRealismLayer:
         self.cache_dir = Path(config.ui_emoji_cache_dir or default_cache_dir)
         self._ntp_done = False
         self._emoji_attempted: set[str] = set()
+        self._beacon_session: BeaconSession | None = None
 
     @property
     def enabled(self) -> bool:
@@ -807,9 +998,15 @@ class UiRealismLayer:
             or self.config.ui_emoji
         )
 
-    async def run(self, uin: str) -> None:
+    async def run(self, uin: str, *, device_id: str = "") -> None:
         tasks: list[asyncio.Task[Any]] = []
         if self.config.ui_beacon:
+            if self._beacon_session is None:
+                self._beacon_session = BeaconSession()
+            account = str(uin or "").strip()
+            self._beacon_session.uin = "" if account == "0" else account
+            if device_id:
+                self._beacon_session.device_id = str(device_id).strip()
             tasks.append(
                 asyncio.create_task(self._beacon_loop(), name="qsick-ui-beacon")
             )
@@ -841,7 +1038,11 @@ class UiRealismLayer:
     async def _beacon_loop(self) -> None:
         while True:
             try:
-                results = await beacon_probe(self.config)
+                if self._beacon_session is None:
+                    self._beacon_session = BeaconSession()
+                results = await beacon_probe(
+                    self.config, session=self._beacon_session
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -978,6 +1179,7 @@ class UiRealismLayer:
 
 
 __all__ = [
+    "BeaconSession",
     "UiRealismLayer",
     "beacon_h2",
     "beacon_h3",

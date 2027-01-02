@@ -281,7 +281,12 @@ def test_msf_and_ui_defaults_are_config_mapped() -> None:
     assert defaults.ports == (8080, 80)
     assert defaults.msf_handshake is True
     assert defaults.startup_heartbeat is True
+    assert defaults.sign_policy == "whitelist"
+    assert defaults.sign_ssoheartbeat is False
+    assert defaults.heartbeat_interval == 360.0
+    assert defaults.heartbeat_follow_server is True
     assert defaults.ui_beacon is True
+    assert defaults.ui_beacon_interval == 600.0
     assert defaults.ui_rdt is False
     assert defaults.ui_ntp is True
     assert defaults.ui_emoji is False
@@ -292,6 +297,11 @@ def test_msf_and_ui_defaults_are_config_mapped() -> None:
         authorizekey="0123456789",
     ).normalized()
     assert signature_defaults.advanced.ui_beacon is True
+    assert signature_defaults.advanced.sign_policy == "whitelist"
+    assert signature_defaults.advanced.sign_ssoheartbeat is False
+    assert signature_defaults.advanced.ssoheartbeat_interval == 360.0
+    assert signature_defaults.advanced.ssoheartbeat_follow_server is True
+    assert signature_defaults.advanced.ui_beacon_interval == 600.0
     assert signature_defaults.advanced.ui_rdt is False
     assert signature_defaults.advanced.ui_rdt_host.endswith(".rdt.tfogc.com")
     assert signature_defaults.advanced.ui_ntp is True
@@ -309,6 +319,10 @@ def test_msf_and_ui_defaults_are_config_mapped() -> None:
             "msf_handshake_timeout": 1.5,
             "msf_ports": "80, 8080, 80",
             "startup_heartbeat": False,
+            "sign_policy": "maximum",
+            "sign_ssoheartbeat": True,
+            "ssoheartbeat_interval": 480,
+            "ssoheartbeat_follow_server": False,
             "ui_beacon": True,
             "ui_beacon_host": "beacon.example.test",
             "ui_beacon_interval": 600,
@@ -325,6 +339,10 @@ def test_msf_and_ui_defaults_are_config_mapped() -> None:
     assert mapped.msf_handshake is False
     assert mapped.msf_handshake_timeout == 1.5
     assert mapped.startup_heartbeat is False
+    assert mapped.sign_policy == "maximum"
+    assert mapped.sign_ssoheartbeat is True
+    assert mapped.heartbeat_interval == 480.0
+    assert mapped.heartbeat_follow_server is False
     assert mapped.ui_beacon is True
     assert mapped.ui_beacon_host == "beacon.example.test"
     assert mapped.ui_beacon_interval == 600
@@ -341,6 +359,58 @@ def test_ui_rdt_requires_service_assigned_host() -> None:
         SignatureAdvanced(ui_rdt=True, ui_rdt_host="").validate()
 
 
+def test_signing_advanced_defaults_validate_and_migrate_old_defaults() -> None:
+    assert SignatureAdvanced().sign_policy == "whitelist"
+    assert SignatureAdvanced().sign_ssoheartbeat is False
+    assert SignatureAdvanced().ssoheartbeat_interval == 360.0
+    assert SignatureAdvanced().ssoheartbeat_follow_server is True
+    assert SignatureAdvanced().ui_beacon_interval == 600.0
+    migrated = SignatureAdvanced.from_mapping(
+        {
+            "ui_beacon_appkey": "0WEB0C0CG154MK0F",
+            "ui_beacon_interval": 300,
+        }
+    )
+    assert migrated.ui_beacon_appkey == "0WEB04SGH543EALS"
+    assert migrated.ui_beacon_interval == 600.0
+    assert migrated.ssoheartbeat_interval == 360.0
+    assert migrated.ssoheartbeat_follow_server is True
+    intentional = SignatureAdvanced.from_mapping(
+        {
+            "ssoheartbeat_interval": 360,
+            "ui_beacon_interval": 300,
+        }
+    )
+    assert intentional.ui_beacon_interval == 300.0
+    assert (
+        EngineConfig(ui_beacon_appkey="0WEB0C0CG154MK0F")
+        .normalized()
+        .ui_beacon_appkey
+        == "0WEB04SGH543EALS"
+    )
+    assert (
+        EngineConfig.from_source(
+            {"advanced": {"ui_beacon_interval": 300}}
+        ).ui_beacon_interval
+        == 600.0
+    )
+    assert (
+        EngineConfig.from_source(
+            {
+                "advanced": {
+                    "ssoheartbeat_interval": 360,
+                    "ui_beacon_interval": 300,
+                }
+            }
+        ).ui_beacon_interval
+        == 300.0
+    )
+    with pytest.raises(ConfigError, match="sign_policy"):
+        SignatureAdvanced.from_mapping({"sign_policy": "everything"})
+    with pytest.raises(ValueError, match="sign policy"):
+        EngineConfig(sign_policy="everything").normalized()
+
+
 def test_all_new_advanced_fields_roundtrip_through_signature_config() -> None:
     original = SignatureConfig(
         platform="linux",
@@ -351,6 +421,10 @@ def test_all_new_advanced_fields_roundtrip_through_signature_config() -> None:
             "msf_handshake_timeout": 2.5,
             "msf_ports": "8080,80",
             "startup_heartbeat": False,
+            "sign_policy": "maximum",
+            "sign_ssoheartbeat": True,
+            "ssoheartbeat_interval": 480,
+            "ssoheartbeat_follow_server": False,
             "ui_beacon": True,
             "ui_beacon_host": "beacon.example.test",
             "ui_beacon_interval": 450,
@@ -375,4 +449,8 @@ def test_all_new_advanced_fields_roundtrip_through_signature_config() -> None:
     public = original.public_dict()
     assert public["advanced"]["ui_rdt_host"] == "abc.rdt.example.test"
     assert public["advanced"]["ui_emoji"] is True
+    assert public["advanced"]["sign_policy"] == "maximum"
+    assert public["advanced"]["sign_ssoheartbeat"] is True
+    assert public["advanced"]["ssoheartbeat_interval"] == 480.0
+    assert public["advanced"]["ssoheartbeat_follow_server"] is False
     assert "authorizekey" not in public

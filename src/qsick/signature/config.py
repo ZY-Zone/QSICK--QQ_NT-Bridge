@@ -13,6 +13,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import ConfigError
+from .defaults import (
+    DEFAULT_BEACON_APPKEY,
+    DEFAULT_BEACON_INTERVAL,
+    DEFAULT_SSOHEARTBEAT_INTERVAL,
+    LEGACY_BEACON_INTERVAL,
+    normalize_beacon_appkey,
+)
+from .sign_policy import (
+    DEFAULT_SIGN_POLICY,
+    SIGN_POLICIES,
+    normalize_sign_policy,
+)
 
 PLATFORMS = {
     "linux": "Linux",
@@ -90,6 +102,16 @@ class SignatureAdvanced:
     qua: str = ""
     proxy: str = ""
     display_name: str = ""
+    #: "whitelist" signs the captured type2 effective set; "maximum" signs all
+    #: ordinary commands except Heartbeat.Alive and SsoHeartbeat (whose
+    #: independent switch below always wins).
+    sign_policy: str = DEFAULT_SIGN_POLICY
+    #: Sign StatusService.SsoHeartBeat even though it is outside the whitelist.
+    sign_ssoheartbeat: bool = False
+    #: Initial (or fixed) StatusService.SsoHeartBeat cadence in seconds.
+    ssoheartbeat_interval: float = DEFAULT_SSOHEARTBEAT_INTERVAL
+    #: Follow field 3 of the SsoHeartBeat response when present.
+    ssoheartbeat_follow_server: bool = True
     #: Official QQ opens MSF with a fixed client handshake before SSO traffic.
     #: Keep automatic fallback to the legacy direct-SSO connection on failure.
     msf_handshake: bool = True
@@ -102,10 +124,10 @@ class SignatureAdvanced:
     #: large first-login resource pull) remains opt-in and defaults off.
     ui_beacon: bool = True
     ui_beacon_host: str = "otheve.beacon.qq.com"
-    ui_beacon_interval: float = 300.0
+    ui_beacon_interval: float = DEFAULT_BEACON_INTERVAL
     ui_beacon_transports: str = "h2,h3"
     ui_beacon_path: str = "/analytics/v2_upload"
-    ui_beacon_appkey: str = "0WEB0C0CG154MK0F"
+    ui_beacon_appkey: str = DEFAULT_BEACON_APPKEY
     #: 5.2 RDT/CDN is an incomplete, no-value experiment: without a server-issued
     #: resource URL it only opens an idle TLS connection that the HTTP server
     #: closes.  Disabled by default; kept only for research/compatibility.
@@ -135,6 +157,10 @@ class SignatureAdvanced:
             "qua": self.qua,
             "proxy": self.proxy,
             "display_name": self.display_name,
+            "sign_policy": self.sign_policy,
+            "sign_ssoheartbeat": self.sign_ssoheartbeat,
+            "ssoheartbeat_interval": self.ssoheartbeat_interval,
+            "ssoheartbeat_follow_server": self.ssoheartbeat_follow_server,
             "msf_handshake": self.msf_handshake,
             "msf_handshake_timeout": self.msf_handshake_timeout,
             "msf_ports": self.msf_ports,
@@ -235,11 +261,33 @@ class SignatureAdvanced:
         path = text("ui_beacon_path") or defaults.ui_beacon_path
         if not path.startswith("/"):
             path = "/" + path
+        sign_policy = normalize_sign_policy(text("sign_policy") or defaults.sign_policy)
+        if sign_policy not in SIGN_POLICIES:
+            raise ConfigError(
+                "advanced.sign_policy must be one of whitelist,maximum"
+            )
+        legacy_layout = "ssoheartbeat_interval" not in raw
+        beacon_interval = number(
+            "ui_beacon_interval", defaults.ui_beacon_interval
+        )
+        if legacy_layout and beacon_interval == LEGACY_BEACON_INTERVAL:
+            beacon_interval = defaults.ui_beacon_interval
         result = cls(
             qq_version=text("qq_version"),
             qua=text("qua"),
             proxy=text("proxy"),
             display_name=text("display_name"),
+            sign_policy=sign_policy,
+            sign_ssoheartbeat=boolean(
+                "sign_ssoheartbeat", defaults.sign_ssoheartbeat
+            ),
+            ssoheartbeat_interval=number(
+                "ssoheartbeat_interval", defaults.ssoheartbeat_interval
+            ),
+            ssoheartbeat_follow_server=boolean(
+                "ssoheartbeat_follow_server",
+                defaults.ssoheartbeat_follow_server,
+            ),
             msf_handshake=boolean("msf_handshake", defaults.msf_handshake),
             msf_handshake_timeout=number(
                 "msf_handshake_timeout", defaults.msf_handshake_timeout
@@ -248,10 +296,10 @@ class SignatureAdvanced:
             startup_heartbeat=boolean("startup_heartbeat", defaults.startup_heartbeat),
             ui_beacon=boolean("ui_beacon", defaults.ui_beacon),
             ui_beacon_host=text("ui_beacon_host") or defaults.ui_beacon_host,
-            ui_beacon_interval=number("ui_beacon_interval", defaults.ui_beacon_interval),
+            ui_beacon_interval=beacon_interval,
             ui_beacon_transports=",".join(sorted(modes)),
             ui_beacon_path=path,
-            ui_beacon_appkey=text("ui_beacon_appkey") or defaults.ui_beacon_appkey,
+            ui_beacon_appkey=normalize_beacon_appkey(text("ui_beacon_appkey")),
             ui_rdt=boolean("ui_rdt", defaults.ui_rdt),
             ui_rdt_host=text("ui_rdt_host") or defaults.ui_rdt_host,
             ui_rdt_keepalive=number("ui_rdt_keepalive", defaults.ui_rdt_keepalive),
@@ -268,6 +316,17 @@ class SignatureAdvanced:
         return result
 
     def validate(self) -> "SignatureAdvanced":
+        sign_policy = normalize_sign_policy(self.sign_policy)
+        if sign_policy not in SIGN_POLICIES:
+            raise ConfigError(
+                "advanced.sign_policy must be one of whitelist,maximum"
+            )
+        self.sign_policy = sign_policy
+        self.sign_ssoheartbeat = bool(self.sign_ssoheartbeat)
+        self.ssoheartbeat_follow_server = bool(
+            self.ssoheartbeat_follow_server
+        )
+        self.ui_beacon_appkey = normalize_beacon_appkey(self.ui_beacon_appkey)
         if self.ui_beacon and not self.ui_beacon_host.strip():
             raise ConfigError("advanced.ui_beacon requires advanced.ui_beacon_host")
         if self.ui_rdt and not self.ui_rdt_host.strip():

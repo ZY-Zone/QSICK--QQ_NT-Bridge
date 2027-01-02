@@ -18,6 +18,13 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+from ..sign_policy import (
+    DEFAULT_SIGN_POLICY,
+    HEARTBEAT_ALIVE_COMMAND,
+    SIGN_POLICIES,
+    normalize_sign_policy,
+    should_sign_command,
+)
 from . import sso
 from .clock import ProtocolClock
 from .errors import (
@@ -411,7 +418,7 @@ class QqTransport:
 class QqSsoClient:
     """Login-oriented SSO client backed by :class:`QqTransport`."""
 
-    NEVER_SIGN = frozenset({"Heartbeat.Alive"})
+    NEVER_SIGN = frozenset({HEARTBEAT_ALIVE_COMMAND})
 
     def __init__(
         self,
@@ -419,6 +426,8 @@ class QqSsoClient:
         *,
         signer: SignerClient | None = None,
         sign_mode: str = "auto",
+        sign_policy: str = DEFAULT_SIGN_POLICY,
+        sign_ssoheartbeat: bool = False,
         host: str = "msfwifi.3g.qq.com",
         port: int = 8080,
         ports: tuple[int, ...] | list[int] | None = None,
@@ -443,6 +452,11 @@ class QqSsoClient:
         self.sign_mode = sign_mode
         if sign_mode not in ("auto", "required", "off"):
             raise ValueError(f"unknown sign mode: {sign_mode!r}")
+        sign_policy = normalize_sign_policy(sign_policy)
+        if sign_policy not in SIGN_POLICIES:
+            raise ValueError(f"unknown sign policy: {sign_policy!r}")
+        self.sign_policy = sign_policy
+        self.sign_ssoheartbeat = bool(sign_ssoheartbeat)
         self.guid = guid
         self.device_name = device_name
         self.uid = uid
@@ -538,9 +552,29 @@ class QqSsoClient:
         return self._sequence
 
     # -------------------------------------------------------------- signing
-    async def _get_sec_info(self, command: str, sequence: int, payload: bytes) -> object | None:
+    async def _get_sec_info(
+        self,
+        command: str,
+        sequence: int,
+        payload: bytes,
+        *,
+        sign_requested: bool = True,
+    ) -> object | None:
         self.last_signer_error = None
-        if self.signer is None or self.sign_mode == "off" or command in self.NEVER_SIGN:
+        if self.signer is None or self.sign_mode == "off":
+            return None
+        # ``required`` historically forced signing outside the per-command
+        # policy.  Keep that behaviour while making the operator-facing policy
+        # authoritative for the normal ``auto`` mode.
+        effective_policy = (
+            "maximum" if self.sign_mode == "required" else self.sign_policy
+        )
+        if not should_sign_command(
+            command,
+            effective_policy,
+            sign_ssoheartbeat=self.sign_ssoheartbeat,
+            sign_requested=sign_requested,
+        ):
             return None
         try:
             result = await self.signer.sign(
@@ -616,7 +650,9 @@ class QqSsoClient:
         nt_core_version: int | None = None,
     ) -> SsoResponse:
         sequence = self._next_sequence()
-        sec_info = await self._get_sec_info(command, sequence, payload) if sign else None
+        sec_info = await self._get_sec_info(
+            command, sequence, payload, sign_requested=sign
+        )
         reserved_msg_type = (
             self.profile.reserved_msg_type if msg_type is None else msg_type
         )

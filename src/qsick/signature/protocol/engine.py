@@ -38,6 +38,18 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ..defaults import (
+    DEFAULT_BEACON_APPKEY,
+    DEFAULT_BEACON_INTERVAL,
+    DEFAULT_SSOHEARTBEAT_INTERVAL,
+    LEGACY_BEACON_INTERVAL,
+    normalize_beacon_appkey,
+)
+from ..sign_policy import (
+    DEFAULT_SIGN_POLICY,
+    SIGN_POLICIES,
+    normalize_sign_policy,
+)
 from . import sso
 from . import oidb
 from .capabilities import service_methods
@@ -137,6 +149,8 @@ class EngineConfig:
     proxy: str = ""
     auto_login: bool = True
     sign_mode: str = "auto"  # auto | required | off
+    sign_policy: str = DEFAULT_SIGN_POLICY  # whitelist | maximum
+    sign_ssoheartbeat: bool = False
     enable_signer: bool = True
     enable_sec_token: bool = True
     #: Ask QSICK-sign periodically whether the wrapper wants a fresh SecToken.
@@ -165,7 +179,9 @@ class EngineConfig:
     #: Empty-channel trigger: defer the next alive heartbeat while traffic is
     #: flowing, but never beyond two alive intervals.
     alive_idle_reset: bool = True
-    heartbeat_interval: float = 270.0
+    heartbeat_interval: float = DEFAULT_SSOHEARTBEAT_INTERVAL
+    #: Follow the server's SsoHeartbeat response interval (field 3) when set.
+    heartbeat_follow_server: bool = True
     #: Fast retries after a network-level loss, then one every offline interval.
     reconnect_attempts: int = 3
     reconnect_delay: float = 2.0
@@ -176,10 +192,10 @@ class EngineConfig:
     # ---- UI layers: 5.1/5.3 on; 5.2 incomplete/no-value and off; 5.4 opt-in ----
     ui_beacon: bool = True
     ui_beacon_host: str = "otheve.beacon.qq.com"
-    ui_beacon_interval: float = 300.0
+    ui_beacon_interval: float = DEFAULT_BEACON_INTERVAL
     ui_beacon_transports: str = "h2,h3"
     ui_beacon_path: str = "/analytics/v2_upload"
-    ui_beacon_appkey: str = "0WEB0C0CG154MK0F"
+    ui_beacon_appkey: str = DEFAULT_BEACON_APPKEY
     #: INCOMPLETE, NO PRACTICAL VALUE (5.2 RDT/CDN).  Without a server-issued
     #: resource URL this only opens an idle TLS connection; it is disabled by
     #: default and retained for research/compatibility only.
@@ -235,6 +251,8 @@ class EngineConfig:
             }
             optional_fields = (
                 "sign_mode",
+                "sign_policy",
+                "sign_ssoheartbeat",
                 "enable_signer",
                 "enable_sec_token",
                 "sec_token_refresh_interval",
@@ -249,6 +267,7 @@ class EngineConfig:
                 "alive_interval",
                 "alive_idle_reset",
                 "heartbeat_interval",
+                "heartbeat_follow_server",
                 "reconnect_attempts",
                 "reconnect_delay",
                 "offline_retry_interval",
@@ -289,6 +308,27 @@ class EngineConfig:
                     kwargs[name] = raw[name]
                 elif name in advanced:
                     kwargs[name] = advanced[name]
+            if "ssoheartbeat_interval" in raw:
+                kwargs["heartbeat_interval"] = raw["ssoheartbeat_interval"]
+            elif "ssoheartbeat_interval" in advanced:
+                kwargs["heartbeat_interval"] = advanced["ssoheartbeat_interval"]
+            if "ssoheartbeat_follow_server" in raw:
+                kwargs["heartbeat_follow_server"] = raw[
+                    "ssoheartbeat_follow_server"
+                ]
+            elif "ssoheartbeat_follow_server" in advanced:
+                kwargs["heartbeat_follow_server"] = advanced[
+                    "ssoheartbeat_follow_server"
+                ]
+            if (
+                "ssoheartbeat_interval" not in raw
+                and "ssoheartbeat_interval" not in advanced
+                and float(
+                    kwargs.get("ui_beacon_interval", DEFAULT_BEACON_INTERVAL)
+                )
+                == LEGACY_BEACON_INTERVAL
+            ):
+                kwargs["ui_beacon_interval"] = DEFAULT_BEACON_INTERVAL
             guid = raw.get("guid")
             if isinstance(guid, str) and guid.strip():
                 try:
@@ -347,6 +387,16 @@ class EngineConfig:
             qua=str(qua or ""),
             proxy=str(proxy or ""),
             auto_login=bool(getattr(source, "auto_login", True)),
+            sign_policy=advanced_value("sign_policy", DEFAULT_SIGN_POLICY),
+            sign_ssoheartbeat=bool(
+                advanced_value("sign_ssoheartbeat", False)
+            ),
+            heartbeat_interval=advanced_value(
+                "ssoheartbeat_interval", DEFAULT_SSOHEARTBEAT_INTERVAL
+            ),
+            heartbeat_follow_server=bool(
+                advanced_value("ssoheartbeat_follow_server", True)
+            ),
             enable_sec_token=bool(getattr(source, "enable_sec_token", True)),
             sec_token_refresh_interval=float(
                 getattr(source, "sec_token_refresh_interval", 300.0)
@@ -355,17 +405,19 @@ class EngineConfig:
             msf_handshake=bool(advanced_value("msf_handshake", True)),
             msf_handshake_timeout=advanced_value("msf_handshake_timeout", 3.0),
             ports=advanced_value("msf_ports", "8080,80"),
-            ui_beacon=bool(advanced_value("ui_beacon", False)),
+            ui_beacon=bool(advanced_value("ui_beacon", True)),
             ui_beacon_host=advanced_value(
                 "ui_beacon_host", "otheve.beacon.qq.com"
             ),
-            ui_beacon_interval=advanced_value("ui_beacon_interval", 300.0),
+            ui_beacon_interval=advanced_value(
+                "ui_beacon_interval", DEFAULT_BEACON_INTERVAL
+            ),
             ui_beacon_transports=advanced_value("ui_beacon_transports", "h2,h3"),
             ui_beacon_path=advanced_value(
                 "ui_beacon_path", "/analytics/v2_upload"
             ),
-            ui_beacon_appkey=advanced_value(
-                "ui_beacon_appkey", "0WEB0C0CG154MK0F"
+            ui_beacon_appkey=normalize_beacon_appkey(
+                advanced_value("ui_beacon_appkey", DEFAULT_BEACON_APPKEY)
             ),
             ui_rdt=bool(advanced_value("ui_rdt", False)),
             ui_rdt_host=advanced_value("ui_rdt_host", ""),
@@ -392,6 +444,9 @@ class EngineConfig:
         sign_mode = str(self.sign_mode or "auto").strip().lower()
         if sign_mode not in ("auto", "required", "off"):
             raise ValueError(f"unsupported sign mode: {self.sign_mode!r}")
+        sign_policy = normalize_sign_policy(self.sign_policy)
+        if sign_policy not in SIGN_POLICIES:
+            raise ValueError(f"unsupported sign policy: {self.sign_policy!r}")
         qq_version = (self.qq_version or "").strip() or DEFAULT_QQ_VERSION[platform]
         qua = (self.qua or "").strip() or DEFAULT_QUA[platform]
         server_url = (self.server_url or DEFAULT_SIGN_SERVER).strip()
@@ -400,6 +455,8 @@ class EngineConfig:
         self.platform = platform
         self.protocol = protocol
         self.sign_mode = sign_mode
+        self.sign_policy = sign_policy
+        self.sign_ssoheartbeat = bool(self.sign_ssoheartbeat)
         self.qq_version = qq_version
         self.qua = qua
         self.server_url = server_url
@@ -437,6 +494,7 @@ class EngineConfig:
         )
         self.alive_idle_reset = bool(self.alive_idle_reset)
         self.heartbeat_interval = max(1.0, float(self.heartbeat_interval))
+        self.heartbeat_follow_server = bool(self.heartbeat_follow_server)
         self.reconnect_attempts = max(0, int(self.reconnect_attempts))
         self.reconnect_delay = max(0.0, float(self.reconnect_delay))
         self.offline_retry_interval = max(0.0, float(self.offline_retry_interval))
@@ -455,7 +513,7 @@ class EngineConfig:
         self.ui_beacon_transports = ",".join(sorted(transports))
         path = str(self.ui_beacon_path or "/analytics/v2_upload").strip()
         self.ui_beacon_path = path if path.startswith("/") else "/" + path
-        self.ui_beacon_appkey = str(self.ui_beacon_appkey or "").strip()
+        self.ui_beacon_appkey = normalize_beacon_appkey(self.ui_beacon_appkey)
         self.ui_rdt = bool(self.ui_rdt)
         self.ui_rdt_host = str(self.ui_rdt_host or "").strip()
         if self.ui_rdt and not self.ui_rdt_host:
@@ -1655,6 +1713,8 @@ class QrLoginEngine:
             signer=self._active_signer,
             clock=self._clock,
             sign_mode=self.config.sign_mode,
+            sign_policy=self.config.sign_policy,
+            sign_ssoheartbeat=self.config.sign_ssoheartbeat,
             host=self.config.host,
             port=self.config.port,
             ports=self.config.ports,
@@ -2351,7 +2411,10 @@ class QrLoginEngine:
             ui_task: asyncio.Task[Any] | None = None
             if self._ui_realism.enabled:
                 ui_task = asyncio.create_task(
-                    self._ui_realism.run(str(current.uin or self._state.get("uin") or 0)),
+                    self._ui_realism.run(
+                        str(current.uin or self._state.get("uin") or 0),
+                        device_id=self._identity_guid.hex(),
+                    ),
                     name="qsick-ui-realism",
                 )
             tasks = [keepalive, monitor]
@@ -2590,9 +2653,10 @@ class QrLoginEngine:
                     raise _InvalidSession(
                         f"SsoHeartBeat rejected: {response.extra or response.ret_code}"
                     )
-                interval = sso.parse_heartbeat_interval(response.payload)
-                if interval and interval > 0:
-                    status_interval = max(15.0, float(interval))
+                if self.config.heartbeat_follow_server:
+                    interval = sso.parse_heartbeat_interval(response.payload)
+                    if interval and interval > 0:
+                        status_interval = max(15.0, float(interval))
                 next_status = loop.time() + status_interval
 
     async def _monitor(self, client: QqSsoClient) -> None:
