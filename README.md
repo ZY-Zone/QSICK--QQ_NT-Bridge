@@ -48,7 +48,7 @@
 | 扩展 | [service-method-findings.md](docs/service-method-findings.md)             | `service_methods` 四项能力的实测记录与参数形状            |
 | 面板 | [webui.md](docs/webui.md)                                                 | 面板页面、仪表盘图表、登录密码、缓存清理与 JSON 接口               |
 | 协议 | [signature-mode.md](docs/signature-mode.md)                               | 签名模式：纯协议登录/消息、单签名实例、启动模式与 qskey 登录记录          |
-| 协议 | [sign-number-plugin.md](docs/sign-number-plugin.md)                       | `#sign` 数字签名插件、签名实例路由与 QSICK-sign 纯数字签名接口          |
+| 协议 | [sign-number-plugin.md](docs/sign-number-plugin.md)                       | `#test` 签名插件、签名实例路由与 QSICK-sign 固定内容签名接口          |
 | 协议 | [signature-hook-parity.md](docs/signature-hook-parity.md)                 | 签名模式对标 hook/pipe 的动作能力审计、剩余缺口与实现路径        |
 | 协议 | [signature-event-parity.md](docs/signature-event-parity.md)               | 签名模式事件/Milky/Web 能力对标、已知缺口与实机证据              |
 | 其余 | [headless-capabilities.md](docs/headless-capabilities.md)                 | （已弃用）headless 宿主的能力边界与已知限制                  |
